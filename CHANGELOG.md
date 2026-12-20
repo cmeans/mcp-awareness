@@ -14,16 +14,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Search keeps working when the embedding provider is down.** It matches by words only, and says so.
 
 ### Added
-- **Relevance cutoff for `search`.** Set `AWARENESS_SEARCH_MIN_SIMILARITY` per embedding model, or pass `min_similarity`. It's off by default; the [language guide](docs/language-guide.md#choosing-a-cutoff) helps you choose a value. ([#442](https://github.com/cmeans/mcp-awareness/pull/442), [#450](https://github.com/cmeans/mcp-awareness/pull/450))
-- **`search` results include `cosine_similarity`**, each entry's raw closeness in meaning to the query. `similarity` is unchanged. ([#442](https://github.com/cmeans/mcp-awareness/pull/442))
+- **Relevance cutoff for `search`.** Set `AWARENESS_SEARCH_MIN_SIMILARITY` per embedding model, or pass `min_similarity`. It's off by default. It also drops word matches below the cutoff, and entries with no embedding, so run `backfill_embeddings` first; the [language guide](https://github.com/cmeans/mcp-awareness/blob/main/docs/language-guide.md#choosing-a-cutoff) helps you choose a value. ([#442](https://github.com/cmeans/mcp-awareness/pull/442), [#450](https://github.com/cmeans/mcp-awareness/pull/450))
+- **`search` results include `cosine_similarity`**, the raw closeness in meaning to the query, for entries that have an embedding. `similarity` is unchanged. ([#442](https://github.com/cmeans/mcp-awareness/pull/442))
 
 ### Changed
-- **`search` without embeddings returns word matches** and a `degraded` object, instead of an `unavailable` error. ([#448](https://github.com/cmeans/mcp-awareness/pull/448))
-- **The briefing and intention tools describe how intentions fire**, so agents stop calling `get_intentions` right after `get_briefing` for nothing. ([#404](https://github.com/cmeans/mcp-awareness/issues/404))
+- **`search` without embeddings returns word matches** and a `degraded` object, instead of an `unavailable` error. `get_knowledge`'s `hint` no longer fails on a malformed Ollama reply. ([#448](https://github.com/cmeans/mcp-awareness/pull/448))
+- **The briefing and intention tools describe how intentions fire**, so agents can tell that a `get_intentions` call right after `get_briefing` isn't needed. ([#405](https://github.com/cmeans/mcp-awareness/pull/405))
 
 ### Fixed
-- **`search` no longer misses the closest entries.** It now compares the query with every entry instead of using an approximate index. Searches take longer as the store grows; see Benchmarks in the README. ([#430](https://github.com/cmeans/mcp-awareness/pull/430))
-- **`search` and `get_knowledge`'s `hint` match word forms without `language`**, so `activated` finds `activate`. ([#441](https://github.com/cmeans/mcp-awareness/pull/441))
+- **`search` no longer misses the closest entries.** It now compares the query with every entry instead of using an approximate index, and so does `get_knowledge`'s `hint`. Searches take longer as the store grows; see Benchmarks in the README. ([#430](https://github.com/cmeans/mcp-awareness/pull/430))
+- **`search` and `get_knowledge`'s `hint` match word forms without `language`**, so `activated` finds `activate`. `search` now ignores a `language` without full-text support. ([#441](https://github.com/cmeans/mcp-awareness/pull/441))
 - **New intentions, preferences and unsupported-language alerts can be found by meaning.** For existing ones, run `backfill_embeddings` until `remaining` is 0. ([#455](https://github.com/cmeans/mcp-awareness/pull/455))
 - **The wheel and Docker image build again** with hatchling 1.30 and later. ([#432](https://github.com/cmeans/mcp-awareness/pull/432))
 
@@ -36,7 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Bump uv group: anyio 4.13.0→4.14.2, certifi 2026.2.25→2026.10.18, cryptography 46.0.7→50.0.0, idna 3.11→3.15, mako 1.3.11→1.4.2, mcp 1.27.0→1.30.0, pydantic-settings 2.13.1→2.14.2, pyjwt 2.12.1→2.15.0, python-multipart 0.0.26→0.0.31, starlette 1.0.0→1.3.1, urllib3 2.6.3→2.8.0, virtualenv 21.14.5→21.14.13 (#435)
 - Pin `ruff`, `actions/checkout` and `actions/setup-python`. Dependabot waits 7 days before proposing a new version, except for security updates. ([#432](https://github.com/cmeans/mcp-awareness/pull/432))
 - CI: a pull request can no longer change the label and QA checks that apply to it, and Dependabot's changelog job can't import code from the branch. ([#409](https://github.com/cmeans/mcp-awareness/pull/409), [#432](https://github.com/cmeans/mcp-awareness/pull/432))
-- CI: pull requests no longer get stuck on an outdated CI label, and the README's CI badge shows its status. ([#378](https://github.com/cmeans/mcp-awareness/issues/378), [#406](https://github.com/cmeans/mcp-awareness/issues/406))
+- CI: pull requests no longer get stuck on an outdated CI label, and the README's CI badge shows its status. ([#408](https://github.com/cmeans/mcp-awareness/pull/408), [#410](https://github.com/cmeans/mcp-awareness/pull/410))
 - Tests: the tenant isolation property tests no longer report a false leak, and the `get_sources` one now checks isolation. ([#439](https://github.com/cmeans/mcp-awareness/pull/439))
 
 ## [0.18.4] - 2026-04-27

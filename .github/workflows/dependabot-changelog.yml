@@ -183,6 +183,8 @@ jobs:
                   lines.insert(insert_at, entry)
               else:
                   # Maintenance is the last subsection, so it goes at the end.
+                  if not lines[end_idx - 1].endswith("\n"):
+                      lines[end_idx - 1] += "\n"
                   lines[end_idx:end_idx] = ["### Maintenance\n", entry, "\n"]
 
           path.write_text("".join(lines))

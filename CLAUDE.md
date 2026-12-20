@@ -42,7 +42,7 @@ Every PR that changes functionality must include:
 Keep a Changelog sections, plus `Highlights` first and `Maintenance` last. Written for people who use or run the server:
 
 - **Highlights** — three to five plain sentences on what this version means for a user. Update them when a PR adds something that belongs there; leave the section out if nothing does.
-- **Added, Changed, Deprecated, Removed, Fixed, Security** — one entry per user-visible change, in one or two sentences: what's different for the reader, and what they need to do, if anything. Link the PR. How it works, root causes and test results go in the PR, not here.
+- **Added, Changed, Deprecated, Removed, Fixed, Security** — one entry per user-visible change, in one or two sentences: what's different for the reader, and what they need to do, if anything. Link the PR, with an absolute URL. How it works, root causes and test results go in the PR, not here.
 - **Maintenance** — CI, tests, tooling and dependency updates, one line each. Dependabot's entries are added here automatically. A vulnerability fix that affects users goes under Security.
 
 Released versions stay as they are.
@@ -60,7 +60,7 @@ Released versions stay as they are.
 4. Create a release PR that: renames `[Unreleased]` → `[x.y.z] - YYYY-MM-DD`, updates comparison links, checks that the Highlights cover the release, bumps `pyproject.toml` version, and updates README if needed. (`docker-compose.yaml` uses `:latest` — no update needed.)
 5. QA pass is lightweight — no manual tests needed since all code was already tested in feature PRs
 6. Merge, then **tag after merge** — `git tag -a vx.y.z -m "vx.y.z — summary"` then `git push origin vx.y.z`
-7. **Publish a GitHub Release** for the tag once its image is published: `gh release create vx.y.z --verify-tag --title "vx.y.z — summary" --notes-file <file>`. The notes are the version's CHANGELOG section without Maintenance: the Highlights, then what changed, plus anything to do when upgrading and a link to the full changelog
+7. **Publish a GitHub Release** for the tag once its image is published: `gh release create vx.y.z --verify-tag --title "vx.y.z — summary" --notes-file <file>`. The notes are the version's CHANGELOG section without Maintenance: the Highlights, then what changed, plus anything to do when upgrading and a link to the full changelog. Links in them must be absolute: relative ones don't work on a release page
 
 ### When to release
 - After any user-facing change lands (feature, bug fix, behavior change)
