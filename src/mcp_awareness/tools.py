@@ -1477,7 +1477,7 @@ async def search(
     Empty entries don't prove that no record exists. removed > 0 means nothing scored
     above the cutoff; removed = 0 means no candidates were found (entries not yet
     embedded are found only by their words). Before saying there is no record, retry
-    once with other words or without min_similarity."""
+    once: without min_similarity if removed > 0, with other words if removed = 0."""
     from .language import iso_to_regconfig
 
     limit = max(1, min(limit, 100))

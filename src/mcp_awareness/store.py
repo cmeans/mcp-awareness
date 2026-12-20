@@ -354,7 +354,7 @@ class Store(Protocol):
         """Hybrid search: vector + FTS fused via RRF, with an optional relevance gate.
 
         query_language: regconfig for query_text; None uses each entry's own language.
-        min_cosine: drop hits whose raw cosine similarity is below it or unknown.
+        min_cosine: drop hits whose cosine (to 4 decimals) is below it or unknown.
         """
         ...
 

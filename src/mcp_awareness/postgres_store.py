@@ -1315,7 +1315,7 @@ class PostgresStore:
         Hits are sorted by fused relevance (RRF score).
         query_language is a regconfig for parsing query_text; None parses it
         in each entry's own language.
-        min_cosine drops every hit whose raw cosine similarity is below it or
+        min_cosine drops every hit whose cosine (to 4 decimals) is below it or
         unknown, full-text matches included.
         Either branch may return zero rows — the CTE degrades gracefully.
         """
