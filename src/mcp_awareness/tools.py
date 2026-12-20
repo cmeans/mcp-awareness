@@ -1449,7 +1449,12 @@ def _embed_query(provider: EmbeddingProvider, query: str) -> list[float] | None:
         vector = provider.embed([query])[0]
         if len(vector) == provider.dimensions and all(math.isfinite(v) for v in vector):
             return vector
-        logger.warning("Query embedding is unusable; searching by words only")
+        logger.warning(
+            "Query embedding is unusable (%d values; AWARENESS_EMBEDDING_DIMENSIONS is %d); "
+            "searching by words only",
+            len(vector),
+            provider.dimensions,
+        )
     except Exception:
         logger.warning("Query embedding failed; searching by words only", exc_info=True)
     return None
