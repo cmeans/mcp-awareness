@@ -47,8 +47,12 @@ JWKS_MAX_BYTES = 1024 * 1024
 JWKS_FAILURE_BACKOFF = 30
 # An unknown ``kid`` forces a fetch at most this often. Inside this window of
 # the last fetch, a token with an unknown ``kid`` gets "try again shortly"
-# (503): its key may have been rotated in moments ago.
+# (503): its key may have been rotated in moments ago. A ``kid`` the last
+# fetch was made for, and didn't find, gets 401.
 JWKS_REFRESH_COOLDOWN = 10
+# A kid that a fetch was made for and didn't find gets 401 until the next
+# fetch, not "try again shortly". At most this many are remembered.
+JWKS_MISSING_KIDS_MAX = 1000
 # "Using the cached keys" warnings are logged at most this often.
 _WARNING_INTERVAL = 60
 
@@ -113,6 +117,9 @@ class _SigningKeys:
         self._warned_at: float | None = None
         self._fetching = False
         self._generation = 0  # counts successful fetches
+        # kids a fetch since the last successful one was made for and didn't
+        # find: until the next fetch, they get 401 rather than "try again".
+        self._missing: set[str] = set()
         self._cond = threading.Condition()
         # The socket the current fetch worker is using, so the waiting side
         # can cut it at the deadline.
@@ -147,8 +154,15 @@ class _SigningKeys:
                     return key
                 if self._generation != seen_generation:
                     # A fetch finished while we waited, and kid isn't in it.
+                    self._note_missing(kid)
                     raise PyJWKClientError(f'Unable to find a signing key that matches: "{kid}"')
                 if age is not None and age < JWKS_REFRESH_COOLDOWN:
+                    if kid in self._missing:
+                        # The fetch moments ago was made for this kid and
+                        # didn't find it: the token is bad, not early.
+                        raise PyJWKClientError(
+                            f'Unable to find a signing key that matches: "{kid}"'
+                        )
                     raise PyJWKClientConnectionError(
                         f'Signing key "{kid}" isn\'t in the key set fetched moments ago; '
                         "it may be new, so try again shortly"
@@ -169,9 +183,16 @@ class _SigningKeys:
         self._refresh(reraise=True)
         with self._cond:
             key = self._keys.get(kid)
+            if key is None:
+                self._note_missing(kid)
         if key is None:
             raise PyJWKClientError(f'Unable to find a signing key that matches: "{kid}"')
         return key
+
+    def _note_missing(self, kid: str) -> None:
+        """Remember that the current key set has no *kid* (caller holds the lock)."""
+        if len(self._missing) < JWKS_MISSING_KIDS_MAX:
+            self._missing.add(kid)
 
     def _backing_off(self, now: float) -> bool:
         return self._failed_at is not None and now - self._failed_at < JWKS_FAILURE_BACKOFF
@@ -197,6 +218,7 @@ class _SigningKeys:
             with self._cond:
                 if keys is not None:
                     self._keys = keys
+                    self._missing = set()
                     self._fetched_at = time.monotonic()
                     self._failed_at = None
                     self._generation += 1

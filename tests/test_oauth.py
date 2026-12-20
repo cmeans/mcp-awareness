@@ -772,6 +772,48 @@ class TestJwksFetchFailure:
             validator.validate(_kid_token("k2"))
         assert jwks_server.calls == 1
 
+    def test_missing_kid_stays_invalid_during_cooldown(
+        self, jwks_server: _JwksServer, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A retry of a token whose key a fetch just didn't find is 401 again, not 503."""
+        import mcp_awareness.oauth as oauth_mod
+
+        monkeypatch.setattr(oauth_mod, "JWKS_REFRESH_COOLDOWN", 60)
+        validator = self._make_validator(jwks_server)
+        jwks_server.replies = [_jwks("k1")]
+        for _ in range(3):
+            with pytest.raises(jwt.PyJWKClientError) as excinfo:
+                validator.validate(_kid_token("gone"))
+            assert not isinstance(excinfo.value, jwt.PyJWKClientConnectionError)
+        # A kid nobody has asked about yet may be new: still "try again".
+        with pytest.raises(jwt.PyJWKClientConnectionError):
+            validator.validate(_kid_token("k2"))
+        assert jwks_server.calls == 1
+
+    def test_missing_kid_is_forgotten_by_the_next_fetch(
+        self, jwks_server: _JwksServer, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import mcp_awareness.oauth as oauth_mod
+
+        monkeypatch.setattr(oauth_mod, "JWKS_REFRESH_COOLDOWN", 0)
+        validator = self._make_validator(jwks_server)
+        jwks_server.replies = [_jwks("k1"), _jwks("k1", "k2")]
+        with pytest.raises(jwt.PyJWKClientError):
+            validator.validate(_kid_token("k2"))
+        assert validator.validate(_kid_token("k2"))["owner_id"] == TEST_OWNER
+        assert jwks_server.calls == 2
+
+    def test_missing_kids_are_capped(
+        self, jwks_server: _JwksServer, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import mcp_awareness.oauth as oauth_mod
+
+        monkeypatch.setattr(oauth_mod, "JWKS_MISSING_KIDS_MAX", 2)
+        keys = self._make_validator(jwks_server)._signing_keys
+        for kid in ("a", "b", "c"):
+            keys._note_missing(kid)
+        assert keys._missing == {"a", "b"}
+
     def test_failed_fetch_is_not_retried_during_backoff(
         self, jwks_server: _JwksServer, monkeypatch: pytest.MonkeyPatch
     ) -> None:
