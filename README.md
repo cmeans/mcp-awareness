@@ -279,7 +279,7 @@ mypy src/mcp_awareness/    # type check
 docker compose exec mcp-awareness python benchmarks/semantic_search_bench.py
 ```
 
-`search` scans embeddings exactly rather than using the HNSW index, which missed the closest entries ([#426](https://github.com/cmeans/mcp-awareness/issues/426)). On a live store of about 9,200 entries (2026-12-19), the hybrid query's median time on the database server went from about 15 ms to 50-70 ms. It grows roughly in line with the number of embeddings that pass the filters, so a `source` or tag filter usually makes a search faster. The scan is limited by CPU, so it's slower under the 0.5-CPU Postgres limit in `docker-compose.yaml`, especially with several searches at once. A much larger store may need an approximate index again, with its recall measured. The script's initial run (2026-03-27: P50 under 4 ms from 500 to 10K entries, about 100 ms at 10 concurrent workers because of the connection pool size) predates that change. See the [benchmark script](benchmarks/semantic_search_bench.py) for configuration and methodology.
+`search` scans embeddings exactly rather than using the HNSW index, which missed the closest entries ([#426](https://github.com/cmeans/mcp-awareness/issues/426)). On a live store of about 9,200 entries (2026-12-19), the hybrid query's median time on the database server went from about 15 ms to 50-70 ms. It grows roughly in line with the number of embeddings that pass the filters, so a `source` or tag filter usually makes a search faster. The scan is limited by CPU, so it's slower under the 0.5-CPU Postgres limit in `docker-compose.yaml`, especially with several searches at once. `get_knowledge`'s `hint` compares the query only with the entries on the requested page, so its cost doesn't grow with the store ([#428](https://github.com/cmeans/mcp-awareness/issues/428)). A much larger store may need an approximate index again, with its recall measured. The script's initial run (2026-03-27: P50 under 4 ms from 500 to 10K entries, about 100 ms at 10 concurrent workers because of the connection pool size) predates that change. See the [benchmark script](benchmarks/semantic_search_bench.py) for configuration and methodology.
 
 ## Tools
 
@@ -292,7 +292,7 @@ The server exposes 32 MCP tools. Clients that support MCP resources also get 6 r
 | `get_briefing` | Compact awareness summary (~200 tokens all-clear, ~500 with issues). Call at conversation start. Pre-filtered through patterns and suppressions. |
 | `get_alerts` | Active alerts, optionally filtered by source. Drill-down from briefing. |
 | `get_status` | Full status for a specific source including metrics and inventory. |
-| `get_knowledge` | Knowledge entries (patterns, context, preferences, notes). Filter by source, tags, entry_type, since/until, created_after/created_before, learned_from. `hint` param re-ranks results by semantic similarity. |
+| `get_knowledge` | Knowledge entries (patterns, context, preferences, notes). Filter by source, tags, entry_type, since/until, created_after/created_before, learned_from. `hint` param re-ranks each page of results by semantic similarity (within the page, not across all results). |
 | `get_suppressions` | Active alert suppressions with expiry times and escalation settings. |
 | `get_stats` | Entry counts by type, list of sources, total count. Call before `get_knowledge` to decide whether to filter. |
 | `get_tags` | All tags in use with usage counts. Use to discover existing tags and prevent drift. |
@@ -381,7 +381,7 @@ If you believe you've found a security issue in `mcp-awareness`, please do **not
 - Optional relevance cutoff, per search (`min_similarity`) or for the whole server, with each result's raw `cosine_similarity`, so a search can return nothing when nothing is relevant
 - `semantic_search` — deprecated alias for `search`, will be removed in a future release
 - `backfill_embeddings` tool — embed pre-existing entries and re-embed stale ones
-- `hint` parameter on `get_knowledge` — re-rank tag-filtered results by hybrid similarity
+- `hint` parameter on `get_knowledge` — re-rank each page of tag-filtered results by hybrid similarity
 - Per-entry language-aware FTS — generated `tsvector` column with weighted fields (description=A, content/goal=B, tags=C) and language-specific stemming via Postgres regconfigs (28 stock snowball languages)
 - Regconfig validation — valid configs cached from `pg_ts_config` at startup, invalid values fall back to `simple` with cache-refresh retry
 - Background embedding generation via thread pool (non-blocking writes), with a background check that fixes missing and outdated embeddings after a start, after an outage, and hourly

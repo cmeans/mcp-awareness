@@ -382,13 +382,14 @@ search(query="NAS server basement", mode="list", limit=5, min_similarity=0.625)
   find an exact identifier, pass `min_similarity=0`.
 - When a cutoff was applied, the reply's `gate` object has its value
   (`min_similarity`), how many candidates it `removed`, and the best
-  `cosine_similarity` among those (`best_removed`). `removed` is usually
-  up to 50 even for an unrelated query, because search always picks the
-  nearest entries first.
-- `gate.removed_word_matches` counts the dropped entries (up to 50) that
-  contain all the query's words. Common words are ignored, except for
-  entries stored as `simple`. Above 0, the entry you want may be among
-  them, so try `min_similarity=0`.
+  `cosine_similarity` among those (`best_removed`). `removed` counts
+  candidates from both the meaning and the word searches: usually up to 50
+  (or one more than `limit`, if that's more) from each, even for an
+  unrelated query, because search always picks the nearest entries first.
+- `gate.removed_word_matches` counts the dropped entries (up to 50, or one
+  more than `limit`) that contain all the query's words. Common words are
+  ignored, except for entries stored as `simple`. Above 0, the entry you
+  want may be among them, so try `min_similarity=0`.
 - When the reply is `degraded`, nothing has a score, so the server's
   cutoff isn't applied. A `min_similarity` you pass still is, and drops
   everything.

@@ -3335,6 +3335,25 @@ class TestSemanticSearchTool:
         assert "gate" not in page
 
     @pytest.mark.anyio
+    @pytest.mark.parametrize(
+        ("count", "limit", "min_similarity"),
+        [(60, 50, 0), (60, 50, 0.1), (120, 100, 0), (50, 50, 0)],
+    )
+    async def test_search_returns_more_than_50(
+        self, monkeypatch, count, limit, min_similarity
+    ) -> None:
+        """search fills a page past 50 meaning-only matches, and has_more is right (#428)."""
+        monkeypatch.setattr(server_mod, "_embedding_provider", self._mock_provider())
+        self._add_scored([0.5] * count)
+        page = json.loads(
+            await server_mod.search(
+                query="zzz", limit=limit, min_similarity=min_similarity, mode="list"
+            )
+        )
+        assert len(page["entries"]) == limit
+        assert page["has_more"] is (count > limit)
+
+    @pytest.mark.anyio
     @pytest.mark.parametrize("mode", [None, "list"])
     async def test_search_gate_drops_weak_results(self, monkeypatch, mode) -> None:
         """min_similarity compares with cosine_similarity and reports what it dropped."""
@@ -4528,6 +4547,60 @@ class TestGetKnowledgeHint:
         assert len(result) == 1
         assert "similarity" in result[0]
         assert "data" not in result[0]
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize("offset", [0, 50])
+    async def test_hint_scores_every_entry_on_the_page(self, monkeypatch, offset) -> None:
+        """hint ranks the page even when 50 other matching entries are closer (#428)."""
+        from datetime import timedelta
+
+        class MockProvider:
+            model_name = "mock"
+            dimensions = 768
+
+            def embed(self, texts: list[str]) -> list[list[float]]:
+                v = [0.0] * 768
+                v[0] = 1.0
+                return [v for _ in texts]
+
+            def is_available(self) -> bool:
+                return True
+
+        monkeypatch.setattr(server_mod, "_embedding_provider", MockProvider())
+        s = _store()
+        start = now_utc() - timedelta(hours=1)
+        far: list[str] = []
+        # The 10 newest entries are the farthest from the hint; the 50 older ones
+        # are closer, so a search over every matching entry ranks the page last.
+        for i in range(60):
+            cosine = 0.9 if i < 50 else 0.2 - i / 1000
+            entry = Entry(
+                id=make_id(),
+                type=EntryType.NOTE,
+                source="hint-cap",
+                tags=["hint-cap"],
+                created=start + timedelta(seconds=i),
+                expires=None,
+                data={"description": f"entry {i}"},
+            )
+            s.add(TEST_OWNER, entry)
+            vec = [0.0] * 768
+            vec[0], vec[1] = cosine, (1 - cosine**2) ** 0.5
+            s.upsert_embedding(TEST_OWNER, entry.id, "mock", 768, "h", vec)
+            if i >= 50:
+                far.append(entry.id)
+        page = json.loads(
+            await server_mod.get_knowledge(
+                tags=["hint-cap"], hint="zebra", limit=10, offset=offset, mode="list"
+            )
+        )
+        entries = page["entries"]
+        assert len(entries) == 10
+        assert all("similarity" in e for e in entries)
+        if offset == 0:
+            # Ranked by the hint, not by recency: the oldest of the 10 is closest.
+            assert [e["id"] for e in entries] == far
+            assert page["has_more"] is True
 
     @pytest.mark.anyio
     async def test_hint_without_provider_falls_back(self) -> None:
