@@ -356,6 +356,35 @@ Results from both branches are fused via **Reciprocal Rank Fusion**
 combines rankings, so an entry that ranks highly in *either* branch
 surfaces in the final results.
 
+### Dropping weak matches
+
+Search always returns its best candidates, even when none of them is
+relevant. `similarity` can't tell you that: it's the fused rank score,
+which depends on a result's rank, not on how relevant it is. Each result also has
+`cosine_similarity`, the raw closeness in meaning to the query. Results
+with no embedding don't have one.
+
+`min_similarity` drops every result whose `cosine_similarity` is below it:
+
+```
+search(query="NAS server basement", mode="list", limit=5, min_similarity=0.5)
+```
+
+- Full-text matches are held to the same cutoff, and dropped if they have
+  no embedding, because sharing words is weak evidence of relevance. To
+  find an exact identifier, leave `min_similarity` out.
+- The reply's `gate` object has the cutoff applied, how many candidates it
+  `removed`, and the best `cosine_similarity` among those
+  (`best_removed`). Empty `entries` with `removed` above 0 mean nothing
+  scored high enough, not that no record exists. With `removed` at 0, the
+  search found no candidates at all.
+- `min_similarity="default"` uses the server's cutoff for the current
+  embedding model, set in `AWARENESS_SEARCH_MIN_SIMILARITY`. There's no
+  built-in value. If none is set for the model, nothing is dropped and
+  `gate.min_similarity` is null.
+- The right cutoff depends on the embedding model: measure it again after
+  changing models.
+
 ### What this means in practice
 
 | Scenario | Vector branch | FTS branch | Result |

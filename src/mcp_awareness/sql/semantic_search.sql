@@ -24,7 +24,17 @@
      5: query_text     (text for plainto_tsquery)
      6: owner_id       (languages to parse the query in)
      7: [...filter params from {{where}}, for lexical_hits]
-     8: limit
+     8: query_vector (cosine of each hit)
+     9: model        (embedding model name)
+    10: min_cosine   (NULL = no gate)
+    11: min_cosine
+    12: limit
+   Each hit carries its raw cosine, whichever branch found it; it's NULL if the
+   entry has no embedding for the model.  It's rounded here, so the score a
+   caller sees is the one the gate compares.  With min_cosine, hits that pass sort
+   first, so the limit can't be used up by hits that don't.  Those still come
+   back if there's room (passes = false), for the caller to drop: without them,
+   an empty result couldn't say how many were removed.
 */
 WITH vector_hits AS (
   SELECT id, ROW_NUMBER() OVER (ORDER BY distance) AS rnk
@@ -56,8 +66,25 @@ fused AS (
     SELECT id, rnk FROM lexical_hits
   ) r
   GROUP BY id
+),
+scored AS (
+  SELECT f.id, f.score,
+         ROUND(NULLIF(1 - (emb.embedding <=> %s::vector), 'NaN'::float8)::numeric, 4)::float8
+           AS cosine
+  FROM fused f LEFT JOIN embeddings emb ON emb.entry_id = f.id AND emb.model = %s
+),
+gated AS (
+  SELECT id, score, cosine,
+         %s::float8 IS NULL OR COALESCE(cosine >= %s::float8, false) AS passes
+  FROM scored
+),
+counted AS (
+  SELECT id, score, cosine, passes,
+         COUNT(*) FILTER (WHERE NOT passes) OVER () AS removed,
+         MAX(cosine) FILTER (WHERE NOT passes) OVER () AS best_removed
+  FROM gated
 )
-SELECT e.*, f.score AS similarity
-FROM fused f JOIN entries e ON e.id = f.id
-ORDER BY f.score DESC
+SELECT e.*, c.score AS similarity, c.cosine, c.passes, c.removed, c.best_removed
+FROM counted c JOIN entries e ON e.id = c.id
+ORDER BY c.passes DESC, c.score DESC
 LIMIT %s

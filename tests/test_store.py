@@ -2545,6 +2545,102 @@ class TestHybridRetrieval:
         finally:
             store.clear("other-owner")
 
+    def _add_at(self, store, description, cosine):
+        """Add an embedded entry whose vector has this cosine to axis 0; None = no embedding."""
+        entry_id = self._add_text(store, description, "english")
+        if cosine is not None:
+            vec = [0.0] * 768
+            vec[0], vec[1] = cosine, (1 - cosine**2) ** 0.5
+            store.upsert_embedding(TEST_OWNER, entry_id, "m", 768, "h", vec)
+        return entry_id
+
+    def _hybrid(self, store, query="", **kwargs):
+        return store.hybrid_search(
+            TEST_OWNER, embedding=self._vec(768, 0), model="m", query_text=query, **kwargs
+        )
+
+    def test_hybrid_search_returns_cosine(self, store):
+        """Every hit carries its raw cosine, or None when it has no embedding."""
+        near = self._add_at(store, "near", 0.9)
+        opposite = self._add_at(store, "far", -0.5)
+        text_only = self._add_at(store, "sensor", None)
+        hits = {h.entry.id: h.cosine for h in self._hybrid(store, "sensor").hits}
+        assert hits[near] == pytest.approx(0.9, abs=1e-5)
+        assert hits[opposite] == pytest.approx(-0.5, abs=1e-5)
+        assert hits[text_only] is None
+
+    def test_cosine_of_a_text_match_outside_the_vector_branch(self, store):
+        """A text match ranked below the vector branch's 50 rows still gets its cosine."""
+        for i in range(50):
+            self._add_at(store, f"filler {i}", 0.8)
+        match = self._add_at(store, "sensor", 0.3)
+        hits = {h.entry.id: h.cosine for h in self._hybrid(store, "sensor", limit=100).hits}
+        assert hits[match] == pytest.approx(0.3, abs=1e-5)
+
+    def test_gate_drops_weak_hits(self, store):
+        """min_cosine keeps hits at or above it, and reports what it removed."""
+        strong = self._add_at(store, "strong", 0.8)
+        edge = self._add_at(store, "edge", 0.5)
+        self._add_at(store, "weak", 0.4)
+        self._add_at(store, "weaker", 0.2)
+        results = self._hybrid(store, min_cosine=0.5)
+        assert [h.entry.id for h in results.hits] == [strong, edge]
+        assert results.removed == 2
+        assert results.best_removed == pytest.approx(0.4, abs=1e-5)
+
+    @pytest.mark.parametrize("cosine", [0.45, 0.49996, 0.7, 0.95])
+    def test_gate_keeps_a_result_at_its_own_score(self, store, cosine):
+        """A score a result was shown with, passed back as the cutoff, keeps that result."""
+        self._add_at(store, "edge", cosine)
+        shown = self._hybrid(store).hits[0].cosine
+        assert shown == round(cosine, 4)
+        assert len(self._hybrid(store, min_cosine=shown).hits) == 1
+        assert self._hybrid(store, min_cosine=shown + 0.0001).hits == []
+
+    def test_cosine_comes_from_the_searched_model(self, store):
+        """An entry embedded under two models is one hit, with the searched model's cosine."""
+        entry_id = self._add_at(store, "sensor", 0.3)
+        store.upsert_embedding(TEST_OWNER, entry_id, "old", 768, "h", self._vec(768, 0))
+        hits = self._hybrid(store, "sensor").hits
+        assert [h.cosine for h in hits] == [0.3]
+
+    def test_gate_applies_to_text_matches(self, store):
+        """A full-text match doesn't pass on its words alone: weak or no cosine is dropped."""
+        self._add_at(store, "sensor", 0.2)
+        self._add_at(store, "sensor", None)
+        results = self._hybrid(store, "sensor", min_cosine=0.5)
+        assert results.hits == []
+        assert results.removed == 2
+        assert results.best_removed == pytest.approx(0.2, abs=1e-5)
+
+    def test_gate_runs_before_the_limit(self, store):
+        """Weak hits that rank first don't use up the limit."""
+        for i in range(3):
+            self._add_at(store, f"sensor {i}", 0.1)
+        for i in range(3):
+            self._add_at(store, f"strong {i}", 0.9)
+        weak_first = self._hybrid(store, "sensor", limit=2)
+        assert all(h.cosine == pytest.approx(0.1, abs=1e-5) for h in weak_first.hits)
+        gated = self._hybrid(store, "sensor", limit=2, min_cosine=0.5)
+        assert len(gated.hits) == 2
+        assert all(h.cosine == pytest.approx(0.9, abs=1e-5) for h in gated.hits)
+        assert gated.removed == 3
+
+    def test_gate_off_removes_nothing(self, store):
+        """Without min_cosine nothing is removed; an empty store reports nothing either."""
+        assert self._hybrid(store, min_cosine=0.5) == ([], 0, None)
+        self._add_at(store, "weak", 0.0)
+        results = self._hybrid(store)
+        assert len(results.hits) == 1
+        assert (results.removed, results.best_removed) == (0, None)
+
+    def test_zero_vector_has_no_cosine(self, store):
+        """A zero vector's cosine is undefined: reported as None and dropped by the gate."""
+        entry_id = self._add_at(store, "zero", None)
+        store.upsert_embedding(TEST_OWNER, entry_id, "m", 768, "h", [0.0] * 768)
+        assert self._hybrid(store).hits[0].cosine is None
+        assert self._hybrid(store, min_cosine=0.5).hits == []
+
     def test_hybrid_fuses_both_branches(self, store):
         """Entries matching both vector and FTS branches rank higher than single-branch hits."""
         # Entry 1: matches both vector (axis 0) and FTS ("planning")
