@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The Docker image no longer includes pip**, whose bundled packages had known vulnerabilities. To add packages to an image built on this one, use `uv pip install --system`. ([#432](https://github.com/cmeans/mcp-awareness/pull/432))
 
 ### Maintenance
+- The release checklist now audits the previous release's lockfile and main's for known vulnerabilities, and the Dependabot changelog workflow no longer has a security check that could never fire. ([#467](https://github.com/cmeans/mcp-awareness/pull/467))
 - CONTRIBUTING describes the pip-audit command CI runs, and how to fix a failure. ([#463](https://github.com/cmeans/mcp-awareness/pull/463))
 - Bump github-actions group: actions/checkout 6.1.0→7.0.1, actions/setup-python 6.3.0→7.1.0, codecov/codecov-action 6.0.0→7.1.1, actions/create-github-app-token 3.1.1→3.4.0, docker/setup-buildx-action 4.0.0→4.4.1, docker/login-action 4.1.0→4.8.0, docker/build-push-action 7.1.0→7.4.0, gitleaks/gitleaks-action 2.3.9→3.0.0 (#452)
 - Bump docker-compose group: ollama/ollama 0.21.2→0.23.0 (#411)
