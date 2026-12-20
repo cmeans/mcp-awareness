@@ -55,20 +55,20 @@ leading digits, owner IDs equal to a reserved-looking literal).
 ## Meta-verification (what these tests catch when both defenses drop)
 
 A single-layer regression does NOT fail these tests — that's defense
-in depth working as designed. Patching **both** layers reproduces a
-hypothesis failure with shrinking. The repro procedure documents the
-aggregate contract rather than a single-layer guarantee:
+in depth working as designed. Removing **both** layers makes all three
+fail. The repro procedure documents the aggregate contract rather than
+a single-layer guarantee:
 
-1. Drop ``WHERE owner_id = %s`` from ``src/mcp_awareness/sql/get_tags.sql``.
+1. In ``src/mcp_awareness/sql/``, replace ``owner_id = %s`` with
+   ``%s::text IS NOT NULL`` in ``get_tags.sql``, ``get_sources.sql`` and
+   ``query_entries.sql`` (used by ``get_entries``). That drops the filter
+   but keeps the parameter the store passes.
 2. Weaken the ``entries``-table RLS policy in ``rls_store`` to ``USING (true)``.
-3. ``rm -rf .hypothesis`` (hypothesis caches failing examples and
-   replays them; clearing the cache forces fresh generation).
-4. Re-run ``pytest tests/test_rls_property.py::test_get_tags_cross_tenant_isolation``.
+3. Re-run ``pytest tests/test_rls_property.py``.
 
-Expected: ``AssertionError: cross-tenant leak: owner_b(...) saw
-owner_a's witness tag ...`` with a shrunken minimal counter-example
-like ``payload=('0', '00', 'r4-a-0000', 'r4-b-0000', 1, 0)``.
-Revert both layers + clear the cache again → all 3 tests pass.
+Expected: all 3 tests fail with ``AssertionError: cross-tenant leak: ...``.
+The fixed examples fail first, so hypothesis doesn't go on to generate and
+shrink its own. Revert both layers → all 3 tests pass.
 
 Single-layer meta-verifications (dropping only ``_set_rls_context``,
 only the SQL filter, etc.) are covered by example-based tests in
@@ -83,10 +83,11 @@ follow-up refactor tracked alongside R1/R2/R3's duplication notes.
 from __future__ import annotations
 
 from typing import Any
+from uuid import uuid4
 
 import psycopg
 import pytest
-from hypothesis import HealthCheck, given, settings
+from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 
 from mcp_awareness.postgres_store import PostgresStore
@@ -182,8 +183,9 @@ _owner_id = st.text(alphabet=_OWNER_ALPHABET, min_size=1, max_size=32).filter(
     lambda s: s != "_system"
 )
 
-# Witness tags: short ASCII, unique per example via hypothesis's own
-# randomness. Prefixed so they are easy to grep for in failure reports.
+# Witness tags: short, prefixed so they are easy to grep for in failure
+# reports. Hypothesis can draw the same one again, above all while shrinking,
+# so each test passes them through ``_unique`` before using them.
 _tag_alphabet = st.characters(
     whitelist_categories=("L", "N"),
     whitelist_characters="-_",
@@ -196,9 +198,8 @@ def _owners_with_tags(draw: st.DrawFn) -> tuple[str, str, str, str, int, int]:
     """Draw (owner_a, owner_b, witness_tag_a, witness_tag_b, n_a, n_b).
 
     - ``owner_a`` and ``owner_b`` are distinct.
-    - ``witness_tag_a`` and ``witness_tag_b`` are per-example identifiers so
-      entries from earlier hypothesis examples cannot contaminate later
-      assertions.
+    - ``witness_tag_a`` and ``witness_tag_b`` can repeat between examples, as
+      can the owners; see ``_unique``.
     - ``n_a`` / ``n_b`` are entry counts per owner (at least one on the
       ``a`` side so the cross-tenant check has data to isolate).
     """
@@ -211,15 +212,29 @@ def _owners_with_tags(draw: st.DrawFn) -> tuple[str, str, str, str, int, int]:
     return owner_a, owner_b, witness_a, witness_b, n_a, n_b
 
 
+def _unique(tag: str) -> str:
+    """Make a drawn witness tag unique to this example.
+
+    Every example in a test runs against the same database, so rows from
+    earlier examples are still there. With a repeated owner and tag, an owner's
+    own old row would look like another owner's (#437)."""
+    return f"{tag}-{uuid4().hex}"
+
+
 def _insert_entries(
-    store: PostgresStore, owner_id: str, tag: str, count: int, source: str
+    store: PostgresStore,
+    owner_id: str,
+    tag: str,
+    count: int,
+    source: str,
+    entry_type: EntryType = EntryType.NOTE,
 ) -> set[str]:
     """Insert ``count`` entries for ``owner_id`` under ``tag``; return their IDs."""
     ids: set[str] = set()
     for i in range(count):
         entry = Entry(
             id=make_id(),
-            type=EntryType.NOTE,
+            type=entry_type,
             source=source,
             tags=[tag],
             created=now_utc(),
@@ -231,20 +246,28 @@ def _insert_entries(
     return ids
 
 
+# Two examples that reuse each other's owners and tags with the roles swapped.
+# Run against one database, the second finds rows the first left behind, which
+# the get_tags test once reported as a cross-tenant leak (#437).
+_REUSED_1 = ("00", "0", "r4-a-0000", "r4-b-0000", 1, 0)
+_REUSED_2 = ("0", "00", "r4-a-0000", "r4-b-0000", 1, 0)
+
+
 # ---- Property tests -------------------------------------------------------
 
 
 @given(payload=_owners_with_tags())
+@example(payload=_REUSED_1)
+@example(payload=_REUSED_2)
 @settings(
     max_examples=50,
     deadline=None,
     # The rls_store fixture is function-scoped, which hypothesis warns about
     # because the same store is reused across generated examples. Intentional
-    # here: each example uses unique witness tags + unique owner IDs so prior
-    # examples cannot contaminate later assertions; the test asserts the
-    # isolation property per example on that example's own ids, not on the
-    # absolute DB state. Suppressing the health-check keeps the warning out
-    # of CI noise while documenting the intent.
+    # here: each example makes its witness tags unique (see ``_unique``), so
+    # rows from earlier examples cannot affect its assertions. Suppressing the
+    # health-check keeps the warning out of CI noise while documenting the
+    # intent.
     suppress_health_check=[HealthCheck.function_scoped_fixture],
 )
 def test_get_entries_cross_tenant_isolation(
@@ -257,14 +280,12 @@ def test_get_entries_cross_tenant_isolation(
     Covers both directions (a→b and b→a) and the owner's own visibility
     guarantee (each owner sees their own witness-tagged entries)."""
     owner_a, owner_b, tag_a, tag_b, n_a, n_b = payload
+    tag_a, tag_b = _unique(tag_a), _unique(tag_b)
 
     a_ids = _insert_entries(rls_store, owner_a, tag_a, n_a, source="r4-fuzz-a")
     b_ids = _insert_entries(rls_store, owner_b, tag_b, n_b, source="r4-fuzz-b")
 
-    # Owner A sees at least their own tagged entries. ``>=`` instead of
-    # ``==`` because hypothesis shrinking can replay the same (owner, tag)
-    # pair across examples and accumulate ids under that key — not a bug,
-    # and outside the isolation invariant we actually care about.
+    # Owner A sees their own tagged entries.
     a_sees_a_ids = {e.id for e in rls_store.get_entries(owner_a, tags=[tag_a])}
     assert a_ids <= a_sees_a_ids, (
         f"owner_a({owner_a!r}) lost visibility of their own entries under tag={tag_a!r}; "
@@ -295,16 +316,17 @@ def test_get_entries_cross_tenant_isolation(
 
 
 @given(payload=_owners_with_tags())
+@example(payload=_REUSED_1)
+@example(payload=_REUSED_2)
 @settings(
     max_examples=50,
     deadline=None,
     # The rls_store fixture is function-scoped, which hypothesis warns about
     # because the same store is reused across generated examples. Intentional
-    # here: each example uses unique witness tags + unique owner IDs so prior
-    # examples cannot contaminate later assertions; the test asserts the
-    # isolation property per example on that example's own ids, not on the
-    # absolute DB state. Suppressing the health-check keeps the warning out
-    # of CI noise while documenting the intent.
+    # here: each example makes its witness tags unique (see ``_unique``), so
+    # rows from earlier examples cannot affect its assertions. Suppressing the
+    # health-check keeps the warning out of CI noise while documenting the
+    # intent.
     suppress_health_check=[HealthCheck.function_scoped_fixture],
 )
 def test_get_tags_cross_tenant_isolation(
@@ -314,9 +336,14 @@ def test_get_tags_cross_tenant_isolation(
     """``get_tags`` for one owner never exposes tags that exist only on
     the other owner's entries."""
     owner_a, owner_b, tag_a, tag_b, n_a, n_b = payload
+    tag_a, tag_b = _unique(tag_a), _unique(tag_b)
 
     _insert_entries(rls_store, owner_a, tag_a, n_a, source="r4-fuzz-a")
     _insert_entries(rls_store, owner_b, tag_b, n_b, source="r4-fuzz-b")
+
+    # Owner A sees their own tag, so the checks below can't pass on an empty view.
+    a_tags = {t.get("tag") for t in rls_store.get_tags(owner_a)}
+    assert tag_a in a_tags, f"owner_a({owner_a!r}) can't see their own witness tag {tag_a!r}"
 
     # Owner B's tag view never includes A's witness tag.
     b_tags = {t.get("tag") for t in rls_store.get_tags(owner_b)}
@@ -326,23 +353,23 @@ def test_get_tags_cross_tenant_isolation(
 
     if n_b > 0:
         # Symmetric check (only meaningful when B actually has entries).
-        a_tags = {t.get("tag") for t in rls_store.get_tags(owner_a)}
         assert tag_b not in a_tags, (
             f"cross-tenant leak: owner_a({owner_a!r}) saw owner_b's witness tag {tag_b!r}"
         )
 
 
 @given(payload=_owners_with_tags())
+@example(payload=_REUSED_1)
+@example(payload=_REUSED_2)
 @settings(
     max_examples=50,
     deadline=None,
     # The rls_store fixture is function-scoped, which hypothesis warns about
     # because the same store is reused across generated examples. Intentional
-    # here: each example uses unique witness tags + unique owner IDs so prior
-    # examples cannot contaminate later assertions; the test asserts the
-    # isolation property per example on that example's own ids, not on the
-    # absolute DB state. Suppressing the health-check keeps the warning out
-    # of CI noise while documenting the intent.
+    # here: each example makes its witness tags unique (see ``_unique``), so
+    # rows from earlier examples cannot affect its assertions. Suppressing the
+    # health-check keeps the warning out of CI noise while documenting the
+    # intent.
     suppress_health_check=[HealthCheck.function_scoped_fixture],
 )
 def test_get_sources_cross_tenant_isolation(
@@ -352,13 +379,19 @@ def test_get_sources_cross_tenant_isolation(
     """``get_sources`` for one owner never exposes source values that
     exist only on the other owner's entries."""
     owner_a, owner_b, tag_a, tag_b, n_a, n_b = payload
+    tag_a, tag_b = _unique(tag_a), _unique(tag_b)
 
     # Use per-owner source values derived from the witness tags so they are
     # guaranteed distinct between a and b.
     source_a = f"r4-src-a-{tag_a}"
     source_b = f"r4-src-b-{tag_b}"
-    _insert_entries(rls_store, owner_a, tag_a, n_a, source=source_a)
-    _insert_entries(rls_store, owner_b, tag_b, n_b, source=source_b)
+    # ``get_sources`` returns only sources that have reported a status.
+    _insert_entries(rls_store, owner_a, tag_a, n_a, source_a, EntryType.STATUS)
+    _insert_entries(rls_store, owner_b, tag_b, n_b, source_b, EntryType.STATUS)
+
+    # Owner A sees their own source, so the checks below can't pass on an empty view.
+    a_sources = set(rls_store.get_sources(owner_a))
+    assert source_a in a_sources, f"owner_a({owner_a!r}) can't see their own source {source_a!r}"
 
     b_sources = set(rls_store.get_sources(owner_b))
     assert source_a not in b_sources, (
@@ -366,7 +399,6 @@ def test_get_sources_cross_tenant_isolation(
     )
 
     if n_b > 0:
-        a_sources = set(rls_store.get_sources(owner_a))
         assert source_b not in a_sources, (
             f"cross-tenant leak: owner_a({owner_a!r}) saw owner_b's source {source_b!r}"
         )
