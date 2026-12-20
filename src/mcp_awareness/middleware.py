@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import pathlib
+import time
 from collections import OrderedDict
 from collections.abc import Callable
 from typing import Any
@@ -181,6 +182,46 @@ class WellKnownMiddleware:
         await self.app(scope, receive, send)
 
 
+# Seconds a client should wait before retrying when the OAuth provider's
+# signing keys can't be fetched.
+_KEYS_UNAVAILABLE_RETRY_AFTER = 10
+
+
+# "Signing keys unavailable" warnings are logged at most this often.
+_KEYS_UNAVAILABLE_LOG_INTERVAL = 60.0
+_keys_unavailable_logged_at: float | None = None
+
+
+class _SigningKeysUnavailable(Exception):
+    """The OAuth provider's signing keys couldn't be fetched to check a token."""
+
+
+def _log_keys_unavailable(exc: Exception) -> None:
+    """Warn that the signing keys are unavailable, at most once a minute.
+
+    The exception's message names the JWKS URL, already made safe to log.
+    """
+    global _keys_unavailable_logged_at
+    now = time.monotonic()
+    if (
+        _keys_unavailable_logged_at is None
+        or now - _keys_unavailable_logged_at >= _KEYS_UNAVAILABLE_LOG_INTERVAL
+    ):
+        _keys_unavailable_logged_at = now
+        logger.warning("OAuth signing keys unavailable: %s", exc)
+
+
+def _is_self_signed_token(token: str) -> bool:
+    """True if the token's header names an HMAC (HS*) algorithm."""
+    import jwt
+
+    try:
+        alg = jwt.get_unverified_header(token).get("alg")
+    except jwt.InvalidTokenError:
+        return False
+    return isinstance(alg, str) and alg.upper().startswith("HS")
+
+
 class AuthMiddleware:
     """Validate JWT Bearer token and set owner context.
 
@@ -241,9 +282,26 @@ class AuthMiddleware:
         # Try self-signed JWT first
         owner_id, error = self._try_self_signed(token)
 
-        # Fall back to OAuth provider validation
-        if owner_id is None and self.oauth_validator is not None:
-            owner_id = await self._try_oauth(token)
+        # Fall back to OAuth provider validation. A self-signed (HS*) token
+        # that failed above is never an OAuth token: don't send it there, or
+        # an expired one would get a retryable 503 during a provider outage.
+        if (
+            owner_id is None
+            and self.oauth_validator is not None
+            and not _is_self_signed_token(token)
+        ):
+            try:
+                owner_id = await self._try_oauth(token)
+            except _SigningKeysUnavailable:
+                # Our side can't check the token right now. A 401 would make the
+                # client throw away a token that may well be valid (#420).
+                resp = JSONResponse(
+                    {"error": "Can't verify the token right now; try again shortly"},
+                    status_code=503,
+                    headers={"Retry-After": str(_KEYS_UNAVAILABLE_RETRY_AFTER)},
+                )
+                await resp(scope, receive, send)
+                return
             if owner_id is not None:
                 error = None
 
@@ -314,14 +372,24 @@ class AuthMiddleware:
             return None, None
 
     async def _try_oauth(self, token: str) -> str | None:
-        """Validate an OAuth token against the external provider's JWKS."""
+        """Validate an OAuth token against the external provider's JWKS.
+
+        Returns the owner id, or None if the token is invalid. Raises
+        ``_SigningKeysUnavailable`` if the provider's signing keys couldn't be
+        fetched, so the token can't be checked either way.
+        """
         import asyncio
+
+        from jwt import PyJWKClientConnectionError
 
         from .oauth import OAuthTokenValidator
 
         validator: OAuthTokenValidator = self.oauth_validator  # type: ignore[assignment]
         try:
             claims = await asyncio.to_thread(validator.validate, token)
+        except PyJWKClientConnectionError as exc:
+            _log_keys_unavailable(exc)
+            raise _SigningKeysUnavailable from exc
         except Exception:
             logger.warning("OAuth token validation failed", exc_info=True)
             return None

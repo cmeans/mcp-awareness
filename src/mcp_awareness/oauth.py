@@ -18,18 +18,324 @@
 
 from __future__ import annotations
 
+import base64
+import contextlib
+import http.client
 import json
 import logging
+import socket
+import ssl
 import threading
 import time
+import urllib.parse
 import urllib.request
 
 import jwt
-from jwt import PyJWKClient
+from jwt import PyJWK, PyJWKClientConnectionError, PyJWKClientError
+from jwt.api_jwk import PyJWKSet
 
 from .helpers import safe_url_for_log
 
 logger = logging.getLogger(__name__)
+
+# Seconds before a JWKS fetch is given up (PyJWT's per-read default is 30).
+JWKS_FETCH_TIMEOUT = 5
+# The largest JWKS response accepted, in bytes.
+JWKS_MAX_BYTES = 1024 * 1024
+# After a failed fetch, don't try again for this long: during an outage only
+# one request in this window waits for the timeout.
+JWKS_FAILURE_BACKOFF = 30
+# An unknown ``kid`` forces a fetch at most this often. Inside this window of
+# the last fetch, a token with an unknown ``kid`` gets "try again shortly"
+# (503): its key may have been rotated in moments ago.
+JWKS_REFRESH_COOLDOWN = 10
+# "Using the cached keys" warnings are logged at most this often.
+_WARNING_INTERVAL = 60
+
+
+def _proxy_for(scheme: str, netloc: str) -> tuple[str, int | None, dict[str, str]] | None:
+    """The proxy for *netloc* (host:port), as urllib would choose it from the environment.
+
+    Returns (proxy host, proxy port, extra headers carrying any credentials in
+    the proxy URL), or None to connect directly (no proxy, or ``NO_PROXY``).
+    """
+    proxy = urllib.request.getproxies().get(scheme)
+    if not proxy or urllib.request.proxy_bypass(netloc):
+        return None
+    if "://" not in proxy:
+        proxy = f"http://{proxy}"
+    parts = urllib.parse.urlsplit(proxy)
+    headers: dict[str, str] = {}
+    if parts.username is not None:
+        user = urllib.parse.unquote(parts.username)
+        password = urllib.parse.unquote(parts.password or "")
+        token = base64.b64encode(f"{user}:{password}".encode()).decode("ascii")
+        headers["Proxy-Authorization"] = f"Basic {token}"
+    return parts.hostname or "", parts.port, headers
+
+
+class _SigningKeys:
+    """The provider's signing keys, cached and refreshed in place.
+
+    The last good key set is never thrown away: a failed or unusable fetch
+    keeps it. One fetch runs at a time. A token whose ``kid`` is cached
+    never waits for a fetch: when the set is stale, it's refreshed in the
+    background. ``PyJWKClientConnectionError`` means the key a token needs
+    can't be had right now (nothing cached, the fetch failed, or the ``kid``
+    is new and the set was fetched moments ago), so the token may still be
+    valid. This doesn't use ``PyJWKClient``, whose caching and locking differ
+    between PyJWT versions.
+    """
+
+    def __init__(self, uri: str, ttl: float) -> None:
+        if urllib.parse.urlparse(uri).scheme.lower() not in ("http", "https"):
+            raise ValueError(f"JWKS URI must be http or https: {safe_url_for_log(uri)}")
+        self.uri = uri
+        self._ttl = ttl
+        self._keys: dict[str, PyJWK] = {}
+        self._fetched_at: float | None = None
+        self._failed_at: float | None = None
+        self._warned_at: float | None = None
+        self._fetching = False
+        self._generation = 0  # counts successful fetches
+        self._cond = threading.Condition()
+        # The socket the current fetch worker is using, so the waiting side
+        # can cut it at the deadline.
+        self._sock: socket.socket | None = None
+        self._conn: http.client.HTTPConnection | None = None
+        self._worker: threading.Thread | None = None  # the latest fetch worker
+
+    def get(self, kid: str) -> PyJWK:
+        """Return the signing key for *kid*, fetching the key set if needed.
+
+        Raises:
+            PyJWKClientConnectionError: the key can't be had right now.
+            PyJWKClientError: the provider doesn't publish *kid*.
+        """
+        with self._cond:
+            seen_generation = self._generation
+            # Don't wait longer than one fetch should take for someone else's.
+            wait_until = time.monotonic() + JWKS_FETCH_TIMEOUT + 1
+            while True:
+                now = time.monotonic()
+                key = self._keys.get(kid)
+                age = None if self._fetched_at is None else now - self._fetched_at
+                stale = age is None or age >= self._ttl
+                if key is not None:
+                    if stale and not self._fetching and not self._backing_off(now):
+                        self._fetching = True
+                        try:
+                            threading.Thread(target=self._refresh, daemon=True).start()
+                        except Exception:
+                            self._fetching = False
+                            logger.warning("Couldn't start a JWKS refresh", exc_info=True)
+                    return key
+                if self._generation != seen_generation:
+                    # A fetch finished while we waited, and kid isn't in it.
+                    raise PyJWKClientError(f'Unable to find a signing key that matches: "{kid}"')
+                if age is not None and age < JWKS_REFRESH_COOLDOWN:
+                    raise PyJWKClientConnectionError(
+                        f'Signing key "{kid}" isn\'t in the key set fetched moments ago; '
+                        "it may be new, so try again shortly"
+                    )
+                if self._backing_off(now):
+                    raise PyJWKClientConnectionError(
+                        f"JWKS fetch from {safe_url_for_log(self.uri)} failed recently; "
+                        "not retrying yet"
+                    )
+                if not self._fetching:
+                    break
+                if now >= wait_until:
+                    raise PyJWKClientConnectionError(
+                        f"JWKS fetch from {safe_url_for_log(self.uri)} is taking too long"
+                    )
+                self._cond.wait(timeout=wait_until - now)
+            self._fetching = True
+        self._refresh(reraise=True)
+        with self._cond:
+            key = self._keys.get(kid)
+        if key is None:
+            raise PyJWKClientError(f'Unable to find a signing key that matches: "{kid}"')
+        return key
+
+    def _backing_off(self, now: float) -> bool:
+        return self._failed_at is not None and now - self._failed_at < JWKS_FAILURE_BACKOFF
+
+    def _refresh(self, reraise: bool = False) -> None:
+        """Fetch the key set (the caller has set ``_fetching``), then wake waiters.
+
+        Any failure counts as a failed fetch: the cached keys are kept, the
+        backoff starts, and ``_fetching`` is always cleared.
+        """
+        keys: dict[str, PyJWK] | None = None
+        error: PyJWKClientConnectionError | None = None
+        try:
+            keys = self._fetch_with_deadline()
+        except PyJWKClientConnectionError as exc:
+            error = exc
+        except Exception as exc:
+            error = PyJWKClientConnectionError(
+                f"JWKS fetch from {safe_url_for_log(self.uri)} failed: {exc!r}"
+            )
+            error.__cause__ = exc
+        finally:
+            with self._cond:
+                if keys is not None:
+                    self._keys = keys
+                    self._fetched_at = time.monotonic()
+                    self._failed_at = None
+                    self._generation += 1
+                else:
+                    self._failed_at = time.monotonic()
+                    if self._keys:
+                        self._warn_using_cached_keys()
+                self._fetching = False
+                self._cond.notify_all()
+        if error is not None and reraise:
+            raise error
+
+    def _fetch_with_deadline(self) -> dict[str, PyJWK]:
+        """Run ``_fetch`` in a worker thread and give up on it at the deadline.
+
+        Socket timeouts apply to each read, so an endpoint that drips bytes
+        (in the headers or the body) could keep a fetch going for hours. The
+        worker only hands back a result; it never touches the cache, so one
+        that's abandoned and finishes late changes nothing. At most one
+        worker is alive: while an abandoned one is still blocked, a new
+        attempt starts no thread and counts as a failed fetch.
+        """
+        if self._worker is not None and self._worker.is_alive():
+            logger.warning(
+                "JWKS fetch from %s is still blocked; not starting another",
+                safe_url_for_log(self.uri),
+            )
+            raise PyJWKClientConnectionError(
+                f"JWKS fetch from {safe_url_for_log(self.uri)} is still blocked"
+            )
+        outcome: list[dict[str, PyJWK] | BaseException] = []
+        done = threading.Event()
+
+        def work() -> None:
+            try:
+                outcome.append(self._fetch())
+            except BaseException as exc:
+                outcome.append(exc)
+            finally:
+                done.set()
+
+        worker = threading.Thread(target=work, daemon=True)
+        worker.start()
+        self._worker = worker
+        if not done.wait(JWKS_FETCH_TIMEOUT):
+            # Cut the connection so the worker's read fails now and the slot
+            # frees, rather than when the endpoint finally stops sending.
+            self._abort_connection()
+            worker.join(1)
+            raise PyJWKClientConnectionError(
+                f"JWKS fetch from {safe_url_for_log(self.uri)} took over {JWKS_FETCH_TIMEOUT} s"
+            )
+        result = outcome[0]
+        if isinstance(result, BaseException):
+            raise result
+        return result
+
+    def _abort_connection(self) -> None:
+        sock = self._sock
+        if sock is None and self._conn is not None:
+            # Still connecting (for example, waiting on a proxy's CONNECT reply).
+            sock = self._conn.sock
+        if sock is not None:
+            with contextlib.suppress(OSError):
+                sock.shutdown(socket.SHUT_RDWR)
+
+    def _fetch(self) -> dict[str, PyJWK]:
+        """Fetch and parse the key set; any failure is a connection error.
+
+        Uses ``http.client`` directly (no redirects followed), so the
+        connection can be cut from another thread at the deadline.
+        """
+        url = urllib.parse.urlsplit(self.uri)
+        host = url.hostname or ""
+        path = (url.path or "/") + (f"?{url.query}" if url.query else "")
+        headers = {"Accept": "application/json"}
+        https = url.scheme.lower() == "https"
+        conn: http.client.HTTPConnection
+        # host:port, as urllib passes it, so NO_PROXY entries with a port match.
+        proxy = _proxy_for(url.scheme.lower(), url.netloc.rpartition("@")[2])
+        if proxy is None:
+            conn = (
+                http.client.HTTPSConnection(
+                    host, url.port, timeout=JWKS_FETCH_TIMEOUT, context=ssl.create_default_context()
+                )
+                if https
+                else http.client.HTTPConnection(host, url.port, timeout=JWKS_FETCH_TIMEOUT)
+            )
+        else:
+            proxy_host, proxy_port, proxy_auth = proxy
+            if https:
+                # CONNECT through the proxy; TLS (and its hostname check and
+                # SNI) is with the JWKS host itself.
+                conn = http.client.HTTPSConnection(
+                    proxy_host,
+                    proxy_port,
+                    timeout=JWKS_FETCH_TIMEOUT,
+                    context=ssl.create_default_context(),
+                )
+                conn.set_tunnel(host, url.port, headers=proxy_auth)
+            else:
+                # Plain HTTP: ask the proxy for the absolute URL.
+                conn = http.client.HTTPConnection(
+                    proxy_host, proxy_port, timeout=JWKS_FETCH_TIMEOUT
+                )
+                path = urllib.parse.urlunsplit(url._replace(fragment=""))
+                headers.update(proxy_auth)
+        self._conn = conn
+        try:
+            conn.connect()
+            # Keep the socket: the connection forgets it once the response
+            # starts on a connection that will close.
+            self._sock = conn.sock
+            conn.request("GET", path, headers=headers)
+            resp = conn.getresponse()
+            if resp.status != 200:
+                raise ValueError(f"HTTP {resp.status} {resp.reason}")
+            body = bytearray()
+            while chunk := resp.read1(65536):
+                body += chunk
+                if len(body) > JWKS_MAX_BYTES:
+                    raise ValueError(f"response is over {JWKS_MAX_BYTES} bytes")
+            data = json.loads(bytes(body))
+        except (OSError, http.client.HTTPException, ValueError) as exc:
+            raise PyJWKClientConnectionError(
+                f"JWKS fetch from {safe_url_for_log(self.uri)} failed: {exc}"
+            ) from exc
+        finally:
+            self._sock = None
+            self._conn = None
+            conn.close()
+        try:
+            jwk_set = PyJWKSet.from_dict(data)
+        except Exception as exc:
+            # A 200 that isn't a key set (an error object, no usable keys) is
+            # the provider's problem, not the token's: keep the keys we have.
+            raise PyJWKClientConnectionError(
+                f"JWKS from {safe_url_for_log(self.uri)} has no usable keys: {exc}"
+            ) from exc
+        keys = {k.key_id: k for k in jwk_set.keys if k.key_id and k.public_key_use in ("sig", None)}
+        if not keys:
+            raise PyJWKClientConnectionError(
+                f"JWKS from {safe_url_for_log(self.uri)} has no signing keys"
+            )
+        return keys
+
+    def _warn_using_cached_keys(self) -> None:
+        now = time.monotonic()
+        if self._warned_at is None or now - self._warned_at >= _WARNING_INTERVAL:
+            self._warned_at = now
+            logger.warning(
+                "JWKS refresh from %s failed, using the cached keys",
+                safe_url_for_log(self.uri),
+            )
 
 
 class OAuthTokenValidator:
@@ -45,7 +351,7 @@ class OAuthTokenValidator:
         audience: str = "",
         jwks_uri: str = "",
         user_claim: str = "sub",
-        jwks_cache_ttl: int = 3600,
+        jwks_cache_ttl: float = 3600,
     ) -> None:
         self.issuer = issuer.rstrip("/")
         self.audience = audience
@@ -58,10 +364,8 @@ class OAuthTokenValidator:
         else:
             self._jwks_uri, self._userinfo_endpoint = self._discover_oidc_config()
 
-        self._jwk_client = PyJWKClient(self._jwks_uri, cache_jwk_set=True)
-        self._jwks_cache_ttl = jwks_cache_ttl
-        self._last_jwks_fetch: float = 0.0
-        self._jwks_lock = threading.Lock()
+        # Refreshed in place every jwks_cache_ttl seconds, kept if a refresh fails.
+        self._signing_keys = _SigningKeys(self._jwks_uri, ttl=jwks_cache_ttl)
 
     def _discover_oidc_config(self) -> tuple[str, str]:
         """Discover JWKS URI and userinfo endpoint from OpenID configuration."""
@@ -121,21 +425,27 @@ class OAuthTokenValidator:
 
         Raises:
             jwt.InvalidTokenError: if token is invalid, expired, or unverifiable.
+            jwt.PyJWKClientError: if no signing key matches the token's ``kid``.
+            jwt.PyJWKClientConnectionError: if the signing keys couldn't be
+                fetched and none are cached; the token may still be valid.
         """
-        # Refresh JWKS cache if stale (lock prevents thundering herd)
-        now = time.monotonic()
-        if now - self._last_jwks_fetch > self._jwks_cache_ttl:
-            with self._jwks_lock:
-                # Double-check after acquiring lock
-                if now - self._last_jwks_fetch > self._jwks_cache_ttl:
-                    self._jwk_client = PyJWKClient(self._jwks_uri, cache_jwk_set=True)
-                    self._last_jwks_fetch = time.monotonic()
-
-        signing_key = self._jwk_client.get_signing_key_from_jwt(token)
+        # Check the issuer before looking up keys, so a token from another
+        # issuer is rejected without a fetch (and without a 503 in an outage).
+        unverified = jwt.decode(token, options={"verify_signature": False})
+        if unverified.get("iss") != self.issuer:
+            raise jwt.InvalidIssuerError("Invalid issuer")
+        kid = jwt.get_unverified_header(token).get("kid")
+        if not isinstance(kid, str) or not kid:
+            raise jwt.InvalidTokenError("Token header has no 'kid'")
+        signing_key = self._signing_keys.get(kid)
+        # Enforce the key's own algorithm: an RS512 key never checks an RS256
+        # token. (PyJWT 2.12 doesn't check this itself.)
+        if jwt.get_unverified_header(token).get("alg") != signing_key.algorithm_name:
+            raise jwt.InvalidAlgorithmError("Token algorithm doesn't match the signing key's")
 
         # Build kwargs for jwt.decode
         kwargs: dict[str, object] = {
-            "key": signing_key.key,
+            "key": signing_key,
             "algorithms": ["RS256", "ES256"],
             "issuer": self.issuer,
         }
