@@ -224,8 +224,11 @@ async def get_knowledge(
     get_knowledge(tags=["finance"], hint="retirement savings") returns all
     finance entries but with retirement-related ones ranked first.
     mode: omit for full entries, 'list' for metadata only (id, type, source,
-    description, tags, created, updated — no content or changelog). Use 'list'
-    to orient before pulling full entries.
+    description, tags, created, updated, plus short type-specific fields:
+    goal/state for intentions, key/value/scope for preferences,
+    metric/suppress_level/expires for suppressions, schema_ref/schema_version
+    for records — no content or changelog). Use 'list' to orient before
+    pulling full entries.
     Use limit/offset for pagination (e.g., limit=10, offset=0 for first page).
     language: optional ISO 639-1 code to filter entries by their stored language
     (e.g., language='fr' returns only French entries). Useful for "show me all
@@ -749,8 +752,14 @@ async def update_entry(
     language: str | None = None,
 ) -> str:
     """Update an existing entry in place, preserving its ID and creation timestamp.
-    Only works on knowledge types: note, pattern, context, preference.
-    Status, alert, and suppression entries are immutable.
+    Works on note, pattern, context, preference, intention and record entries.
+    Record content is re-validated against the record's pinned schema.
+    A preference's value is changed with set_preference, not here. An
+    intention's goal can't be changed; change its state with update_intention.
+    These can't be updated: status, alert, suppression and schema. Report
+    status or an alert again; for a suppression, delete_entry it, then
+    suppress_alert again (suppress_alert adds a new one and the old stays
+    active); for a schema, register a new version.
     Only provided fields are updated — omit fields to leave them unchanged.
     Changes are tracked in a changelog array within the entry data.
     Use get_knowledge(include_history='true') to see change history.
@@ -832,7 +841,7 @@ async def update_entry(
             updates["content"] = _content_to_validate
     # --- end branching ---
     if content is not None and "content" not in updates:
-        # Non-record knowledge types (note/pattern/context/preference) persist
+        # Non-record types (note/pattern/context/preference/intention) persist
         # content as a string; stringify non-string payloads for consistency.
         updates["content"] = content if isinstance(content, str) else json.dumps(content)
     result = _srv.store.update_entry(_srv._owner_id(), entry_id, updates)

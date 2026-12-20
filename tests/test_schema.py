@@ -249,6 +249,100 @@ def test_to_list_dict_intention_includes_goal_state():
     assert "data" not in d
 
 
+def test_to_list_dict_preference_includes_key_value_scope():
+    """Preferences include key, value and scope in list mode (#456)."""
+    entry = Entry(
+        id=make_id(),
+        type=EntryType.PREFERENCE,
+        source="global",
+        tags=[],
+        created=now_utc(),
+        data={"key": "alert_verbosity", "value": "one_sentence", "scope": "global"},
+    )
+    d = entry.to_list_dict()
+    assert d["key"] == "alert_verbosity"
+    assert d["value"] == "one_sentence"
+    assert d["scope"] == "global"
+    assert "data" not in d
+
+
+def test_to_list_dict_suppression_includes_metric_level_reason():
+    """Suppressions say what they suppress in list mode: metric, level, and reason."""
+    entry = Entry(
+        id=make_id(),
+        type=EntryType.SUPPRESSION,
+        source="nas",
+        tags=[],
+        created=now_utc(),
+        data={
+            "metric": "cpu_pct",
+            "suppress_level": "warning",
+            "escalation_override": True,
+            "reason": "Maintenance window",
+        },
+    )
+    d = entry.to_list_dict()
+    assert d["description"] == "Maintenance window"
+    assert d["metric"] == "cpu_pct"
+    assert d["suppress_level"] == "warning"
+    assert d["expires"] is None
+    assert "escalation_override" not in d
+
+
+def test_to_list_dict_whole_source_suppression_omits_metric():
+    """A whole-source suppression has no metric key, and shows when it expires."""
+    now = now_utc()
+    entry = Entry(
+        id=make_id(),
+        type=EntryType.SUPPRESSION,
+        source="nas",
+        tags=[],
+        created=now,
+        expires=now + timedelta(minutes=60),
+        data={"metric": None, "suppress_level": "warning", "reason": ""},
+    )
+    d = entry.to_list_dict()
+    assert "metric" not in d
+    assert d["expires"] == (now + timedelta(minutes=60)).isoformat()
+
+
+def test_to_list_dict_record_includes_schema_ref_version():
+    """Records name their schema in list mode, but not their content."""
+    entry = Entry(
+        id=make_id(),
+        type=EntryType.RECORD,
+        source="edge",
+        tags=[],
+        created=now_utc(),
+        data={
+            "schema_ref": "edge-manifest",
+            "schema_version": "1.0.0",
+            "content": {"big": "payload"},
+            "description": "NAS manifest",
+        },
+        logical_key="nas-manifest",
+    )
+    d = entry.to_list_dict()
+    assert d["schema_ref"] == "edge-manifest"
+    assert d["schema_version"] == "1.0.0"
+    assert d["description"] == "NAS manifest"
+    assert "content" not in d
+
+
+def test_to_list_dict_note_has_no_type_specific_fields():
+    """Types without extra list-mode fields keep the base shape."""
+    entry = Entry(
+        id=make_id(),
+        type=EntryType.NOTE,
+        source="personal",
+        tags=[],
+        created=now_utc(),
+        data={"description": "A note", "content": "long body"},
+    )
+    d = entry.to_list_dict()
+    assert set(d) == {"id", "type", "source", "tags", "description", "created", "updated"}
+
+
 def test_entry_type_schema_value():
     assert EntryType.SCHEMA.value == "schema"
     assert EntryType("schema") is EntryType.SCHEMA

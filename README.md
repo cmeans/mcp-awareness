@@ -326,7 +326,7 @@ The server exposes 32 MCP tools. Clients that support MCP resources also get 6 r
 
 | Tool | Description |
 |------|-------------|
-| `update_entry` | Update a knowledge entry in place (note, pattern, context, preference). Tracks changes in `changelog`. Status/alert/suppression are immutable. |
+| `update_entry` | Update an entry in place (note, pattern, context, preference, intention, record; record content is re-validated against its schema). Tracks changes in `changelog`. Status, alert, suppression and schema entries can't be updated. |
 | `delete_entry` | Soft-delete entries (30-day trash). By ID, by source + type, or by source. Bulk deletes require `confirm=True` (dry-run by default). |
 | `restore_entry` | Restore a soft-deleted entry from trash. |
 | `get_deleted` | List all entries in trash with IDs for restore. |

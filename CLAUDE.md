@@ -116,7 +116,7 @@ src/mcp_awareness/
 - Eight entry types: status, alert, pattern, suppression, context, preference, note, intention
 - One status entry per source (upsert), alerts keyed by source + alert_id, preferences upsert by key + scope
 - Notes support optional content payload with MIME content_type; JSON content auto-serialized if Pydantic deserializes before str validator
-- update_entry works on knowledge types only (note/pattern/context/preference); status/alert/suppression are immutable. Changes tracked in changelog array
+- update_entry works on note/pattern/context/preference/intention/record entries (record content re-validated against its schema); status/alert/suppression/schema can't be updated. Changes tracked in changelog array, including fields the entry didn't have before
 - Suppressions use expiry timestamps + escalation override (critical breaks through warning-level suppression)
 - Pattern matching uses word-overlap between effect string and alert fields (hyphens/dashes normalized); hour ranges handle overnight wraparound
 - Soft delete: `delete_entry` moves to trash (30-day retention), `restore_entry` recovers, `get_deleted` lists trash. Bulk deletes require `confirm=True` (dry-run by default). Auto-purged by existing `_cleanup_expired`.

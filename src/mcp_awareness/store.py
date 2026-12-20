@@ -168,7 +168,10 @@ class Store(Protocol):
         ...
 
     def update_entry(self, owner_id: str, entry_id: str, updates: dict[str, Any]) -> Entry | None:
-        """Update a knowledge entry in place, appending previous values to changelog."""
+        """Update a note, pattern, context, preference, intention or record in place.
+
+        Appends previous values to changelog (None for a field that was absent).
+        """
         ...
 
     def upsert_by_logical_key(
