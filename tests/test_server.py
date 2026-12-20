@@ -2996,6 +2996,66 @@ class TestSemanticSearchTool:
         # how many branches match; just verify it's positive and reasonable.
         assert result[0]["similarity"] > 0
 
+    @staticmethod
+    def _add_english_pair() -> tuple[str, str]:
+        """Add a text match with no embedding, then a newer vector match; return their IDs."""
+        s = _store()
+        ids = []
+        for description in ("The activated sensors are running", "Something about cooking"):
+            entry = Entry(
+                id=make_id(),
+                type=EntryType.NOTE,
+                source="lang-test",
+                tags=["lang-test"],
+                created=now_utc(),
+                expires=None,
+                data={"description": description},
+                language="english",
+            )
+            s.add(TEST_OWNER, entry)
+            ids.append(entry.id)
+        s.upsert_embedding(
+            TEST_OWNER, ids[1], "mock", 768, "h1", TestSemanticSearchTool._vec(768, 0)
+        )
+        return ids[0], ids[1]
+
+    @staticmethod
+    def _mock_provider() -> object:
+        class MockProvider:
+            model_name = "mock"
+            dimensions = 768
+
+            def embed(self, texts: list[str]) -> list[list[float]]:
+                return [TestSemanticSearchTool._vec(768, 0) for _ in texts]
+
+            def is_available(self) -> bool:
+                return True
+
+        return MockProvider()
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize(
+        ("language", "found"),
+        [(None, True), ("en", True), ("ja", True), ("simple", False), (" Simple ", False)],
+    )
+    async def test_search_language(self, monkeypatch, language, found) -> None:
+        """Word forms match by default and for unknown codes, but not with 'simple' (#427)."""
+        monkeypatch.setattr(server_mod, "_embedding_provider", self._mock_provider())
+        text_id, _ = self._add_english_pair()
+        page = json.loads(await server_mod.search(query="activate sensor", language=language))
+        assert (text_id in [e["id"] for e in page["entries"]]) is found
+
+    @pytest.mark.anyio
+    async def test_hint_matches_word_forms(self, monkeypatch) -> None:
+        """get_knowledge's hint scores an entry that only full-text search can match (#427)."""
+        monkeypatch.setattr(server_mod, "_embedding_provider", self._mock_provider())
+        text_id, _ = self._add_english_pair()
+        page = json.loads(
+            await server_mod.get_knowledge(tags=["lang-test"], hint="activate sensor")
+        )
+        scores = {e["id"]: e.get("similarity") for e in page["entries"]}
+        assert scores[text_id] is not None
+
     @pytest.mark.anyio
     async def test_deprecated_semantic_search_delegates(self, monkeypatch) -> None:
         """The deprecated semantic_search alias delegates to search with all params."""

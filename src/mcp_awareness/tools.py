@@ -297,7 +297,6 @@ async def get_knowledge(
                         embedding=hint_vec[0],
                         model=provider.model_name,
                         query_text=hint,
-                        query_language=SIMPLE,
                         source=source,
                         tags=tags,
                         entry_type=hint_et,
@@ -1459,8 +1458,9 @@ async def search(
     Combines with filters: source, tags, entry_type, since, until.
     Returns entries sorted by relevance with similarity scores.
     Requires an embedding provider (AWARENESS_EMBEDDING_PROVIDER env var).
-    language: optional ISO 639-1 code for query-time language resolution (e.g., 'en').
-    Affects the FTS branch — lexical matching uses language-specific stemming.
+    language: rarely needed. By default, exact-word matching uses each entry's own
+    language, so 'activated' also finds 'activate'. An ISO 639-1 code (e.g., 'en')
+    parses the query in that language only; 'simple' turns word-form matching off.
     mode: omit for full entries, 'list' for metadata only + similarity."""
     from .language import iso_to_regconfig
 
@@ -1468,7 +1468,10 @@ async def search(
     since_dt = _validate_timestamp(since, "since")
     until_dt = _validate_timestamp(until, "until")
     et = _parse_entry_type(entry_type)
-    query_language = iso_to_regconfig(language) if language else SIMPLE
+    # None matches each entry in its own language. Unknown codes do the same.
+    query_language: str | None = iso_to_regconfig(language)
+    if query_language == SIMPLE and (language or "").strip().lower() != SIMPLE:
+        query_language = None
     provider = _srv._get_embedding_provider()
     if not provider.is_available():
         _error_response(

@@ -25,7 +25,6 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Protocol, runtime_checkable
 
-from .language import SIMPLE
 from .schema import Entry, EntryType
 
 # How long soft-deleted entries remain recoverable before auto-purge
@@ -326,7 +325,7 @@ class Store(Protocol):
         embedding: list[float],
         model: str,
         query_text: str = "",
-        query_language: str = SIMPLE,
+        query_language: str | None = None,
         entry_type: EntryType | None = None,
         source: str | None = None,
         tags: list[str] | None = None,
@@ -334,7 +333,10 @@ class Store(Protocol):
         until: datetime | None = None,
         limit: int = 10,
     ) -> list[tuple[Entry, float]]:
-        """Hybrid search: vector + FTS fused via RRF. Returns (entry, score) pairs."""
+        """Hybrid search: vector + FTS fused via RRF. Returns (entry, score) pairs.
+
+        query_language: regconfig for query_text; None uses each entry's own language.
+        """
         ...
 
     def get_referencing_entries(self, owner_id: str, entry_id: str) -> list[Entry]:

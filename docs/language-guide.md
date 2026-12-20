@@ -305,7 +305,7 @@ special value `"simple"` (entries with no detected language).
 
 ```mermaid
 flowchart TD
-    Q["search(query, ...)"] --> P["Resolve query language"]
+    Q["search(query, ...)"] --> P["Parse query once per\nentry language"]
     P --> V["Vector branch\n(exact scan)"]
     P --> F["FTS branch\n(GIN index)"]
 
@@ -313,7 +313,7 @@ flowchart TD
     V1 --> V2["Cosine similarity\nagainst entry embeddings"]
     V2 --> V3["Top N by vector score"]
 
-    F --> F1["Parse query as ts_query\n(using query's regconfig)"]
+    F --> F1["Parse query as ts_query\n(one per entry language)"]
     F1 --> F2["Match against entry tsvector\n(per-entry language stemming)"]
     F2 --> F3["Rank by ts_rank_cd"]
 
@@ -338,10 +338,16 @@ The `search` tool runs two branches in parallel:
   the multilingual embedding model handles cross-lingual matching
   internally. A French query can find English entries and vice versa.
 - **FTS branch** (blue above) — parses the query as a Postgres
-  `ts_query` using the query's resolved language for stemming, then
-  matches against entries' `tsv` column (which uses each entry's own
-  language for stemming). This is **language-specific** — French
-  stemming matches French entries, English matches English.
+  `ts_query` once for each language your entries are stored under, and
+  matches each entry with the query parsed in its own language. So
+  `activated` finds an English entry that says "activate" without your
+  passing a language. This is still **language-specific**: it matches
+  word forms, not translations.
+
+You rarely need `search`'s `language` parameter. With an ISO 639-1 code,
+the query is parsed in that language only. `language="simple"` turns
+word-form matching off, so only exact words match, and it misses entries
+whose stored words were stemmed. Codes with no FTS support are ignored.
 
 Results from both branches are fused via **Reciprocal Rank Fusion**
 (red above, k=60). RRF doesn't care about absolute scores — it
