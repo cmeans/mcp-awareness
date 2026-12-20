@@ -10,7 +10,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## PR conventions
 
 Every PR that changes functionality must include:
-- **CHANGELOG update** — add entries under `[Unreleased]` following Keep a Changelog format
+- **CHANGELOG update** — add entries under `[Unreleased]` in the format below
 - **README update** — if the change affects "Current status", "Implemented", test count, or tool count, update those sections
 - **Test count** — update the test count in README if tests were added or removed
 - **QA section** — every PR body must include a `## QA` section with:
@@ -37,6 +37,16 @@ Every PR that changes functionality must include:
 - **QA Approved label** — PRs cannot be merged without the `QA Approved` label. A CI check (`qa-gate.yml`) enforces this. After completing the QA checklist, add the label to unblock merge. CI already runs pytest, ruff, and mypy — the QA section is for manual verification only.
 - **Data dictionary** — update `docs/data-dictionary.md` if schema changed
 
+## CHANGELOG format
+
+Keep a Changelog sections, plus `Highlights` first and `Maintenance` last. Written for people who use or run the server:
+
+- **Highlights** — three to five plain sentences on what this version means for a user. Update them when a PR adds something that belongs there; leave the section out if nothing does.
+- **Added, Changed, Deprecated, Removed, Fixed, Security** — one entry per user-visible change, in one or two sentences: what's different for the reader, and what they need to do, if anything. Link the PR. How it works, root causes and test results go in the PR, not here.
+- **Maintenance** — CI, tests, tooling and dependency updates, one line each. Dependabot's entries are added here automatically. A vulnerability fix that affects users goes under Security.
+
+Released versions stay as they are.
+
 ## Release process
 
 **Principle**: Every PR merges independently with its own QA. Releases are a separate version-stamp step, not bundled into feature PRs.
@@ -47,9 +57,10 @@ Every PR that changes functionality must include:
 3. QA the PR, add `QA Approved` label, merge
 
 ### Release PRs (version stamp only — no code changes)
-4. Create a release PR that: renames `[Unreleased]` → `[x.y.z] - YYYY-MM-DD`, updates comparison links, bumps `pyproject.toml` version, and updates README if needed. (`docker-compose.yaml` uses `:latest` — no update needed.)
+4. Create a release PR that: renames `[Unreleased]` → `[x.y.z] - YYYY-MM-DD`, updates comparison links, checks that the Highlights cover the release, bumps `pyproject.toml` version, and updates README if needed. (`docker-compose.yaml` uses `:latest` — no update needed.)
 5. QA pass is lightweight — no manual tests needed since all code was already tested in feature PRs
 6. Merge, then **tag after merge** — `git tag -a vx.y.z -m "vx.y.z — summary"` then `git push origin vx.y.z`
+7. **Publish a GitHub Release** for the tag once its image is published: `gh release create vx.y.z --verify-tag --title "vx.y.z — summary" --notes-file <file>`. The notes are the version's CHANGELOG section without Maintenance: the Highlights, then what changed, plus anything to do when upgrading and a link to the full changelog
 
 ### When to release
 - After any user-facing change lands (feature, bug fix, behavior change)
