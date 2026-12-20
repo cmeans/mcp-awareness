@@ -2935,7 +2935,13 @@ class TestSemanticSearchTool:
             def embed(self, texts: list[str]) -> list[list[float]]:
                 if kind == "raises":
                     raise ConnectionError("http://ollama.internal:11434 refused")
-                return []
+                good = [1.0] + [0.0] * 767
+                bad: dict[str, list[list[float]]] = {
+                    "empty": [],
+                    "short": [[1.0, 0.0, 0.0]],
+                    "nan": [[float("nan")] * 768],
+                }
+                return bad.get(kind, [good])
 
             def is_available(self) -> bool:
                 return kind != "down"
@@ -2943,8 +2949,8 @@ class TestSemanticSearchTool:
         return NullEmbedding() if kind == "none" else Broken()
 
     @pytest.mark.anyio
-    @pytest.mark.parametrize("kind", ["none", "down", "empty", "raises"])
-    async def test_search_without_embeddings_matches_words(self, monkeypatch, kind) -> None:
+    @pytest.mark.parametrize("kind", ["none", "down", "empty", "raises", "short", "nan"])
+    async def test_search_without_embeddings_matches_words(self, monkeypatch, caplog, kind) -> None:
         """Without a query embedding, search returns word matches only, and says so (#440)."""
         monkeypatch.setattr(server_mod, "_embedding_provider", self._mock_provider())
         self._add_scored([0.9])
@@ -2952,11 +2958,17 @@ class TestSemanticSearchTool:
             source="words", tags=["words"], description="The hallway sensors need new batteries"
         )
         monkeypatch.setattr(server_mod, "_embedding_provider", self._broken_provider(kind))
+        caplog.clear()
         page = json.loads(await server_mod.search(query="sensor battery"))
         assert [e["source"] for e in page["entries"]] == ["words"]
         assert "cosine_similarity" not in page["entries"][0]
-        assert page["degraded"]["reason"] == "embeddings_unavailable"
+        configured = kind != "none"
+        assert page["degraded"]["reason"] == (
+            "embeddings_unavailable" if configured else "embeddings_not_configured"
+        )
         assert "ollama.internal" not in json.dumps(page)
+        # An operator can see an outage in the log; a server without a provider isn't one.
+        assert ("searching by words only" in caplog.text) is configured
 
     @pytest.mark.anyio
     async def test_search_without_embeddings_and_a_cutoff(self, monkeypatch) -> None:

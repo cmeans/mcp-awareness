@@ -362,7 +362,8 @@ Search always returns its best candidates, even when none of them is
 relevant. `similarity` can't tell you that: it's the fused rank score,
 which depends on a result's rank, not on how relevant it is. Each result also has
 `cosine_similarity`, the raw closeness in meaning to the query. Results
-with no embedding don't have one.
+with no embedding don't have one, and no result does when the reply is
+`degraded`.
 
 `min_similarity` drops every result whose `cosine_similarity` is below it:
 
@@ -434,8 +435,8 @@ irrelevant results cost you more than missed ones.
 | Long document (>500 chars) | ✗ partial (first 500 chars embedded) | ✓ full text indexed | FTS rescues buried terms |
 | Embeddings unavailable (no provider configured, or Ollama is down) | ✗ skipped | ✓ only branch | Word matches only; the reply has a `degraded` object |
 
-**Graceful degradation:** if no embedding provider is configured,
-search runs FTS only. If an entry has no embedding (new entry,
+**Graceful degradation:** if the query can't be embedded (no provider
+configured, or Ollama is down), search runs FTS only. If an entry has no embedding (new entry,
 backfill not yet run), it still participates in FTS. If the query
 text is too short for meaningful FTS (stop words only), the vector
 branch carries. Each branch compensates for the other's gaps.

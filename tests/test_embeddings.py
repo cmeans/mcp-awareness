@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import os
+from http.client import IncompleteRead
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -280,6 +281,19 @@ class TestOllamaEmbeddingUnit:
         """is_available returns False when Ollama is unreachable."""
         p = OllamaEmbedding(base_url="http://localhost:19999")
         assert p.is_available() is False
+
+    @pytest.mark.parametrize(
+        "reply",
+        [IncompleteRead(b""), b"<html>", b"[]", b'{"models": null}', b'{"models": [null]}'],
+    )
+    def test_malformed_reply_is_not_available(self, reply):
+        """A half-working Ollama counts as unavailable instead of raising."""
+        resp = MagicMock()
+        resp.__enter__.return_value.read.configure_mock(
+            **{"side_effect" if isinstance(reply, Exception) else "return_value": reply}
+        )
+        with patch("urllib.request.urlopen", return_value=resp):
+            assert OllamaEmbedding().is_available() is False
 
     def test_partial_response_raises(self):
         """embed() raises ValueError when Ollama returns fewer embeddings than inputs."""
