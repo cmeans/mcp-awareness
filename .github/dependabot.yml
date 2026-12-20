@@ -34,6 +34,8 @@ updates:
       day: "monday"
       time: "03:00"
       timezone: "America/Chicago"
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 5
     labels:
       - "dependencies"
@@ -55,7 +57,7 @@ updates:
           - "minor"
           - "patch"
 
-  # GitHub Actions — workflow step versions (actions/checkout@vN, etc.).
+  # GitHub Actions — workflow step versions (pinned commit SHAs).
   # Always group: these bumps are mechanical and low-risk.
   - package-ecosystem: "github-actions"
     directory: "/"
@@ -64,6 +66,8 @@ updates:
       day: "monday"
       time: "03:00"
       timezone: "America/Chicago"
+    cooldown:
+      default-days: 7
     labels:
       - "dependencies"
       - "github-actions"
@@ -85,6 +89,8 @@ updates:
       day: "monday"
       time: "03:00"
       timezone: "America/Chicago"
+    cooldown:
+      default-days: 7
     labels:
       - "dependencies"
       - "docker"
@@ -106,6 +112,8 @@ updates:
       day: "monday"
       time: "03:00"
       timezone: "America/Chicago"
+    cooldown:
+      default-days: 7
     labels:
       - "dependencies"
       - "docker"

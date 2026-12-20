@@ -36,7 +36,11 @@ COPY alembic/ alembic/
 COPY docker-entrypoint.sh ./
 COPY seed-demo.sql seed_demo.py ./
 
+# pip is removed because the app is installed with uv, and the packages bundled in pip fail
+# the image scan. ensurepip holds a second copy of pip, which the scan doesn't report.
 RUN uv pip install --system --no-cache . \
+    && python -m pip uninstall --yes --root-user-action=ignore pip \
+    && rm -r "$(python -c 'import ensurepip; print(ensurepip.__path__[0])')" \
     && useradd --system --no-create-home awareness \
     && mkdir -p /app/data \
     && chown -R awareness:awareness /app
