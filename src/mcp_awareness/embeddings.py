@@ -27,20 +27,19 @@ Hash stability
 --------------
 ``text_hash()`` computes a SHA-256 digest of the string returned by
 ``compose_embedding_text()``.  The hash is stored alongside each embedding
-in the ``embeddings`` table and compared on subsequent writes to decide
-whether re-embedding is needed.
+in the ``embeddings`` table. The server's background index check compares it
+with the entry's current text to find outdated embeddings.
 
 **Any change to ``compose_embedding_text()``** — new fields, reordered
 fields, different separators — changes the composed text for every entry
-and therefore invalidates every stored hash.  The background embedding
-worker will detect the mismatch and re-embed affected entries on its next
-cycle.
+and therefore invalidates every stored hash.  The next index check (after a
+start, and at most hourly while the server is used) re-embeds every entry.
 
 This is intentional: embeddings must always reflect the current composition
 logic.  There is no hash versioning scheme; staleness is detected purely
 by comparing the stored hash against a freshly computed one.  If you modify
 ``compose_embedding_text()``, expect a one-time re-embedding wave across
-all entries the next time the background worker runs.
+all entries after the next start.
 """
 
 from __future__ import annotations

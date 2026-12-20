@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import logging
+import math
 import os
 import pathlib
 import re
@@ -59,7 +60,7 @@ from .helpers import (  # noqa: F401 — re-exports for backward compat
     parse_min_similarity,
 )
 from .postgres_store import PostgresStore
-from .schema import Entry, EntryType, now_utc
+from .schema import Entry
 from .store import Store
 
 logger = logging.getLogger(__name__)
@@ -227,52 +228,208 @@ def _get_embedding_provider() -> EmbeddingProvider:
 _embedding_pool = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="embed")
 
 
-def _do_embed(
-    owner_id: str,
-    entry_id: str,
-    entry_source: str,
-    entry_tags: list[str],
-    entry_data: dict[str, Any],
-    entry_type_val: str,
-) -> None:
-    """Actual embedding work — runs in thread pool.
+# Index upkeep. Writes are embedded in the background, so an entry can be left
+# without an embedding, or with an outdated one, by an outage or a restart. A
+# background check finds and fixes such entries. A write or search whose embedding
+# works starts it: the first one after a start, the first one a minute or more after
+# an outage began, and otherwise at most one an hour. Each process keeps
+# its own schedule, so two servers can do the same work; the result is the same.
+_CATCH_UP_INTERVAL = 3600.0
+_CATCH_UP_RETRY = 60.0
+_CATCH_UP_PAGE = 500
+_index_lock = threading.Lock()
+_next_catch_up: dict[str, float] = {}  # owner -> time.monotonic() of the next check
+_catch_up_running = False
+_embedding_down = False
 
-    Uses the store's connection pool for the DB write.
+
+class _ProviderBroken(Exception):
+    """The embedding provider fails for any text, not only for one entry's."""
+
+
+def _embedding_outage(owner_id: str, what: str, exc: Exception) -> None:
+    """Log the start of an outage, once, and have the owner's entries checked soon."""
+    global _embedding_down
+    with _index_lock:
+        level = logging.DEBUG if _embedding_down else logging.WARNING
+        _embedding_down = True
+        soon = time.monotonic() + _CATCH_UP_RETRY
+        _next_catch_up[owner_id] = min(_next_catch_up.get(owner_id, soon), soon)
+    traceback = None if isinstance(exc, _ProviderBroken) else exc  # the message says it all
+    logger.log(level, "%s; it will be retried (%s)", what, exc, exc_info=traceback)
+
+
+def _embedding_recovered() -> None:
+    global _embedding_down
+    with _index_lock:
+        was_down, _embedding_down = _embedding_down, False
+    if was_down:
+        logger.info("Embeddings are working again")
+
+
+def _embedding_worked(owner_id: str) -> None:
+    """Note that the provider works, and start the index check if it's due. Never blocks.
+
+    One check runs at a time. Its thread is a daemon, so it can't delay a shutdown.
     """
+    global _catch_up_running
+    _embedding_recovered()
+    now = time.monotonic()
+    with _index_lock:
+        start = not _catch_up_running and now >= _next_catch_up.get(owner_id, now)
+        if start:
+            _catch_up_running = True
+            _next_catch_up[owner_id] = now + _CATCH_UP_INTERVAL
+    if not start:
+        return
+    try:
+        threading.Thread(
+            target=_run_catch_up, args=(owner_id,), name="awareness-index", daemon=True
+        ).start()
+    except RuntimeError as exc:
+        with _index_lock:
+            _catch_up_running = False
+        logger.warning("The search index check couldn't start (%s)", exc)
+
+
+def _timed_out(exc: BaseException) -> bool:
+    reason = getattr(exc, "reason", None)  # urllib wraps a connect timeout in URLError
+    return isinstance(exc, TimeoutError) or isinstance(reason, TimeoutError)
+
+
+def _embed_text(provider: EmbeddingProvider, text: str) -> list[float]:
+    vector = provider.embed([text])[0]
+    if len(vector) != provider.dimensions:
+        raise ValueError(
+            f"{provider.model_name} returned {len(vector)} values, but "
+            f"AWARENESS_EMBEDDING_DIMENSIONS is {provider.dimensions}"
+        )
+    if not all(math.isfinite(v) for v in vector) or not any(vector):
+        raise ValueError(f"{provider.model_name} returned an unusable embedding")
+    return vector
+
+
+def _embed_entry(owner_id: str, entry: Entry) -> None:
+    """Embed an entry as read from the store. Raises if that fails.
+
+    The entry can change while its older text is being embedded, so it's read again
+    after saving, and embedded again if its text is different. One that is deleted or
+    replaced meanwhile needs nothing more.
+
+    Raises _ProviderBroken if the provider can't embed a plain word either, so that
+    one entry it can't handle isn't mistaken for an outage, or if saving fails.
+    """
+    provider = _get_embedding_provider()
+    current: Entry | None = entry
+    saved_hash = ""
+    for _ in range(5):  # an entry that keeps changing is left to its latest write
+        if current is None:
+            return
+        text = compose_embedding_text(current)
+        h = text_hash(text)
+        if h == saved_hash:
+            return
+        try:
+            vector = _embed_text(provider, text)
+        except Exception as exc:
+            cause = f"{type(exc).__name__}: {exc}"
+            if _timed_out(exc):  # a probe could wait as long again
+                raise _ProviderBroken(cause) from exc
+            try:
+                _embed_text(provider, "test")
+            except Exception:
+                raise _ProviderBroken(cause) from exc
+            raise
+        try:
+            store.upsert_embedding(
+                owner_id, entry.id, provider.model_name, provider.dimensions, h, vector
+            )
+        except Exception as exc:
+            try:
+                gone = store.get_entry_by_id(owner_id, entry.id) is None
+            except Exception:
+                gone = False  # the database itself is failing
+            if gone:
+                return
+            # Saving doesn't depend on the entry, so every other one would fail too.
+            raise _ProviderBroken(f"saving embeddings fails: {type(exc).__name__}: {exc}") from exc
+        _embedding_recovered()
+        saved_hash = h
+        current = store.get_entry_by_id(owner_id, entry.id)
+
+
+def _embed_entries(owner_id: str, entries: list[Entry]) -> set[str]:
+    """Embed entries one at a time, so that searches don't wait behind a batch.
+
+    Returns the IDs that failed. Raises _ProviderBroken as soon as the provider does.
+    """
+    failed: set[str] = set()
+    for entry in entries:
+        try:
+            _embed_entry(owner_id, entry)
+        except _ProviderBroken:
+            raise
+        except Exception as exc:
+            failed.add(entry.id)
+            logger.warning("Entry %s can't be embedded: %s", entry.id, exc)
+    return failed
+
+
+def _do_embed(owner_id: str, entry_id: str) -> None:
+    """Embed one entry as it is now in the store. Runs in the thread pool."""
     try:
         provider = _get_embedding_provider()
-        if not provider.is_available():
+        if not provider.model_name:  # embeddings are turned off
             return
-        entry = Entry(
-            id=entry_id,
-            type=EntryType(entry_type_val),
-            source=entry_source,
-            tags=entry_tags,
-            created=now_utc(),
-            updated=None,
-            expires=None,
-            data=entry_data,
-        )
-        text = compose_embedding_text(entry)
-        h = text_hash(text)
-        vectors = provider.embed([text])
-        if vectors:
-            store.upsert_embedding(
-                owner_id, entry_id, provider.model_name, provider.dimensions, h, vectors[0]
-            )
-    except Exception:
-        logger.debug("Embedding failed for entry %s", entry_id, exc_info=True)
+        if not provider.is_available():
+            raise _ProviderBroken(f"{provider.model_name} is unavailable")
+        entry = store.get_entry_by_id(owner_id, entry_id)
+        if entry is None or _embed_entries(owner_id, [entry]):
+            return
+        _embedding_worked(owner_id)
+    except Exception as exc:
+        what = f"Entry {entry_id} was saved without an up-to-date embedding"
+        _embedding_outage(owner_id, what, exc)
 
 
 def _generate_embedding(entry: Entry) -> None:
     """Submit embedding generation to background thread pool. Never blocks."""
     if not should_embed(entry):
         return
-    entry_type_val = entry.type.value if isinstance(entry.type, EntryType) else entry.type
-    oid = _owner_id()
-    _embedding_pool.submit(
-        _do_embed, oid, entry.id, entry.source, list(entry.tags), dict(entry.data), entry_type_val
-    )
+    _embedding_pool.submit(_do_embed, _owner_id(), entry.id)
+
+
+def _catch_up(owner_id: str) -> None:
+    """Embed every entry of an owner whose embedding is missing or outdated."""
+    model = _get_embedding_provider().model_name
+    handled: set[str] = set()  # each entry gets one try per check, so this always ends
+    failed: set[str] = set()
+    for find in (store.get_entries_without_embeddings, store.get_stale_embeddings):
+        while True:
+            found = find(owner_id, model, limit=_CATCH_UP_PAGE + len(failed))
+            todo = [e for e in found if e.id not in handled]
+            if not todo:
+                break
+            logger.info("Repairing the search index: %d or more entries to embed", len(todo))
+            handled |= {e.id for e in todo}
+            failed |= _embed_entries(owner_id, todo)
+    if handled:
+        logger.info(
+            "Repaired the search index: %d entries embedded, %d failed",
+            len(handled) - len(failed),
+            len(failed),
+        )
+
+
+def _run_catch_up(owner_id: str) -> None:
+    global _catch_up_running
+    try:
+        _catch_up(owner_id)
+    except Exception as exc:
+        _embedding_outage(owner_id, "Repairing the search index stopped", exc)
+    finally:
+        with _index_lock:
+            _catch_up_running = False
 
 
 def _log_reads(entries: list[Any], tool_name: str) -> None:
