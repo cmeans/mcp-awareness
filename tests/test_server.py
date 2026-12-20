@@ -2629,11 +2629,11 @@ class TestReadActionTracking:
         )
         s.log_read(TEST_OWNER, [entry.id], tool_used="test")
         s.log_read(TEST_OWNER, [entry.id], tool_used="test")
-        # get_knowledge itself also logs a read, so count will be 2 + 1 = 3
+        # A list-mode call isn't a read itself (#425), so the count stays at 2
         listing = json.loads(await server_mod.get_knowledge(mode="list"))["entries"]
         assert len(listing) >= 1
         item = next(i for i in listing if i["description"] == "popular entry")
-        assert item["read_count"] == 3  # 2 manual + 1 from this get_knowledge call
+        assert item["read_count"] == 2
         assert item["last_read"] is not None
 
 
@@ -2666,6 +2666,105 @@ class TestLogReadsSilencesErrors:
         # Tool must succeed despite log_read blowing up
         assert len(result) >= 1
         assert result[0]["data"]["description"] == "should still be returned"
+
+
+class TestListModeDoesNotLogReads:
+    """mode='list' returns metadata only, so it isn't a read (#425).
+
+    Each tool with a list mode leaves read_count and the reads table alone in
+    list mode, and still logs one read per returned entry in full mode.
+    """
+
+    @staticmethod
+    def _read_count(entry_id: str) -> int:
+        counts = _store().get_read_counts(TEST_OWNER, [entry_id])
+        return int(counts.get(entry_id, {}).get("read_count", 0))
+
+    @staticmethod
+    def _add_note(description: str, **data: Any) -> Entry:
+        return _store().add(
+            TEST_OWNER,
+            Entry(
+                id=make_id(),
+                type=EntryType.NOTE,
+                source="list-reads",
+                tags=["list-reads"],
+                created=now_utc(),
+                expires=None,
+                data={"description": description, **data},
+            ),
+        )
+
+    async def _check(self, entry_id: str, call: Any) -> None:
+        await call("list")
+        assert self._read_count(entry_id) == 0
+        assert json.loads(await server_mod.get_reads(entry_id=entry_id))["entries"] == []
+        await call(None)
+        assert self._read_count(entry_id) == 1
+
+    @pytest.mark.anyio
+    async def test_get_knowledge(self) -> None:
+        entry = self._add_note("knowledge entry")
+
+        async def call(mode: str | None) -> None:
+            await server_mod.get_knowledge(tags=["list-reads"], mode=mode)
+
+        await self._check(entry.id, call)
+
+    @pytest.mark.anyio
+    async def test_get_alerts(self) -> None:
+        alert = _store().upsert_alert(
+            TEST_OWNER,
+            "nas",
+            ["infra"],
+            "a-reads",
+            {"alert_id": "a-reads", "level": "warning", "message": "CPU high", "resolved": False},
+        )
+
+        async def call(mode: str | None) -> None:
+            await server_mod.get_alerts(source="nas", mode=mode)
+
+        await self._check(alert.id, call)
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize("tool", ["search", "semantic_search"])
+    async def test_search(self, tool: str) -> None:
+        saved = json.loads(
+            await server_mod.remember(
+                source="list-reads",
+                tags=["list-reads"],
+                description="The hallway sensors need new batteries",
+            )
+        )
+        fn = getattr(server_mod, tool)
+
+        async def call(mode: str | None) -> None:
+            page = json.loads(await fn(query="sensor battery", mode=mode))
+            assert [e["id"] for e in page["entries"]] == [saved["id"]]
+
+        await self._check(saved["id"], call)
+
+    @pytest.mark.anyio
+    async def test_get_related(self) -> None:
+        target = self._add_note("target entry")
+        referrer = self._add_note("links to target", related_ids=[target.id])
+
+        async def call(mode: str | None) -> None:
+            await server_mod.get_related(entry_id=referrer.id, mode=mode)
+
+        await self._check(target.id, call)
+
+    @pytest.mark.anyio
+    async def test_list_mode_still_reports_earlier_reads(self) -> None:
+        """A list call shows the reads of earlier full calls, unchanged."""
+        entry = self._add_note("read once")
+        await server_mod.get_knowledge(tags=["list-reads"])
+        for _ in range(2):
+            listing = json.loads(await server_mod.get_knowledge(tags=["list-reads"], mode="list"))
+            item = listing["entries"][0]
+            assert item["read_count"] == 1
+            assert item["last_read"] is not None
+        assert self._read_count(entry.id) == 1
 
 
 # ---------------------------------------------------------------------------

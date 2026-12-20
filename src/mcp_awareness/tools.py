@@ -155,10 +155,10 @@ async def get_alerts(
     alerts = _srv.store.get_active_alerts(
         _srv._owner_id(), source, since=since_dt, limit=limit + 1, offset=offset
     )
-    _srv._log_reads(alerts[:limit], "get_alerts")
     if mode == "list":
         page = _paginate([a.to_list_dict() for a in alerts], limit, offset)
     else:
+        _srv._log_reads(alerts[:limit], "get_alerts")
         page = _paginate([a.to_dict() for a in alerts], limit, offset)
     return json.dumps(page, indent=2)
 
@@ -224,8 +224,9 @@ async def get_knowledge(
     get_knowledge(tags=["finance"], hint="retirement savings") returns all
     finance entries but with retirement-related ones ranked first.
     mode: omit for full entries, 'list' for metadata only (id, type, source,
-    description, tags, created, updated — no content or changelog). Use 'list'
-    to orient before pulling full entries.
+    description, tags, created, updated, read_count, last_read — no content or
+    changelog). Use 'list' to orient before pulling full entries. Only full
+    entries count as reads.
     Use limit/offset for pagination (e.g., limit=10, offset=0 for first page).
     language: optional ISO 639-1 code to filter entries by their stored language
     (e.g., language='fr' returns only French entries). Useful for "show me all
@@ -313,9 +314,6 @@ async def get_knowledge(
             except Exception:  # pragma: no cover
                 logger.debug("Hint re-ranking failed", exc_info=True)
 
-    # Log reads after re-ranking so we track exactly what's returned
-    _srv._log_reads(entries[:limit], "get_knowledge")
-
     if mode == "list":
         read_counts = _srv.store.get_read_counts(_srv._owner_id(), [e.id for e in entries])
         result_items = []
@@ -329,6 +327,9 @@ async def get_knowledge(
             result_items.append(d)
         page = _paginate(result_items, limit, offset)
         return json.dumps(page, indent=2)
+    # Only full mode returns content, so only it counts as a read (#425).
+    # Log after re-ranking so we track exactly what's returned.
+    _srv._log_reads(entries[:limit], "get_knowledge")
     items = []
     for e in entries:
         d = e.to_dict()
@@ -1229,7 +1230,8 @@ async def get_reads(
 ) -> str:
     """Get read history for entries. Shows which entries have been accessed,
     when, and by which tool. Use to investigate consumption patterns or
-    verify that knowledge is being used.
+    verify that knowledge is being used. Only calls that return full entries
+    are logged; mode='list' calls aren't.
     All params optional. No params = recent reads across all entries.
     This tool always returns structured JSON."""
     if limit is None:
@@ -1274,6 +1276,8 @@ async def get_actions(
 @_timed
 async def get_unread(since: str | None = None, limit: int | None = None) -> str:
     """Get entries with zero reads — cleanup candidates and dead knowledge.
+    Only calls that return full entries count as reads, so an entry that is
+    only ever scanned with mode='list' is unread.
     since: optional — only consider reads after this timestamp, so
     'unread in the last 30 days' is possible even if something was read
     6 months ago.
@@ -1297,6 +1301,7 @@ async def get_activity(
 ) -> str:
     """Get combined read + action activity feed, chronologically.
     Shows all engagement with the store — reads and actions interleaved.
+    Only calls that return full entries are logged as reads.
     Useful for inter-agent coordination ('what did other agents access?')
     and auditing.
     This tool always returns structured JSON."""
@@ -1554,7 +1559,8 @@ async def search(
         limit=limit + 1,
         min_cosine=min_cosine,
     )
-    _srv._log_reads([hit.entry for hit in results.hits[:limit]], "search")
+    if mode != "list":
+        _srv._log_reads([hit.entry for hit in results.hits[:limit]], "search")
     items = []
     for hit in results.hits:
         d = hit.entry.to_list_dict() if mode == "list" else hit.entry.to_dict()
@@ -1728,7 +1734,7 @@ async def get_related(
             seen.add(e.id)
             related.append(e)
 
-    _srv._log_reads(related, "get_related")
     if mode == "list":
         return json.dumps([e.to_list_dict() for e in related], indent=2)
+    _srv._log_reads(related, "get_related")
     return json.dumps([e.to_dict() for e in related], indent=2)
