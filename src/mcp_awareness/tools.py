@@ -30,7 +30,7 @@ from __future__ import annotations
 import json
 import logging
 from datetime import timedelta
-from typing import Any
+from typing import Any, Literal
 
 from . import server as _srv
 from .collator import generate_briefing
@@ -1449,6 +1449,7 @@ async def search(
     limit: int = 10,
     mode: str | None = None,
     language: str | None = None,
+    min_similarity: float | Literal["default"] | None = None,
 ) -> str:
     """Search knowledge by meaning — hybrid vector + full-text search with RRF fusion.
     Use when tag-based filtering (get_knowledge) isn't specific enough,
@@ -1463,7 +1464,19 @@ async def search(
     A supported ISO 639-1 code (e.g., 'en') stems the query in that language only;
     unsupported codes are ignored. 'simple' doesn't stem the query, so it's mainly
     for entries with no detected language.
-    mode: omit for full entries, 'list' for metadata only + similarity."""
+    mode: omit for full entries, 'list' for metadata only + similarity.
+    Scores: 'similarity' only ranks results within one search. 'cosine_similarity'
+    says how close the meaning is (1 = same); it's missing if the entry has no
+    embedding yet.
+    min_similarity: optional relevance cutoff, off by default. Drops every result whose
+    cosine_similarity (not 'similarity') is below it or missing. Pass a number from 0
+    to 1, or 'default' for the server's configured cutoff.
+    With min_similarity, the reply has a 'gate' object: the cutoff applied
+    (min_similarity, null if 'default' isn't configured, so nothing was dropped),
+    removed (candidates dropped) and best_removed (their highest cosine_similarity).
+    Empty entries with removed > 0 mean nothing scored above the cutoff, not that no
+    record exists: before saying there is none, retry once with other words or
+    without min_similarity."""
     from .language import iso_to_regconfig
 
     limit = max(1, min(limit, 100))
@@ -1474,6 +1487,14 @@ async def search(
     query_language: str | None = iso_to_regconfig(language)
     if query_language == SIMPLE and (language or "").strip().lower() != SIMPLE:
         query_language = None
+    if isinstance(min_similarity, float | int) and not 0 <= min_similarity <= 1:
+        _error_response(
+            "invalid_parameter",
+            "min_similarity must be from 0 to 1, or 'default'",
+            retryable=False,
+            param="min_similarity",
+            value=str(min_similarity),
+        )
     provider = _srv._get_embedding_provider()
     if not provider.is_available():
         _error_response(
@@ -1490,7 +1511,12 @@ async def search(
     except Exception as exc:
         _error_response("unavailable", f"Embedding error: {exc}", retryable=True)
 
-    results = _srv.store.semantic_search(
+    min_cosine = (
+        _srv.SEARCH_MIN_SIMILARITY.get(provider.model_name)
+        if min_similarity == "default"
+        else min_similarity
+    )
+    results = _srv.store.hybrid_search(
         _srv._owner_id(),
         embedding=vectors[0],
         model=provider.model_name,
@@ -1502,22 +1528,24 @@ async def search(
         since=since_dt,
         until=until_dt,
         limit=limit + 1,
+        min_cosine=min_cosine,
     )
-    _srv._log_reads([e for e, _ in results[:limit]], "search")
-    if mode == "list":
-        items = []
-        for entry, score in results:
-            d = entry.to_list_dict()
-            d["similarity"] = round(score, 4)
-            items.append(d)
-        page = _paginate(items, limit, None)
-        return json.dumps(page, indent=2)
+    _srv._log_reads([hit.entry for hit in results.hits[:limit]], "search")
     items = []
-    for entry, score in results:
-        d = entry.to_dict()
-        d["similarity"] = round(score, 4)
+    for hit in results.hits:
+        d = hit.entry.to_list_dict() if mode == "list" else hit.entry.to_dict()
+        d["similarity"] = round(hit.score, 4)
+        if hit.cosine is not None:
+            d["cosine_similarity"] = round(hit.cosine, 4)
         items.append(d)
     page = _paginate(items, limit, None)
+    if min_similarity is not None:
+        best = results.best_removed
+        page["gate"] = {
+            "min_similarity": min_cosine,
+            "removed": results.removed,
+            "best_removed": None if best is None else round(best, 4),
+        }
     return json.dumps(page, indent=2)
 
 
@@ -1533,6 +1561,7 @@ async def semantic_search(
     limit: int = 10,
     mode: str | None = None,
     language: str | None = None,
+    min_similarity: float | Literal["default"] | None = None,
 ) -> str:
     """Deprecated alias for search. Use search() instead.
     This tool will be removed in a future release."""
@@ -1546,6 +1575,7 @@ async def semantic_search(
         limit=limit,
         mode=mode,
         language=language,
+        min_similarity=min_similarity,
     )
     return result
 

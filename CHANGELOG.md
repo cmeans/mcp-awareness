@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`search` can drop irrelevant results.** Each result now has `cosine_similarity`, its raw closeness in meaning to the query. A new optional `min_similarity` (0 to 1) drops results below it, full-text matches included, so a search can come back empty when nothing is relevant; the reply's `gate` object says how many results it removed. `min_similarity="default"` uses a cutoff set per embedding model in `AWARENESS_SEARCH_MIN_SIMILARITY`. Off by default, with no built-in cutoff, and `similarity` is unchanged.
+
 ### Changed
 - **`ruff`, `actions/checkout` and `actions/setup-python` are pinned**, the first in the `dev` extra (0.17.7), the actions to commit SHAs like the others. A newer ruff had turned the lint check red on every PR; its one finding, in the collator, is fixed with no behavior change. Dependabot now waits 7 days before proposing a new version; security updates aren't delayed. `uv.lock` is brought up to date with `pyproject.toml`'s dev tools; no runtime dependency changes version. Some tools still float ([#431](https://github.com/cmeans/mcp-awareness/issues/431)).
 - **The Docker image no longer includes pip.** Neither the installed copy nor the one Python keeps in `ensurepip` is left. The app is installed with `uv`, and the packages bundled in pip had known HIGH-severity vulnerabilities that failed the image scan. To add packages in an image built on this one, use `uv pip install --system`.

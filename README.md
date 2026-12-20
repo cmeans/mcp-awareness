@@ -208,6 +208,7 @@ The server is running on port 8420. Point any MCP client at `http://localhost:84
 | `AWARENESS_EMBEDDING_MODEL` | `granite-embedding:278m` | Ollama model name for embeddings. Must match the model pulled in the Ollama container. |
 | `AWARENESS_OLLAMA_URL` | `http://ollama:11434` | Ollama API endpoint. Default works with Docker Compose; change for external Ollama instances. |
 | `AWARENESS_EMBEDDING_DIMENSIONS` | `768` | Vector dimensions. Must match the model output. Only change if using a non-default model. |
+| `AWARENESS_SEARCH_MIN_SIMILARITY` | _(none)_ | Relevance cutoff for `search(min_similarity="default")`, per embedding model: `model=cutoff`, from 0 to 1, comma-separated. Without an entry for the current model, `"default"` drops nothing. |
 
 #### Authentication (optional)
 
@@ -301,7 +302,7 @@ The server exposes 32 MCP tools. Clients that support MCP resources also get 6 r
 | `get_unread` | Entries with zero reads. Cleanup candidates or missed knowledge. |
 | `get_activity` | Combined read + action feed, chronological. |
 | `get_related` | Bidirectional entry relationships — entries referenced via `related_ids` and entries that reference the given entry. |
-| `search` | Hybrid search — finds entries by meaning (vector) and by exact terms (FTS), fused via Reciprocal Rank Fusion. Combines with tag/source/type/date/language filters. Requires embedding provider for vector branch; FTS works without it. |
+| `search` | Hybrid search — finds entries by meaning (vector) and by exact terms (FTS), fused via Reciprocal Rank Fusion. Combines with tag/source/type/date/language filters. Optional `min_similarity` drops weak matches. Requires embedding provider for vector branch; FTS works without it. |
 | `semantic_search` | Deprecated alias for `search`. Will be removed in a future release. |
 
 ### Write tools

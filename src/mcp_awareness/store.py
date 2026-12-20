@@ -23,12 +23,29 @@ The PostgresStore implementation lives in postgres_store.py.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, NamedTuple, Protocol, runtime_checkable
 
 from .schema import Entry, EntryType
 
 # How long soft-deleted entries remain recoverable before auto-purge
 TRASH_RETENTION_DAYS = 30
+
+
+class SearchHit(NamedTuple):
+    """One search result. score is the fused RRF score, which only ranks hits;
+    cosine is the raw similarity, or None if the entry has no embedding."""
+
+    entry: Entry
+    score: float
+    cosine: float | None
+
+
+class SearchResults(NamedTuple):
+    """Search results, plus what the min_cosine gate removed from the candidates."""
+
+    hits: list[SearchHit]
+    removed: int
+    best_removed: float | None
 
 
 @runtime_checkable
@@ -319,6 +336,28 @@ class Store(Protocol):
         """Find entries whose text has changed since their embedding was generated."""
         ...
 
+    def hybrid_search(
+        self,
+        owner_id: str,
+        embedding: list[float],
+        model: str,
+        query_text: str = "",
+        query_language: str | None = None,
+        entry_type: EntryType | None = None,
+        source: str | None = None,
+        tags: list[str] | None = None,
+        since: datetime | None = None,
+        until: datetime | None = None,
+        limit: int = 10,
+        min_cosine: float | None = None,
+    ) -> SearchResults:
+        """Hybrid search: vector + FTS fused via RRF, with an optional relevance gate.
+
+        query_language: regconfig for query_text; None uses each entry's own language.
+        min_cosine: drop hits whose raw cosine similarity is below it or unknown.
+        """
+        ...
+
     def semantic_search(
         self,
         owner_id: str,
@@ -333,10 +372,7 @@ class Store(Protocol):
         until: datetime | None = None,
         limit: int = 10,
     ) -> list[tuple[Entry, float]]:
-        """Hybrid search: vector + FTS fused via RRF. Returns (entry, score) pairs.
-
-        query_language: regconfig for query_text; None uses each entry's own language.
-        """
+        """hybrid_search without the gate. Returns (entry, score) pairs."""
         ...
 
     def get_referencing_entries(self, owner_id: str, entry_id: str) -> list[Entry]:
