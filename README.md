@@ -208,7 +208,7 @@ The server is running on port 8420. Point any MCP client at `http://localhost:84
 | `AWARENESS_EMBEDDING_MODEL` | `granite-embedding:278m` | Ollama model name for embeddings. Must match the model pulled in the Ollama container. |
 | `AWARENESS_OLLAMA_URL` | `http://ollama:11434` | Ollama API endpoint. Default works with Docker Compose; change for external Ollama instances. |
 | `AWARENESS_EMBEDDING_DIMENSIONS` | `768` | Vector dimensions. Must match the model output. Only change if using a non-default model. |
-| `AWARENESS_SEARCH_MIN_SIMILARITY` | _(none)_ | Relevance cutoff for every `search` that doesn't pass its own `min_similarity`, per embedding model: `model=cutoff`, from 0 to 1, comma-separated. Without an entry for the current model, no cutoff is applied. Run `backfill_embeddings` first: entries with no embedding are dropped. |
+| `AWARENESS_SEARCH_MIN_SIMILARITY` | _(none)_ | Relevance cutoff for every `search` that doesn't pass its own `min_similarity`, per embedding model: `model=cutoff`, from 0 to 1, comma-separated. Without an entry for the current model, no cutoff is applied. Entries with no embedding are dropped, so run `backfill_embeddings` until `remaining` is 0 before setting it, or wait for the background check to finish. |
 
 #### Authentication (optional)
 
@@ -330,7 +330,7 @@ The server exposes 32 MCP tools. Clients that support MCP resources also get 6 r
 | `delete_entry` | Soft-delete entries (30-day trash). By ID, by source + type, or by source. Bulk deletes require `confirm=True` (dry-run by default). |
 | `restore_entry` | Restore a soft-deleted entry from trash. |
 | `get_deleted` | List all entries in trash with IDs for restore. |
-| `backfill_embeddings` | Generate embeddings for entries that don't have one yet, and re-embed stale entries whose content changed. Requires embedding provider. |
+| `backfill_embeddings` | Generate embeddings for entries that don't have one yet, and re-embed stale entries whose content changed. The server also does this by itself in the background. Requires embedding provider. |
 
 See the [Data Dictionary](docs/data-dictionary.md) for full schema documentation.
 
@@ -384,7 +384,7 @@ If you believe you've found a security issue in `mcp-awareness`, please do **not
 - `hint` parameter on `get_knowledge` — re-rank tag-filtered results by hybrid similarity
 - Per-entry language-aware FTS — generated `tsvector` column with weighted fields (description=A, content/goal=B, tags=C) and language-specific stemming via Postgres regconfigs (28 stock snowball languages)
 - Regconfig validation — valid configs cached from `pg_ts_config` at startup, invalid values fall back to `simple` with cache-refresh retry
-- Background embedding generation via thread pool (non-blocking writes)
+- Background embedding generation via thread pool (non-blocking writes), with a background check that fixes missing and outdated embeddings after a start, after an outage, and hourly
 - Stale embedding detection via `text_hash` comparison
 - Powered by Ollama (`granite-embedding:278m`, 768 dimensions, multilingual) — optional, self-hosted, zero cost
 - Graceful degradation: FTS works without embeddings, vector search works without FTS matches, everything works without an embedding provider
