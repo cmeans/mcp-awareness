@@ -26,12 +26,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`search` no longer misses the closest entries.** It now compares the query with every entry instead of using an approximate index, and so does `get_knowledge`'s `hint`. Searches take longer as the store grows; see Benchmarks in the README. ([#430](https://github.com/cmeans/mcp-awareness/pull/430))
 - **`search` and `get_knowledge`'s `hint` match word forms without `language`**, so `activated` finds `activate`. `search` now ignores a `language` without full-text support. ([#441](https://github.com/cmeans/mcp-awareness/pull/441))
 - **New intentions, preferences and unsupported-language alerts can be found by meaning.** For existing ones, run `backfill_embeddings` until `remaining` is 0. ([#455](https://github.com/cmeans/mcp-awareness/pull/455))
+- **The search index repairs itself.** A background check embeds entries that were missed during an Ollama outage, or left with outdated text by quick edits. It runs after a start or an outage, and hourly, at the next write or search. `backfill_embeddings` now also reports `failed`. ([#447](https://github.com/cmeans/mcp-awareness/issues/447), [#453](https://github.com/cmeans/mcp-awareness/issues/453), [#454](https://github.com/cmeans/mcp-awareness/issues/454))
 - **The wheel and Docker image build again** with hatchling 1.30 and later. ([#432](https://github.com/cmeans/mcp-awareness/pull/432))
 
 ### Security
 - **The Docker image no longer includes pip**, whose bundled packages had known vulnerabilities. To add packages to an image built on this one, use `uv pip install --system`. ([#432](https://github.com/cmeans/mcp-awareness/pull/432))
 
 ### Maintenance
+- CONTRIBUTING describes the pip-audit command CI runs, and how to fix a failure. ([#463](https://github.com/cmeans/mcp-awareness/pull/463))
 - Bump github-actions group: actions/checkout 6.1.0→7.0.1, actions/setup-python 6.3.0→7.1.0, codecov/codecov-action 6.0.0→7.1.1, actions/create-github-app-token 3.1.1→3.4.0, docker/setup-buildx-action 4.0.0→4.4.1, docker/login-action 4.1.0→4.8.0, docker/build-push-action 7.1.0→7.4.0, gitleaks/gitleaks-action 2.3.9→3.0.0 (#452)
 - Bump docker-compose group: ollama/ollama 0.21.2→0.23.0 (#411)
 - Bump uv group: anyio 4.13.0→4.14.2, certifi 2026.2.25→2026.10.18, cryptography 46.0.7→50.0.0, idna 3.11→3.15, mako 1.3.11→1.4.2, mcp 1.27.0→1.30.0, pydantic-settings 2.13.1→2.14.2, pyjwt 2.12.1→2.15.0, python-multipart 0.0.26→0.0.31, starlette 1.0.0→1.3.1, urllib3 2.6.3→2.8.0, virtualenv 21.14.5→21.14.13 (#435)

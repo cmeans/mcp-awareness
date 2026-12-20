@@ -35,7 +35,7 @@ from typing import Any
 
 from . import server as _srv
 from .collator import generate_briefing
-from .embeddings import EmbeddingProvider, compose_embedding_text, text_hash
+from .embeddings import EmbeddingProvider
 from .helpers import (
     DEFAULT_QUERY_LIMIT,
     VALID_ALERT_LEVELS,
@@ -1537,6 +1537,8 @@ async def search(
     provider = _srv._get_embedding_provider()
     configured = bool(provider.model_name)
     embedding = _embed_query(provider, query) if configured else None
+    if embedding is not None:
+        _srv._embedding_worked(_srv._owner_id())
 
     min_cosine = min_similarity
     if min_cosine is None and embedding is not None:
@@ -1629,9 +1631,13 @@ async def backfill_embeddings(
 ) -> str:
     """Generate embeddings for entries that don't have one yet.
     Also re-embeds entries whose content changed since their last embedding.
-    Call this after enabling an embedding provider to index existing knowledge,
-    or periodically to catch up on stale embeddings.
-    Returns counts of new and refreshed embeddings.
+    The server also does this by itself in the background, so call this only to
+    speed it up, such as right after enabling an embedding provider.
+    Returns counts of new and refreshed embeddings. Each call handles up to
+    `limit` of each. `remaining` is 0 once there's nothing left to try, otherwise
+    at least 1. `failed` counts entries that can't be embedded; the server log
+    says which and why. If the same entries fail on every call, the background
+    check still reaches the ones after them.
     Requires an embedding provider (AWARENESS_EMBEDDING_PROVIDER env var)."""
     provider = _srv._get_embedding_provider()
     if not provider.is_available():
@@ -1641,56 +1647,27 @@ async def backfill_embeddings(
             retryable=True,
         )
 
-    # Phase 1: entries without embeddings
     oid = _srv._owner_id()
     missing = _srv.store.get_entries_without_embeddings(oid, provider.model_name, limit=limit)
-    new_count = 0
-    if missing:
-        texts = [compose_embedding_text(e) for e in missing]
-        hashes = [text_hash(t) for t in texts]
-        try:
-            vectors = provider.embed(texts)
-        except Exception:  # pragma: no cover
-            logger.debug("Backfill embed failed", exc_info=True)
-            vectors = []
-        for entry, h, vec in zip(missing, hashes, vectors, strict=False):
-            try:
-                _srv.store.upsert_embedding(
-                    oid, entry.id, provider.model_name, provider.dimensions, h, vec
-                )
-                new_count += 1
-            except Exception:  # pragma: no cover
-                logger.debug("Backfill upsert failed for entry %s", entry.id, exc_info=True)
-                continue
-
-    # Phase 2: stale embeddings (text changed since embedding)
-    stale = _srv.store.get_stale_embeddings(oid, provider.model_name, limit=limit)
-    refreshed_count = 0
-    if stale:
-        texts = [compose_embedding_text(e) for e in stale]
-        hashes = [text_hash(t) for t in texts]
-        try:
-            vectors = provider.embed(texts)
-        except Exception:  # pragma: no cover
-            logger.debug("Backfill refresh embed failed", exc_info=True)
-            vectors = []
-        for entry, h, vec in zip(stale, hashes, vectors, strict=False):
-            try:
-                _srv.store.upsert_embedding(
-                    oid, entry.id, provider.model_name, provider.dimensions, h, vec
-                )
-                refreshed_count += 1
-            except Exception:  # pragma: no cover
-                logger.debug("Backfill refresh upsert failed for entry %s", entry.id, exc_info=True)
-                continue
-
-    remaining = len(_srv.store.get_entries_without_embeddings(oid, provider.model_name, limit=1))
+    # One more than needed, to know whether any are left.
+    stale = _srv.store.get_stale_embeddings(oid, provider.model_name, limit=limit + 1)
+    try:
+        missing_failed = _srv._embed_entries(oid, missing)
+        stale_failed = _srv._embed_entries(oid, stale[:limit])
+    except _srv._ProviderBroken as exc:
+        _error_response(
+            "unavailable", f"The embedding provider isn't working: {exc}", retryable=True
+        )
+    still_missing = _srv.store.get_entries_without_embeddings(
+        oid, provider.model_name, limit=1 + len(missing_failed)
+    )
     return json.dumps(
         {
             "status": "ok",
-            "new_embeddings": new_count,
-            "refreshed_embeddings": refreshed_count,
-            "remaining": remaining,
+            "new_embeddings": len(missing) - len(missing_failed),
+            "refreshed_embeddings": len(stale[:limit]) - len(stale_failed),
+            "failed": len(missing_failed) + len(stale_failed),
+            "remaining": len({e.id for e in still_missing} - missing_failed) + len(stale[limit:]),
         }
     )
 

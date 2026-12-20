@@ -448,7 +448,7 @@ irrelevant results cost you more than missed ones.
 
 **Graceful degradation:** if the query can't be embedded (no provider
 configured, or Ollama is down), search runs FTS only. If an entry has no
-embedding (new entry, backfill not yet run), it still participates in
+embedding yet (just written, or written during an outage), it still participates in
 FTS, but a cutoff drops it. If the query
 text is too short for meaningful FTS (stop words only), the vector
 branch carries. Each branch compensates for the other's gaps.

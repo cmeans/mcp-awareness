@@ -2369,6 +2369,33 @@ class TestEmbeddings:
         assert len(stale) == 1
         assert stale[0].id == entry.id
 
+    def test_get_stale_embeddings_looks_past_the_newest(self, store):
+        """An older outdated entry is found even when the newer ones are current (#453)."""
+        from datetime import timedelta
+
+        from mcp_awareness.embeddings import compose_embedding_text, text_hash
+
+        now = now_utc()
+        entries = [
+            Entry(
+                id=f"e{i:04}",
+                type=EntryType.NOTE,
+                source="test",
+                tags=[],
+                created=now - timedelta(minutes=i),
+                expires=None,
+                data={"description": f"note {i}"},
+            )
+            for i in range(501)
+        ]
+        outdated = {"e0000", "e0250", "e0500"}
+        for e in entries:
+            store.add(TEST_OWNER, e)
+            h = "old" if e.id in outdated else text_hash(compose_embedding_text(e))
+            store.upsert_embedding(TEST_OWNER, e.id, "m", 768, h, self._vec(768, 0))
+        assert {e.id for e in store.get_stale_embeddings(TEST_OWNER, "m")} == outdated
+        assert len(store.get_stale_embeddings(TEST_OWNER, "m", limit=2)) == 2
+
     def test_get_stale_embeddings_not_stale(self, store):
         """Entries with matching hash are not stale."""
         now = now_utc()
