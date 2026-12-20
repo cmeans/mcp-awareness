@@ -96,7 +96,6 @@ jobs:
           DEPS_JSON: ${{ steps.meta.outputs.updated-dependencies-json }}
           DEPENDENCY_GROUP: ${{ steps.meta.outputs.dependency-group }}
           ECOSYSTEM: ${{ steps.meta.outputs.package-ecosystem }}
-          UPDATE_TYPE: ${{ steps.meta.outputs.update-type }}
         run: |
           python3 -I - <<'PY'
           import json
@@ -111,7 +110,6 @@ jobs:
           group = (os.environ.get("DEPENDENCY_GROUP") or "").strip()
           ecosystem = (os.environ.get("ECOSYSTEM") or "deps").strip()
           label = group if group else ecosystem
-          update_type = os.environ.get("UPDATE_TYPE") or "version-update"
 
           deps = json.loads(deps_json)
           if not deps:
@@ -125,15 +123,10 @@ jobs:
           ]
           summary = ", ".join(parts)
 
-          # Severity hint from update-type — security updates are the
-          # interesting category at release time.
-          tag = ""
-          if "security" in update_type:
-              tag = " — picks up upstream security advisory; see PR body for CVE links."
-
-          entry = (
-              f"- Bump {label} group: {summary} (#{pr_number}){tag}\n"
-          )
+          # update-type is only ever version-update:semver-*, so this can't
+          # tell a security update from any other. The release process in
+          # CLAUDE.md checks for those instead (#458).
+          entry = f"- Bump {label} group: {summary} (#{pr_number})\n"
 
           path = pathlib.Path("CHANGELOG.md")
           text = path.read_text()

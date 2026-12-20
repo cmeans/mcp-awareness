@@ -1287,25 +1287,32 @@ class PostgresStore:
         """Find entries whose embedding text_hash differs from their current content.
 
         Returns entries that have an embedding but whose text has changed since
-        it was generated. The caller should re-embed these entries.
+        it was generated. The caller should re-embed these entries. Looks through
+        all embedded entries, a page at a time, until it has found ``limit``.
         """
         from .embeddings import compose_embedding_text as _compose
         from .embeddings import text_hash as _hash
 
-        with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
-            self._set_rls_context(cur, owner_id)
-            cur.execute(
-                _load_sql("get_stale_embeddings"),
-                (model, owner_id, limit),
-            )
-            rows = cur.fetchall()
+        page_size = 500
+        last_id = ""
         stale: list[Entry] = []
-        for r in rows:
-            entry = self._row_to_entry(r)
-            current_hash = _hash(_compose(entry))
-            if current_hash != r["emb_text_hash"]:
-                stale.append(entry)
-        return stale
+        while True:
+            with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+                self._set_rls_context(cur, owner_id)
+                cur.execute(
+                    _load_sql("get_stale_embeddings"),
+                    (model, owner_id, last_id, page_size),
+                )
+                rows = cur.fetchall()
+            for r in rows:
+                entry = self._row_to_entry(r)
+                if _hash(_compose(entry)) != r["emb_text_hash"]:
+                    stale.append(entry)
+                    if len(stale) == limit:
+                        return stale
+            if len(rows) < page_size:
+                return stale
+            last_id = rows[-1]["id"]
 
     def hybrid_search(
         self,

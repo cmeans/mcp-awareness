@@ -35,7 +35,7 @@ from typing import Any
 
 from . import server as _srv
 from .collator import generate_briefing
-from .embeddings import EmbeddingProvider, compose_embedding_text, text_hash
+from .embeddings import EmbeddingProvider
 from .helpers import (
     DEFAULT_QUERY_LIMIT,
     VALID_ALERT_LEVELS,
@@ -155,10 +155,10 @@ async def get_alerts(
     alerts = _srv.store.get_active_alerts(
         _srv._owner_id(), source, since=since_dt, limit=limit + 1, offset=offset
     )
-    _srv._log_reads(alerts[:limit], "get_alerts")
     if mode == "list":
         page = _paginate([a.to_list_dict() for a in alerts], limit, offset)
     else:
+        _srv._log_reads(alerts[:limit], "get_alerts")
         page = _paginate([a.to_dict() for a in alerts], limit, offset)
     return json.dumps(page, indent=2)
 
@@ -224,8 +224,9 @@ async def get_knowledge(
     get_knowledge(tags=["finance"], hint="retirement savings") returns all
     finance entries but with retirement-related ones ranked first.
     mode: omit for full entries, 'list' for metadata only (id, type, source,
-    description, tags, created, updated — no content or changelog). Use 'list'
-    to orient before pulling full entries.
+    description, tags, created, updated, read_count, last_read — no content or
+    changelog). Use 'list' to orient before pulling full entries. Only full
+    entries count as reads.
     Use limit/offset for pagination (e.g., limit=10, offset=0 for first page).
     language: optional ISO 639-1 code to filter entries by their stored language
     (e.g., language='fr' returns only French entries). Useful for "show me all
@@ -313,9 +314,6 @@ async def get_knowledge(
             except Exception:  # pragma: no cover
                 logger.debug("Hint re-ranking failed", exc_info=True)
 
-    # Log reads after re-ranking so we track exactly what's returned
-    _srv._log_reads(entries[:limit], "get_knowledge")
-
     if mode == "list":
         read_counts = _srv.store.get_read_counts(_srv._owner_id(), [e.id for e in entries])
         result_items = []
@@ -329,6 +327,9 @@ async def get_knowledge(
             result_items.append(d)
         page = _paginate(result_items, limit, offset)
         return json.dumps(page, indent=2)
+    # Only full mode returns content, so only it counts as a read (#425).
+    # Log after re-ranking so we track exactly what's returned.
+    _srv._log_reads(entries[:limit], "get_knowledge")
     items = []
     for e in entries:
         d = e.to_dict()
@@ -1252,7 +1253,8 @@ async def get_reads(
 ) -> str:
     """Get read history for entries. Shows which entries have been accessed,
     when, and by which tool. Use to investigate consumption patterns or
-    verify that knowledge is being used.
+    verify that knowledge is being used. Only calls that return full entries
+    are logged; mode='list' calls aren't.
     All params optional. No params = recent reads across all entries.
     This tool always returns structured JSON."""
     if limit is None:
@@ -1297,6 +1299,8 @@ async def get_actions(
 @_timed
 async def get_unread(since: str | None = None, limit: int | None = None) -> str:
     """Get entries with zero reads — cleanup candidates and dead knowledge.
+    Only calls that return full entries count as reads, so an entry that is
+    only ever scanned with mode='list' is unread.
     since: optional — only consider reads after this timestamp, so
     'unread in the last 30 days' is possible even if something was read
     6 months ago.
@@ -1320,6 +1324,7 @@ async def get_activity(
 ) -> str:
     """Get combined read + action activity feed, chronologically.
     Shows all engagement with the store — reads and actions interleaved.
+    Only calls that return full entries are logged as reads.
     Useful for inter-agent coordination ('what did other agents access?')
     and auditing.
     This tool always returns structured JSON."""
@@ -1555,6 +1560,8 @@ async def search(
     provider = _srv._get_embedding_provider()
     configured = bool(provider.model_name)
     embedding = _embed_query(provider, query) if configured else None
+    if embedding is not None:
+        _srv._embedding_worked(_srv._owner_id())
 
     min_cosine = min_similarity
     if min_cosine is None and embedding is not None:
@@ -1577,7 +1584,8 @@ async def search(
         limit=limit + 1,
         min_cosine=min_cosine,
     )
-    _srv._log_reads([hit.entry for hit in results.hits[:limit]], "search")
+    if mode != "list":
+        _srv._log_reads([hit.entry for hit in results.hits[:limit]], "search")
     items = []
     for hit in results.hits:
         d = hit.entry.to_list_dict() if mode == "list" else hit.entry.to_dict()
@@ -1646,9 +1654,13 @@ async def backfill_embeddings(
 ) -> str:
     """Generate embeddings for entries that don't have one yet.
     Also re-embeds entries whose content changed since their last embedding.
-    Call this after enabling an embedding provider to index existing knowledge,
-    or periodically to catch up on stale embeddings.
-    Returns counts of new and refreshed embeddings.
+    The server also does this by itself in the background, so call this only to
+    speed it up, such as right after enabling an embedding provider.
+    Returns counts of new and refreshed embeddings. Each call handles up to
+    `limit` of each. `remaining` is 0 once there's nothing left to try, otherwise
+    at least 1. `failed` counts entries that can't be embedded; the server log
+    says which and why. If the same entries fail on every call, the background
+    check still reaches the ones after them.
     Requires an embedding provider (AWARENESS_EMBEDDING_PROVIDER env var)."""
     provider = _srv._get_embedding_provider()
     if not provider.is_available():
@@ -1658,56 +1670,27 @@ async def backfill_embeddings(
             retryable=True,
         )
 
-    # Phase 1: entries without embeddings
     oid = _srv._owner_id()
     missing = _srv.store.get_entries_without_embeddings(oid, provider.model_name, limit=limit)
-    new_count = 0
-    if missing:
-        texts = [compose_embedding_text(e) for e in missing]
-        hashes = [text_hash(t) for t in texts]
-        try:
-            vectors = provider.embed(texts)
-        except Exception:  # pragma: no cover
-            logger.debug("Backfill embed failed", exc_info=True)
-            vectors = []
-        for entry, h, vec in zip(missing, hashes, vectors, strict=False):
-            try:
-                _srv.store.upsert_embedding(
-                    oid, entry.id, provider.model_name, provider.dimensions, h, vec
-                )
-                new_count += 1
-            except Exception:  # pragma: no cover
-                logger.debug("Backfill upsert failed for entry %s", entry.id, exc_info=True)
-                continue
-
-    # Phase 2: stale embeddings (text changed since embedding)
-    stale = _srv.store.get_stale_embeddings(oid, provider.model_name, limit=limit)
-    refreshed_count = 0
-    if stale:
-        texts = [compose_embedding_text(e) for e in stale]
-        hashes = [text_hash(t) for t in texts]
-        try:
-            vectors = provider.embed(texts)
-        except Exception:  # pragma: no cover
-            logger.debug("Backfill refresh embed failed", exc_info=True)
-            vectors = []
-        for entry, h, vec in zip(stale, hashes, vectors, strict=False):
-            try:
-                _srv.store.upsert_embedding(
-                    oid, entry.id, provider.model_name, provider.dimensions, h, vec
-                )
-                refreshed_count += 1
-            except Exception:  # pragma: no cover
-                logger.debug("Backfill refresh upsert failed for entry %s", entry.id, exc_info=True)
-                continue
-
-    remaining = len(_srv.store.get_entries_without_embeddings(oid, provider.model_name, limit=1))
+    # One more than needed, to know whether any are left.
+    stale = _srv.store.get_stale_embeddings(oid, provider.model_name, limit=limit + 1)
+    try:
+        missing_failed = _srv._embed_entries(oid, missing)
+        stale_failed = _srv._embed_entries(oid, stale[:limit])
+    except _srv._ProviderBroken as exc:
+        _error_response(
+            "unavailable", f"The embedding provider isn't working: {exc}", retryable=True
+        )
+    still_missing = _srv.store.get_entries_without_embeddings(
+        oid, provider.model_name, limit=1 + len(missing_failed)
+    )
     return json.dumps(
         {
             "status": "ok",
-            "new_embeddings": new_count,
-            "refreshed_embeddings": refreshed_count,
-            "remaining": remaining,
+            "new_embeddings": len(missing) - len(missing_failed),
+            "refreshed_embeddings": len(stale[:limit]) - len(stale_failed),
+            "failed": len(missing_failed) + len(stale_failed),
+            "remaining": len({e.id for e in still_missing} - missing_failed) + len(stale[limit:]),
         }
     )
 
@@ -1751,7 +1734,7 @@ async def get_related(
             seen.add(e.id)
             related.append(e)
 
-    _srv._log_reads(related, "get_related")
     if mode == "list":
         return json.dumps([e.to_list_dict() for e in related], indent=2)
+    _srv._log_reads(related, "get_related")
     return json.dumps([e.to_dict() for e in related], indent=2)

@@ -21,6 +21,9 @@ from __future__ import annotations
 import json
 import os
 import threading
+import urllib.error
+from collections.abc import Iterator
+from types import SimpleNamespace
 from typing import Any, ClassVar
 
 import psycopg
@@ -47,9 +50,20 @@ TEST_OWNER = "test-owner"
 
 
 @pytest.fixture(autouse=True)
-def _use_temp_store(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+def _use_temp_store(store: Store, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Replace the module-level store with the conftest Postgres store for each test."""
     monkeypatch.setattr(server_mod, "store", store)
+    # The index check runs on its own thread; only its own tests turn it on.
+    monkeypatch.setattr(server_mod, "_next_catch_up", {TEST_OWNER: float("inf")})
+    monkeypatch.setattr(server_mod, "_embedding_down", False)
+    yield
+    # Let background embeds finish while this test's store is still there. Once both
+    # workers wait here, everything queued before has run.
+    pool = server_mod._embedding_pool
+    workers = threading.Barrier(pool._max_workers + 1, timeout=10)
+    for _ in range(pool._max_workers):
+        type(pool).submit(pool, workers.wait)
+    workers.wait()
 
 
 # ---------------------------------------------------------------------------
@@ -2629,11 +2643,11 @@ class TestReadActionTracking:
         )
         s.log_read(TEST_OWNER, [entry.id], tool_used="test")
         s.log_read(TEST_OWNER, [entry.id], tool_used="test")
-        # get_knowledge itself also logs a read, so count will be 2 + 1 = 3
+        # A list-mode call isn't a read itself (#425), so the count stays at 2
         listing = json.loads(await server_mod.get_knowledge(mode="list"))["entries"]
         assert len(listing) >= 1
         item = next(i for i in listing if i["description"] == "popular entry")
-        assert item["read_count"] == 3  # 2 manual + 1 from this get_knowledge call
+        assert item["read_count"] == 2
         assert item["last_read"] is not None
 
 
@@ -2666,6 +2680,105 @@ class TestLogReadsSilencesErrors:
         # Tool must succeed despite log_read blowing up
         assert len(result) >= 1
         assert result[0]["data"]["description"] == "should still be returned"
+
+
+class TestListModeDoesNotLogReads:
+    """mode='list' returns metadata only, so it isn't a read (#425).
+
+    Each tool with a list mode leaves read_count and the reads table alone in
+    list mode, and still logs one read per returned entry in full mode.
+    """
+
+    @staticmethod
+    def _read_count(entry_id: str) -> int:
+        counts = _store().get_read_counts(TEST_OWNER, [entry_id])
+        return int(counts.get(entry_id, {}).get("read_count", 0))
+
+    @staticmethod
+    def _add_note(description: str, **data: Any) -> Entry:
+        return _store().add(
+            TEST_OWNER,
+            Entry(
+                id=make_id(),
+                type=EntryType.NOTE,
+                source="list-reads",
+                tags=["list-reads"],
+                created=now_utc(),
+                expires=None,
+                data={"description": description, **data},
+            ),
+        )
+
+    async def _check(self, entry_id: str, call: Any) -> None:
+        await call("list")
+        assert self._read_count(entry_id) == 0
+        assert json.loads(await server_mod.get_reads(entry_id=entry_id))["entries"] == []
+        await call(None)
+        assert self._read_count(entry_id) == 1
+
+    @pytest.mark.anyio
+    async def test_get_knowledge(self) -> None:
+        entry = self._add_note("knowledge entry")
+
+        async def call(mode: str | None) -> None:
+            await server_mod.get_knowledge(tags=["list-reads"], mode=mode)
+
+        await self._check(entry.id, call)
+
+    @pytest.mark.anyio
+    async def test_get_alerts(self) -> None:
+        alert = _store().upsert_alert(
+            TEST_OWNER,
+            "nas",
+            ["infra"],
+            "a-reads",
+            {"alert_id": "a-reads", "level": "warning", "message": "CPU high", "resolved": False},
+        )
+
+        async def call(mode: str | None) -> None:
+            await server_mod.get_alerts(source="nas", mode=mode)
+
+        await self._check(alert.id, call)
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize("tool", ["search", "semantic_search"])
+    async def test_search(self, tool: str) -> None:
+        saved = json.loads(
+            await server_mod.remember(
+                source="list-reads",
+                tags=["list-reads"],
+                description="The hallway sensors need new batteries",
+            )
+        )
+        fn = getattr(server_mod, tool)
+
+        async def call(mode: str | None) -> None:
+            page = json.loads(await fn(query="sensor battery", mode=mode))
+            assert [e["id"] for e in page["entries"]] == [saved["id"]]
+
+        await self._check(saved["id"], call)
+
+    @pytest.mark.anyio
+    async def test_get_related(self) -> None:
+        target = self._add_note("target entry")
+        referrer = self._add_note("links to target", related_ids=[target.id])
+
+        async def call(mode: str | None) -> None:
+            await server_mod.get_related(entry_id=referrer.id, mode=mode)
+
+        await self._check(target.id, call)
+
+    @pytest.mark.anyio
+    async def test_list_mode_still_reports_earlier_reads(self) -> None:
+        """A list call shows the reads of earlier full calls, unchanged."""
+        entry = self._add_note("read once")
+        await server_mod.get_knowledge(tags=["list-reads"])
+        for _ in range(2):
+            listing = json.loads(await server_mod.get_knowledge(tags=["list-reads"], mode="list"))
+            item = listing["entries"][0]
+            assert item["read_count"] == 1
+            assert item["last_read"] is not None
+        assert self._read_count(entry.id) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -3380,7 +3493,7 @@ class TestGenerateEmbedding:
 
             def embed(self, texts: list[str]) -> list[list[float]]:
                 self.called = True
-                return [[0.0] * 768 for _ in texts]
+                return [[1.0] + [0.0] * 767 for _ in texts]
 
             def is_available(self) -> bool:
                 return True
@@ -3429,6 +3542,428 @@ class TestGenerateEmbedding:
         assert result["status"] == "ok"
 
 
+class _FakeProvider:
+    """Embeds any text unless `up` is False or the text contains "poison"."""
+
+    model_name = "mock"
+    dimensions = 768
+
+    def __init__(self) -> None:
+        self.up = True
+        self.failures = 0
+        self.texts: list[str] = []
+
+    def is_available(self) -> bool:
+        return self.up
+
+    def embed(self, texts: list[str]) -> list[list[float]]:
+        if not self.up or any("poison" in t for t in texts):
+            self.failures += 1
+            raise RuntimeError("boom")
+        self.texts += texts
+        return [[1.0] + [0.0] * 767 for _ in texts]
+
+
+class TestIndexUpkeep:
+    @pytest.fixture
+    def provider(self, monkeypatch: pytest.MonkeyPatch) -> _FakeProvider:
+        provider = _FakeProvider()
+        monkeypatch.setattr(server_mod, "_embedding_provider", provider)
+        # Run background work right away, so each test sees its result.
+        monkeypatch.setattr(server_mod._embedding_pool, "submit", lambda fn, *args: fn(*args))
+
+        class InlineThread:
+            def __init__(self, target: Any, args: tuple[Any, ...], **_: Any) -> None:
+                self.start = lambda: target(*args)
+
+        monkeypatch.setattr(server_mod, "threading", SimpleNamespace(Thread=InlineThread))
+        return provider
+
+    @staticmethod
+    def _unindexed() -> set[str]:
+        s = _store()
+        found = s.get_entries_without_embeddings(TEST_OWNER, "mock")
+        return {e.data["description"] for e in found + s.get_stale_embeddings(TEST_OWNER, "mock")}
+
+    @staticmethod
+    def _due() -> None:
+        server_mod._next_catch_up.clear()
+
+    @staticmethod
+    async def _save(description: str, **kwargs: Any) -> str:
+        saved = await server_mod.remember(
+            source="s", tags=["t"], description=description, learned_from="test", **kwargs
+        )
+        return str(json.loads(saved)["id"])
+
+    @pytest.mark.anyio
+    async def test_change_during_an_embed_is_embedded_too(self, provider, monkeypatch) -> None:
+        """The embedding always ends up describing the latest text (#454)."""
+        embed = provider.embed
+
+        def slow_embed(texts: list[str]) -> list[list[float]]:
+            monkeypatch.setattr(provider, "embed", embed)
+            entry_id = _store().get_entries(TEST_OWNER)[0].id
+            _store().update_entry(TEST_OWNER, entry_id, {"description": "new"})
+            return embed(texts)
+
+        monkeypatch.setattr(provider, "embed", slow_embed)
+        await self._save("old")
+        assert self._unindexed() == set()
+        assert "new" in provider.texts[-1]
+
+    @pytest.mark.anyio
+    async def test_records_are_not_outdated_right_after_saving(self, provider) -> None:
+        """Postgres reorders JSON keys, which must not count as a change (#453)."""
+        await self._save("d", content={"long key": 1, "b": 2}, logical_key="k")
+        assert self._unindexed() == set()
+
+    @pytest.mark.anyio
+    async def test_outage_is_logged_once_and_repaired(self, provider, monkeypatch, caplog) -> None:
+        """Entries saved or changed during an outage are embedded afterwards (#447)."""
+        clock = [1000.0]
+        monkeypatch.setattr(server_mod, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+        self._due()
+        changed = await self._save("before")
+        provider.up = False
+        with caplog.at_level("INFO", logger=server_mod.logger.name):
+            await self._save("during")
+            await server_mod.update_entry(entry_id=changed, description="changed")
+            assert self._unindexed() == {"during", "changed"}
+            provider.up = True
+            await self._save("after")  # within the retry delay
+            assert self._unindexed() == {"during", "changed"}
+            clock[0] += server_mod._CATCH_UP_RETRY
+            await server_mod.search(query="anything")
+        assert self._unindexed() == set()
+        assert [r.levelname for r in caplog.records if r.levelname == "WARNING"] == ["WARNING"]
+        assert "Embeddings are working again" in caplog.text
+        assert "2 entries embedded, 0 failed" in caplog.text
+
+    @pytest.mark.anyio
+    async def test_bad_entries_are_not_an_outage(self, provider, caplog) -> None:
+        """They're logged by ID, and neither stop the check nor bring the next one forward."""
+        provider.up = False
+        for d in ("a", "poison 1", "poison 2", "poison 3", "poison 4", "b"):
+            await self._save(d)
+        provider.up = True
+        self._due()
+        caplog.clear()
+        await server_mod.search(query="anything")
+        bad = {f"poison {i}" for i in range(1, 5)}
+        assert self._unindexed() == bad
+        assert caplog.text.count("can't be embedded: boom") == 4
+        due = dict(server_mod._next_catch_up)
+        await self._save("poison 5")
+        assert server_mod._next_catch_up == due
+        assert not server_mod._embedding_down
+        result = json.loads(await server_mod.backfill_embeddings())
+        assert (result["new_embeddings"], result["failed"], result["remaining"]) == (0, 5, 0)
+
+    @pytest.mark.anyio
+    async def test_broken_provider_is_given_up_on(self, provider, monkeypatch, caplog) -> None:
+        """It answers the availability check, but every embed fails."""
+        provider.up = False
+        for i in range(10):
+            await self._save(f"n{i}")
+        monkeypatch.setattr(provider, "is_available", lambda: True)
+        provider.failures = 0
+        server_mod._embedding_down = False
+        caplog.clear()
+        server_mod._run_catch_up(TEST_OWNER)
+        assert provider.failures == 2  # one entry, and the probe
+        assert "Repairing the search index stopped" in caplog.text
+        assert "RuntimeError: boom" in caplog.text
+        assert server_mod._next_catch_up[TEST_OWNER] < float("inf")
+        with pytest.raises(ToolError) as exc_info:
+            await server_mod.backfill_embeddings()
+        body = _parse_tool_error(exc_info)
+        assert body["error"]["code"] == "unavailable"
+        assert "RuntimeError: boom" in body["error"]["message"]
+
+    @pytest.mark.anyio
+    async def test_failed_saves_stop_the_check(self, provider, monkeypatch, caplog) -> None:
+        """Saving fails for every entry alike, such as with a model of the wrong size."""
+        provider.up = False
+        for i in range(5):
+            await self._save(f"n{i}")
+        provider.up = True
+        server_mod._embedding_down = False
+
+        def boom(*args: Any, **kwargs: Any) -> Any:
+            raise RuntimeError("expected 768 dimensions")
+
+        monkeypatch.setattr(_store(), "upsert_embedding", boom)
+        provider.texts.clear()
+        server_mod._run_catch_up(TEST_OWNER)
+        assert len(provider.texts) == 1
+        assert "saving embeddings fails: RuntimeError: expected 768 dimensions" in caplog.text
+        assert "can't be embedded" not in caplog.text
+
+    @pytest.mark.anyio
+    async def test_unusable_vector_fails_only_its_entry(self, provider, monkeypatch) -> None:
+        embed = provider.embed
+
+        def nan_for_one(texts: list[str]) -> list[list[float]]:
+            if "odd" in texts[0]:
+                return [[float("nan")] * 768]
+            return embed(texts)
+
+        provider.up = False
+        for d in ("a", "odd", "b"):
+            await self._save(d)
+        provider.up = True
+        monkeypatch.setattr(provider, "embed", nan_for_one)
+        server_mod._embedding_down = False
+        server_mod._run_catch_up(TEST_OWNER)
+        assert self._unindexed() == {"odd"}
+
+    @pytest.mark.anyio
+    async def test_all_zero_vector_fails_only_its_entry(self, provider, monkeypatch) -> None:
+        embed = provider.embed
+
+        def zeros_for_one(texts: list[str]) -> list[list[float]]:
+            return [[0.0] * 768] if "odd" in texts[0] else embed(texts)
+
+        monkeypatch.setattr(provider, "embed", zeros_for_one)
+        for d in ("a", "odd"):
+            await self._save(d)
+        assert self._unindexed() == {"odd"}
+        assert not server_mod._embedding_down
+
+    @pytest.mark.anyio
+    async def test_backfill_ends_an_outage(self, provider, caplog) -> None:
+        provider.up = False
+        await self._save("a")
+        provider.up = True
+        assert server_mod._embedding_down
+        with caplog.at_level("INFO", logger=server_mod.logger.name):
+            await server_mod.backfill_embeddings()
+        assert not server_mod._embedding_down
+        assert "Embeddings are working again" in caplog.text
+
+    @pytest.mark.anyio
+    async def test_broken_saves_log_once(self, provider, monkeypatch, caplog) -> None:
+        def boom(*args: Any, **kwargs: Any) -> Any:
+            raise RuntimeError("expected 768 dimensions")
+
+        monkeypatch.setattr(_store(), "upsert_embedding", boom)
+        for i in range(3):
+            await self._save(f"n{i}")
+        assert len(caplog.records) == 1
+
+    @pytest.mark.anyio
+    async def test_backfill_remaining_leaves_out_failures(self, provider) -> None:
+        provider.up = False
+        for d in ("a", "poison"):
+            await self._save(d)
+        provider.up = True
+        first = json.loads(await server_mod.backfill_embeddings(limit=1))
+        assert (first["failed"], first["remaining"]) == (1, 1)  # poison is newest
+        second = json.loads(await server_mod.backfill_embeddings(limit=2))
+        assert (second["new_embeddings"], second["failed"], second["remaining"]) == (1, 1, 0)
+
+    @pytest.mark.anyio
+    async def test_lost_database_stops_the_check(self, provider, monkeypatch) -> None:
+        provider.up = False
+        for i in range(5):
+            await self._save(f"n{i}")
+        provider.up = True
+        server_mod._embedding_down = False
+        found = _store().get_entries_without_embeddings(TEST_OWNER, "mock")
+
+        def boom(*args: Any, **kwargs: Any) -> Any:
+            raise RuntimeError("database")
+
+        monkeypatch.setattr(_store(), "upsert_embedding", boom)
+        monkeypatch.setattr(_store(), "get_entry_by_id", boom)
+        with pytest.raises(server_mod._ProviderBroken):
+            server_mod._embed_entries(TEST_OWNER, found)
+        assert len(provider.texts) == 1
+
+    @pytest.mark.anyio
+    async def test_backfill_after_an_outage_skips_only_bad_entries(self, provider) -> None:
+        provider.up = False
+        for d in ("a", "b", "poison"):
+            await self._save(d)
+        provider.up = True  # back, but no write or search has noticed yet
+        assert server_mod._embedding_down
+        result = json.loads(await server_mod.backfill_embeddings())
+        assert (result["new_embeddings"], result["failed"]) == (2, 1)
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize(
+        "timeout",
+        [TimeoutError("timed out"), urllib.error.URLError(TimeoutError("timed out"))],
+    )
+    async def test_no_probe_after_a_timeout(self, provider, monkeypatch, timeout) -> None:
+        """A probe could wait as long again, so a timeout counts as an outage at once."""
+
+        def hung(texts: list[str]) -> list[list[float]]:
+            provider.failures += 1
+            raise timeout
+
+        monkeypatch.setattr(provider, "embed", hung)
+        await self._save("a")
+        assert provider.failures == 1
+        assert server_mod._embedding_down
+
+    @pytest.mark.anyio
+    async def test_nothing_happens_with_embeddings_off(self, provider, monkeypatch, caplog) -> None:
+        monkeypatch.setattr(provider, "model_name", "")
+        self._due()
+        await self._save("a")
+        assert provider.texts == []
+        assert not caplog.records
+        assert server_mod._next_catch_up == {}
+
+    @pytest.mark.anyio
+    async def test_wrong_dimensions_are_explained(self, provider, caplog) -> None:
+        provider.dimensions = 5
+        await self._save("a")
+        assert "returned 768 values, but AWARENESS_EMBEDDING_DIMENSIONS is 5" in caplog.text
+
+    @pytest.mark.anyio
+    async def test_each_outage_is_logged(self, provider, caplog) -> None:
+        for outage in (1, 2):
+            provider.up = False
+            await self._save(f"outage {outage}")
+            assert caplog.text.count("it will be retried") == outage
+            provider.up = True
+            await server_mod.search(query="anything")
+
+    @pytest.mark.anyio
+    async def test_a_write_starts_the_check(self, provider) -> None:
+        provider.up = False
+        await self._save("a")
+        provider.up = True
+        self._due()
+        await self._save("b")
+        assert self._unindexed() == set()
+
+    def test_one_check_at_a_time(self, provider, monkeypatch) -> None:
+        runs: list[str] = []
+        monkeypatch.setattr(server_mod, "_run_catch_up", runs.append)
+        monkeypatch.setattr(server_mod, "_catch_up_running", False)
+        self._due()
+        server_mod._embedding_worked("one")
+        server_mod._embedding_worked("two")
+        assert runs == ["one"]
+        server_mod._catch_up_running = False
+        server_mod._embedding_worked("two")
+        assert runs == ["one", "two"]
+
+    def test_check_covers_only_the_callers_entries(self, provider) -> None:
+        for owner in (TEST_OWNER, "other-owner"):
+            _store().add(
+                owner,
+                Entry(
+                    id=f"entry-of-{owner}",
+                    type=EntryType.NOTE,
+                    source="s",
+                    tags=[],
+                    created=now_utc(),
+                    expires=None,
+                    data={"description": f"note of {owner}"},
+                ),
+            )
+        try:
+            self._due()
+            server_mod._embedding_worked("other-owner")
+            assert len(provider.texts) == 1
+            assert "note of other-owner" in provider.texts[0]
+            assert self._unindexed() == {f"note of {TEST_OWNER}"}
+        finally:
+            _store().clear("other-owner")
+
+    @pytest.mark.anyio
+    async def test_check_that_cannot_start_does_not_break_search(
+        self, provider, monkeypatch, caplog
+    ) -> None:
+        def no_threads(**_: Any) -> Any:
+            raise RuntimeError("can't start new thread")
+
+        monkeypatch.setattr(server_mod, "threading", SimpleNamespace(Thread=no_threads))
+        self._due()
+        assert "degraded" not in json.loads(await server_mod.search(query="anything"))
+        assert not server_mod._catch_up_running
+        assert "can't start new thread" in caplog.text
+
+    @pytest.mark.anyio
+    async def test_check_tries_each_entry_once(self, provider, monkeypatch) -> None:
+        """It ends even if the saved entries still look outdated."""
+        for i in range(3):
+            await self._save(f"n{i}")
+        entries = _store().get_entries(TEST_OWNER)
+        monkeypatch.setattr(_store(), "get_stale_embeddings", lambda *a, **k: entries)
+        provider.texts.clear()
+        server_mod._catch_up(TEST_OWNER)
+        assert len(provider.texts) == 3
+
+    @pytest.mark.anyio
+    async def test_check_failure_is_retried(self, provider, monkeypatch) -> None:
+        def boom(*args: Any, **kwargs: Any) -> Any:
+            raise RuntimeError("database")
+
+        monkeypatch.setattr(_store(), "get_stale_embeddings", boom)
+        self._due()
+        await server_mod.search(query="anything")
+        assert not server_mod._catch_up_running
+        assert server_mod._embedding_down
+
+    @pytest.mark.anyio
+    async def test_write_survives_store_failures(self, provider, monkeypatch, caplog) -> None:
+        def boom(*args: Any, **kwargs: Any) -> Any:
+            raise RuntimeError("database")
+
+        with monkeypatch.context() as m:
+            m.setattr(_store(), "upsert_embedding", boom)
+            await self._save("a")
+            assert "saving embeddings fails: RuntimeError: database" in caplog.text
+            m.setattr(_store(), "get_entry_by_id", boom)
+            await self._save("b")
+            assert server_mod._embedding_down
+        assert self._unindexed() == {"a", "b"}
+
+    @pytest.mark.anyio
+    async def test_entry_deleted_during_its_embed(self, provider, monkeypatch, caplog) -> None:
+        """Before or after the embedding is saved, it's neither a failure nor an outage."""
+        s = _store()
+        upsert = s.upsert_embedding
+
+        def delete(entry_id: str) -> None:
+            with s._pool.connection() as conn, conn.cursor() as cur:
+                cur.execute("DELETE FROM entries WHERE id = %s", (entry_id,))
+
+        def delete_first(owner: str, entry_id: str, *args: Any) -> None:
+            delete(entry_id)
+            upsert(owner, entry_id, *args)
+
+        def delete_after(owner: str, entry_id: str, *args: Any) -> None:
+            upsert(owner, entry_id, *args)
+            delete(entry_id)
+
+        for replacement in (delete_first, delete_after):
+            monkeypatch.setattr(s, "upsert_embedding", replacement)
+            await self._save("a")
+        assert not [r for r in caplog.records if r.levelname == "WARNING"]
+
+    def test_deleted_entry_is_skipped(self, provider) -> None:
+        server_mod._do_embed(TEST_OWNER, "gone")
+        assert provider.texts == []
+        assert not server_mod._embedding_down
+
+    @pytest.mark.anyio
+    async def test_backfill_counts_what_is_left(self, provider) -> None:
+        ids = [await self._save(f"n{i}") for i in range(3)]
+        for entry_id in ids:
+            _store().update_entry(TEST_OWNER, entry_id, {"description": f"x{entry_id}"})
+        first = json.loads(await server_mod.backfill_embeddings(limit=2))
+        assert (first["refreshed_embeddings"], first["remaining"]) == (2, 1)
+        second = json.loads(await server_mod.backfill_embeddings(limit=2))
+        assert (second["refreshed_embeddings"], second["remaining"]) == (1, 0)
+
+
 # ---------------------------------------------------------------------------
 # Backfill embeddings tool
 # ---------------------------------------------------------------------------
@@ -3452,7 +3987,7 @@ class TestBackfillEmbeddings:
             dimensions = 768
 
             def embed(self, texts: list[str]) -> list[list[float]]:
-                return [[0.0] * 768 for _ in texts]
+                return [[1.0] + [0.0] * 767 for _ in texts]
 
             def is_available(self) -> bool:
                 return True
@@ -3492,7 +4027,7 @@ class TestBackfillEmbeddings:
             dimensions = 768
 
             def embed(self, texts: list[str]) -> list[list[float]]:
-                return [[0.0] * 768 for _ in texts]
+                return [[1.0] + [0.0] * 767 for _ in texts]
 
             def is_available(self) -> bool:
                 return True
