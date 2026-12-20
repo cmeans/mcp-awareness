@@ -97,27 +97,37 @@ CI runs several scanners in addition to the code checks:
 
 ### pip-audit failure policy
 
-- CI runs `pip-audit --skip-editable` on a fresh venv containing this
-  project plus its `[dev]` extras. Exit code 1 (any vulnerability) fails
-  the build.
-- `--skip-editable` excludes the project itself from the scan; it's
-  installed in editable mode and isn't published to PyPI.
-- Bootstrap tooling (`pip`, `setuptools`) is upgraded before the scan so
-  venv-bootstrap CVEs don't count against the project — those packages
-  aren't part of what the server ships.
+- CI installs this project with its `[dev]` extras, and pip-audit, into CI's
+  Python 3.12 environment. It writes everything installed there to
+  `scan-requirements.txt` with `pip list --format freeze`, then runs
+  `pip-audit --disable-pip --no-deps -r scan-requirements.txt`. Any known
+  vulnerability fails the build.
+- The install resolves the newest versions `pyproject.toml` allows, not
+  the ones in `uv.lock`. So a new advisory can fail a PR that changed no
+  dependencies, and changing `uv.lock` alone doesn't fix it.
+- pip-audit's own dependencies are scanned too, on purpose. If one of
+  them is flagged, raise the `pip-audit==` version in the workflow.
+- The list leaves out the project itself (`mcp-awareness-server`, this
+  repo's own code) and the bootstrap tools `pip`, `setuptools`, `wheel` and
+  `virtualenv`: the server never runs them. `pip` and `setuptools` are
+  still upgraded first, so a stale `pip` can't break the install.
 
 When pip-audit fails a PR, the triage path is, in order of preference:
 
-1. **Bump the dependency** to the fix version. Preferred — it's the
-   upstream answer.
+1. **Get the fixed version.** Preferred — it's the upstream answer. If a
+   fixed version is out and CI still installs the flagged one, an upper
+   bound in `pyproject.toml` (or in a package that depends on it) is
+   holding it back: lift it, and raise the lower bound so users get the
+   fix too. For a package that isn't a direct dependency, add a
+   constraint for it.
 2. **Pin around the vuln** if the bump isn't available yet (e.g., wait
    for a compatible minor release). Record the pin as a TODO-pinned
    comment in `pyproject.toml` so it's visible.
-3. **Accept + allowlist** via `--ignore-vuln CVE-ID` added to
-   `pip-audit.yml` with a comment explaining why the exposure is
-   acceptable (non-exploitable in this project's code path, upstream
-   dispute, etc.). This is the escape hatch; every entry is reviewable
-   in the workflow file itself.
+3. **Leave the package out of the scan** if the server never runs it, by
+   adding it to both `grep` patterns in `pip-audit.yml`'s "Write scan
+   requirements file" step, with a comment saying why. This is the escape hatch, and it
+   applies to a whole package: the workflow uses no `--ignore-vuln`
+   entries for single advisories.
 
 Do not silently pin, downgrade, or suppress without documenting the
 reasoning.

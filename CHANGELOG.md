@@ -31,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The Docker image no longer includes pip**, whose bundled packages had known vulnerabilities. To add packages to an image built on this one, use `uv pip install --system`. ([#432](https://github.com/cmeans/mcp-awareness/pull/432))
 
 ### Maintenance
+- CONTRIBUTING describes the pip-audit command CI runs, and how to fix a failure. ([#433](https://github.com/cmeans/mcp-awareness/issues/433))
 - Bump github-actions group: actions/checkout 6.1.0→7.0.1, actions/setup-python 6.3.0→7.1.0, codecov/codecov-action 6.0.0→7.1.1, actions/create-github-app-token 3.1.1→3.4.0, docker/setup-buildx-action 4.0.0→4.4.1, docker/login-action 4.1.0→4.8.0, docker/build-push-action 7.1.0→7.4.0, gitleaks/gitleaks-action 2.3.9→3.0.0 (#452)
 - Bump docker-compose group: ollama/ollama 0.21.2→0.23.0 (#411)
 - Bump uv group: anyio 4.13.0→4.14.2, certifi 2026.2.25→2026.10.18, cryptography 46.0.7→50.0.0, idna 3.11→3.15, mako 1.3.11→1.4.2, mcp 1.27.0→1.30.0, pydantic-settings 2.13.1→2.14.2, pyjwt 2.12.1→2.15.0, python-multipart 0.0.26→0.0.31, starlette 1.0.0→1.3.1, urllib3 2.6.3→2.8.0, virtualenv 21.14.5→21.14.13 (#435)
