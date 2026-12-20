@@ -1507,7 +1507,7 @@ async def search(
     If removed_word_matches > 0, entries that contain all the query's words were
     dropped: if you don't have what you need, retry with min_similarity=0.
     Empty entries don't prove that no record exists: if removed_word_matches is 0, try
-    other words once before saying there is none."""
+    once more with other words, or only the key ones, before saying there is none."""
     from .language import iso_to_regconfig
 
     limit = max(1, min(limit, 100))
