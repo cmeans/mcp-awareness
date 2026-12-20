@@ -110,7 +110,7 @@ from the [IBM Granite](https://www.ibm.com/granite) family
 ([paper](https://arxiv.org/html/2502.20204v1)), served locally via
 [Ollama](https://ollama.com/library/granite-embedding). We chose it
 because it is open-weight, enterprise-licensed, produces 768-dim
-vectors that fit our HNSW index, and runs well on modest hardware.
+vectors that fit our schema, and runs well on modest hardware.
 If you're using the default configuration, you're using this model;
 see the [embedding provider docs](deployment-guide.md#embedding-provider)
 for alternatives.
@@ -305,15 +305,15 @@ special value `"simple"` (entries with no detected language).
 
 ```mermaid
 flowchart TD
-    Q["search(query, ...)"] --> P["Resolve query language"]
-    P --> V["Vector branch\n(HNSW index)"]
+    Q["search(query, ...)"] --> P["Parse query once per\nentry language"]
+    P --> V["Vector branch\n(exact scan)"]
     P --> F["FTS branch\n(GIN index)"]
 
     V --> V1["Embed query text\n(granite-embedding)"]
     V1 --> V2["Cosine similarity\nagainst entry embeddings"]
     V2 --> V3["Top N by vector score"]
 
-    F --> F1["Parse query as ts_query\n(using query's regconfig)"]
+    F --> F1["Parse query as ts_query\n(one per entry language)"]
     F1 --> F2["Match against entry tsvector\n(per-entry language stemming)"]
     F2 --> F3["Rank by ts_rank_cd"]
 
@@ -338,15 +338,91 @@ The `search` tool runs two branches in parallel:
   the multilingual embedding model handles cross-lingual matching
   internally. A French query can find English entries and vice versa.
 - **FTS branch** (blue above) — parses the query as a Postgres
-  `ts_query` using the query's resolved language for stemming, then
-  matches against entries' `tsv` column (which uses each entry's own
-  language for stemming). This is **language-specific** — French
-  stemming matches French entries, English matches English.
+  `ts_query` once for each language your entries are stored under, and
+  matches each entry with the query parsed in its own language. So
+  `activated` finds an English entry that says "activate" without your
+  passing a language. This is still **language-specific**: it matches
+  word forms, not translations.
+
+You rarely need `search`'s `language` parameter. With an ISO 639-1 code,
+the query is parsed in that language only. With `language="simple"` the
+query isn't stemmed, so a word matches only if it's stored in exactly that
+form; entries with a detected language store stems. Codes with no FTS
+support are ignored. Entries stored as `simple` (short texts, undetected
+languages, alerts and preferences) match exact words only.
 
 Results from both branches are fused via **Reciprocal Rank Fusion**
 (red above, k=60). RRF doesn't care about absolute scores — it
 combines rankings, so an entry that ranks highly in *either* branch
 surfaces in the final results.
+
+### Dropping weak matches
+
+Search always returns its best candidates, even when none of them is
+relevant. `similarity` can't tell you that: it's the fused rank score,
+which depends on a result's rank, not on how relevant it is. Each result also has
+`cosine_similarity`, the raw closeness in meaning to the query. Results
+with no embedding don't have one.
+
+`min_similarity` drops every result whose `cosine_similarity` is below it:
+
+```
+search(query="NAS server basement", mode="list", limit=5, min_similarity=0.625)
+```
+
+- Full-text matches are held to the same cutoff, and dropped if they have
+  no embedding, because sharing words is weak evidence of relevance. To
+  find an exact identifier, leave `min_similarity` out.
+- The reply's `gate` object has the cutoff applied, how many candidates it
+  `removed`, and the best `cosine_similarity` among those
+  (`best_removed`). Empty `entries` with `removed` above 0 mean nothing
+  scored high enough, not that no record exists. With `removed` at 0, the
+  search found no candidates at all.
+- `min_similarity="default"` uses the server's cutoff for the current
+  embedding model, set in `AWARENESS_SEARCH_MIN_SIMILARITY`. There's no
+  built-in value. If none is set for the model, nothing is dropped and
+  `gate.min_similarity` is null.
+
+#### Choosing a cutoff
+
+The right value depends on the embedding model and on what you store, so
+measure it on your own entries, and again after changing models. First run
+`backfill_embeddings` until `remaining` is 0, because an entry with no
+embedding has no score.
+
+1. Write 20 or more queries that should find something you know is stored,
+   and as many that shouldn't find anything. Include single words, and
+   topics close to ones you store: those are the hardest to tell apart.
+2. Run each one with `mode="list"` and `limit=100`, and without
+   `min_similarity`. For a query that should find something, note the
+   highest `cosine_similarity` among the entries that answer it. For the
+   others, note the highest of all. Results are sorted by `similarity`, so
+   the highest `cosine_similarity` can be far down the list. A limit of 100
+   covers every candidate.
+3. Pick a value between the two groups. They often overlap, so decide
+   which matters more: a lower cutoff loses fewer real matches, and a
+   higher one lets less noise through.
+4. Check it on a few new queries, because a value tends to look better on
+   the queries it was picked from.
+5. Pass it as `min_similarity`, or make it the server's default: set
+   `AWARENESS_SEARCH_MIN_SIMILARITY=granite-embedding:278m=0.625` (your
+   model and value), restart the server, and pass
+   `min_similarity="default"`.
+
+For example, with the default model (`granite-embedding:278m`) on a store
+of about 9,200 entries, 89 queries gave:
+
+| Cutoff | Queries that kept a right answer | Unrelated queries that came back empty |
+|---|---|---|
+| 0.5 | 45 of 45 | 0 of 44 |
+| 0.6 | 45 of 45 | 17 of 44 |
+| 0.625 | 45 of 45 | 30 of 44 |
+| 0.65 | 43 of 45 | 36 of 44 |
+| 0.67 | 40 of 45 | 42 of 44 |
+| 0.7 | 38 of 45 | 44 of 44 |
+
+With this model, 0.625 is a reasonable place to start. Go higher if
+irrelevant results cost you more than missed ones.
 
 ### What this means in practice
 
@@ -459,7 +535,7 @@ is due:
   [text search infrastructure](https://www.postgresql.org/docs/17/textsearch-configuration.html)
   (regconfigs, tsvector, ts_rank_cd) we lean on for FTS.
 - **[pgvector](https://github.com/pgvector/pgvector)** (Andrew
-  Kane) — the Postgres extension that gives us HNSW-indexed vector
+  Kane) — the Postgres extension that gives us vector
   search alongside everything else in the same database.
 - **[Snowball](https://snowballstem.org)** (Martin Porter et al.) —
   the stemmers behind the 28 FTS regconfigs listed above, most of

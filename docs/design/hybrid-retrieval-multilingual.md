@@ -395,6 +395,8 @@ ORDER BY f.score DESC
 LIMIT %s;
 ```
 
+> **Superseded for the vector branch ([#426](https://github.com/cmeans/mcp-awareness/issues/426)):** it now scans exactly, because the HNSW index missed the closest entries. The next paragraph describes the original design.
+
 Both branches use their indexes (HNSW + GIN). Fusion is in-memory over ≤100 rows. No planner cleverness required. RRF k=60 is the published default and stays unchanged unless benchmarks demand tuning.
 
 **Language resolution at write time:**
@@ -409,6 +411,8 @@ Both branches use their indexes (HNSW + GIN). Fusion is in-memory over ≤100 ro
 The write tools (`remember`, `add_context`, `learn_pattern`, etc.) get an optional `language` parameter so bilingual users can override per-entry without going through `entry.data.language`. Global preference doesn't fit the bilingual case: one user, multiple languages, depending on context.
 
 **Language resolution at query time:**
+
+> **Superseded by #427 (2026-12-20):** without `language`, the query is parsed in each entry's own language. Falling back to `'simple'` meant a word form such as `activated` never matched an English entry, whose words are stored as stems. Step 2 was never built.
 
 1. Explicit `search(language=...)` parameter
 2. Caller's user preference

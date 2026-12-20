@@ -94,7 +94,7 @@ src/mcp_awareness/
 
 **Data flow**: Edge processes → tools (`report_status`, `report_alert`) → `store` → `collator.generate_briefing()` → `awareness://briefing` resource
 
-**Storage abstraction**: `Store` protocol defines the interface; `PostgresStore` is the sole implementation. The collator depends on the protocol, not the concrete class. PostgresStore uses JSONB with GIN indexes for tags, psycopg sync driver, and pgvector for semantic search (HNSW-indexed embeddings table). `wal_level=logical` configured for Debezium CDC readiness.
+**Storage abstraction**: `Store` protocol defines the interface; `PostgresStore` is the sole implementation. The collator depends on the protocol, not the concrete class. PostgresStore uses JSONB with GIN indexes for tags, psycopg sync driver, and pgvector for semantic search (exact scan; no query uses the approximate HNSW index on the embeddings table). `wal_level=logical` configured for Debezium CDC readiness.
 
 **Embedding pipeline**: `embeddings.py` defines the `EmbeddingProvider` protocol with `OllamaEmbedding` and `NullEmbedding` implementations. Write tools submit embedding generation to a background `ThreadPoolExecutor` (2 workers). `compose_embedding_text()` builds composite text from entry fields; `text_hash()` detects stale embeddings. Separate `embeddings` table with HNSW index, `ON DELETE CASCADE` from entries.
 

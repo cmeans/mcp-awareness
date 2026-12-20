@@ -208,6 +208,7 @@ The server is running on port 8420. Point any MCP client at `http://localhost:84
 | `AWARENESS_EMBEDDING_MODEL` | `granite-embedding:278m` | Ollama model name for embeddings. Must match the model pulled in the Ollama container. |
 | `AWARENESS_OLLAMA_URL` | `http://ollama:11434` | Ollama API endpoint. Default works with Docker Compose; change for external Ollama instances. |
 | `AWARENESS_EMBEDDING_DIMENSIONS` | `768` | Vector dimensions. Must match the model output. Only change if using a non-default model. |
+| `AWARENESS_SEARCH_MIN_SIMILARITY` | _(none)_ | Relevance cutoff for `search(min_similarity="default")`, per embedding model: `model=cutoff`, from 0 to 1, comma-separated. Without an entry for the current model, `"default"` drops nothing. |
 
 #### Authentication (optional)
 
@@ -278,7 +279,7 @@ mypy src/mcp_awareness/    # type check
 docker compose exec mcp-awareness python benchmarks/semantic_search_bench.py
 ```
 
-Results from the initial run (2026-03-27): HNSW query P50 stays under 4ms from 500 to 10K entries across all filter scenarios. Concurrency bottleneck appears at 10 workers (~100ms P50) due to connection pool size. See the [benchmark script](benchmarks/semantic_search_bench.py) for configuration and methodology.
+`search` scans embeddings exactly rather than using the HNSW index, which missed the closest entries ([#426](https://github.com/cmeans/mcp-awareness/issues/426)). On a live store of about 9,200 entries (2026-12-19), the hybrid query's median time on the database server went from about 15 ms to 50-70 ms. It grows roughly in line with the number of embeddings that pass the filters, so a `source` or tag filter usually makes a search faster. The scan is limited by CPU, so it's slower under the 0.5-CPU Postgres limit in `docker-compose.yaml`, especially with several searches at once. A much larger store may need an approximate index again, with its recall measured. The script's initial run (2026-03-27: P50 under 4 ms from 500 to 10K entries, about 100 ms at 10 concurrent workers because of the connection pool size) predates that change. See the [benchmark script](benchmarks/semantic_search_bench.py) for configuration and methodology.
 
 ## Tools
 
@@ -301,7 +302,7 @@ The server exposes 32 MCP tools. Clients that support MCP resources also get 6 r
 | `get_unread` | Entries with zero reads. Cleanup candidates or missed knowledge. |
 | `get_activity` | Combined read + action feed, chronological. |
 | `get_related` | Bidirectional entry relationships — entries referenced via `related_ids` and entries that reference the given entry. |
-| `search` | Hybrid search — finds entries by meaning (vector) and by exact terms (FTS), fused via Reciprocal Rank Fusion. Combines with tag/source/type/date/language filters. Requires embedding provider for vector branch; FTS works without it. |
+| `search` | Hybrid search — finds entries by meaning (vector) and by exact terms (FTS), fused via Reciprocal Rank Fusion. Combines with tag/source/type/date/language filters. Optional `min_similarity` drops weak matches. Requires embedding provider for vector branch; FTS works without it. |
 | `semantic_search` | Deprecated alias for `search`. Will be removed in a future release. |
 
 ### Write tools
@@ -377,6 +378,7 @@ If you believe you've found a security issue in `mcp-awareness`, please do **not
 
 ### Hybrid search
 - `search` tool — hybrid vector + full-text search fused via Reciprocal Rank Fusion (RRF, k=60). Finds entries by meaning *and* by exact terms — long documents are rescued by lexical matches, rare identifiers are found by FTS, semantic queries still use vector similarity
+- Optional relevance cutoff (`min_similarity`), with each result's raw `cosine_similarity`, so a search can return nothing when nothing is relevant
 - `semantic_search` — deprecated alias for `search`, will be removed in a future release
 - `backfill_embeddings` tool — embed pre-existing entries and re-embed stale ones
 - `hint` parameter on `get_knowledge` — re-rank tag-filtered results by hybrid similarity
@@ -401,7 +403,7 @@ If you believe you've found a security issue in `mcp-awareness`, please do **not
 - Streamable HTTP + stdio transports
 
 ### Infrastructure
-- PostgreSQL 17 with pgvector, GIN-indexed tag queries, HNSW-indexed embeddings, GIN-indexed tsvector for full-text search, Debezium CDC-ready
+- PostgreSQL 17 with pgvector, GIN-indexed tag queries, exact vector search, GIN-indexed tsvector for full-text search, Debezium CDC-ready
 - Connection pooling (psycopg_pool, min 2 / max 5) with automatic health checks and reconnection
 - List mode and since/until/created_after/created_before filters for lightweight queries
 - Storage abstraction: `Store` protocol — backends are swappable without changing server or collator logic

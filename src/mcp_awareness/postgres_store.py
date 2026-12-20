@@ -43,6 +43,7 @@ from psycopg_pool import ConnectionPool
 
 from .language import SIMPLE
 from .schema import Entry, EntryType, ensure_dt, ensure_dt_optional, make_id, now_utc, to_iso
+from .store import SearchHit, SearchResults
 
 # Default owner for backward compatibility — used as column DEFAULT in DDL
 # so inserts without explicit owner_id still work.
@@ -1294,23 +1295,28 @@ class PostgresStore:
                 stale.append(entry)
         return stale
 
-    def semantic_search(
+    def hybrid_search(
         self,
         owner_id: str,
         embedding: list[float],
         model: str,
         query_text: str = "",
-        query_language: str = SIMPLE,
+        query_language: str | None = None,
         entry_type: EntryType | None = None,
         source: str | None = None,
         tags: list[str] | None = None,
         since: datetime | None = None,
         until: datetime | None = None,
         limit: int = 10,
-    ) -> list[tuple[Entry, float]]:
+        min_cosine: float | None = None,
+    ) -> SearchResults:
         """Hybrid search: vector + FTS fused via Reciprocal Rank Fusion.
 
-        Returns (entry, rrf_score) pairs sorted by fused relevance.
+        Hits are sorted by fused relevance (RRF score).
+        query_language is a regconfig for parsing query_text; None parses it
+        in each entry's own language.
+        min_cosine drops every hit whose cosine (to 4 decimals) is below it or
+        unknown, full-text matches included.
         Either branch may return zero rows — the CTE degrades gracefully.
         """
         vector_literal = "[" + ",".join(str(v) for v in embedding) + "]"
@@ -1342,22 +1348,29 @@ class PostgresStore:
         query = psql.SQL(_load_sql("semantic_search")).format(where=where)
 
         # Positional params match the SQL template after {where} expansion:
-        #   1: query_vector (vector_hits ROW_NUMBER window)
+        #   1: query_vector (vector_hits distance)
         #   2: model (embeddings JOIN)
-        #   [filter_params for vector_hits WHERE]
-        #   3: query_vector (vector_hits ORDER BY — after WHERE)
+        #   3: [filter_params for vector_hits WHERE]
         #   4: query_language (plainto_tsquery regconfig)
         #   5: query_text (plainto_tsquery input)
-        #   [filter_params for lexical_hits WHERE — duplicated]
-        #   6: limit
+        #   6: owner_id (languages to parse the query in)
+        #   7: [filter_params for lexical_hits WHERE — duplicated]
+        #   8: query_vector (cosine of each hit)
+        #   9: model
+        #   10, 11: min_cosine
+        #   12: limit
         ordered_params: list[Any] = [
             vector_literal,
             model,
             *filter_params,
-            vector_literal,
             query_language,
             query_text,
+            owner_id,
             *filter_params,
+            vector_literal,
+            model,
+            min_cosine,
+            min_cosine,
             limit,
         ]
 
@@ -1365,7 +1378,44 @@ class PostgresStore:
             self._set_rls_context(cur, owner_id)
             cur.execute(query, tuple(ordered_params))
             rows = cur.fetchall()
-        return [(self._row_to_entry(r), float(r["similarity"])) for r in rows]
+        hits = [
+            SearchHit(self._row_to_entry(r), float(r["similarity"]), r["cosine"])
+            for r in rows
+            if r["passes"]
+        ]
+        if not rows:
+            return SearchResults(hits, 0, None)
+        return SearchResults(hits, rows[0]["removed"], rows[0]["best_removed"])
+
+    def semantic_search(
+        self,
+        owner_id: str,
+        embedding: list[float],
+        model: str,
+        query_text: str = "",
+        query_language: str | None = None,
+        entry_type: EntryType | None = None,
+        source: str | None = None,
+        tags: list[str] | None = None,
+        since: datetime | None = None,
+        until: datetime | None = None,
+        limit: int = 10,
+    ) -> list[tuple[Entry, float]]:
+        """hybrid_search without the gate, as (entry, rrf_score) pairs."""
+        results = self.hybrid_search(
+            owner_id,
+            embedding,
+            model,
+            query_text=query_text,
+            query_language=query_language,
+            entry_type=entry_type,
+            source=source,
+            tags=tags,
+            since=since,
+            until=until,
+            limit=limit,
+        )
+        return [(hit.entry, hit.score) for hit in results.hits]
 
     def get_referencing_entries(self, owner_id: str, entry_id: str) -> list[Entry]:
         """Find active entries whose data.related_ids contains the given entry_id."""

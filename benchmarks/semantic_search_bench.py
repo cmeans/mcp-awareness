@@ -326,7 +326,7 @@ def phase_embed_synthetic(
             text = compose_embedding_text(entry)
             h = text_hash(text)
             # Random unit-ish vector — not semantically meaningful but exercises
-            # the HNSW index and cosine distance operator realistically
+            # HNSW index maintenance and the cosine distance operator realistically
             vec = [random.gauss(0, 1) for _ in range(dimensions)]
             norm = sum(v * v for v in vec) ** 0.5
             vec = [v / norm for v in vec]
