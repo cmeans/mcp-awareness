@@ -137,14 +137,14 @@ docker compose --profile embeddings up -d
 
 This adds an **ollama** container that auto-pulls the `granite-embedding:278m` embedding model on first start. The model is cached in a volume — subsequent restarts are instant.
 
-Once running, the `search` tool finds entries by meaning (not just by words or tags), and write tools automatically generate embeddings in the background. Use `backfill_embeddings` to embed entries created before the provider was configured.
+Once running, the `search` tool finds entries by meaning (not just by words or tags), and write tools automatically generate embeddings in the background. Entries left without an embedding, or with an outdated one, are fixed by a background check. It starts with the first write or search after a start, or a minute or more after an outage began, and then runs at most once an hour while the server is in use. `backfill_embeddings` does the same on demand.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `AWARENESS_EMBEDDING_PROVIDER` | `""` (disabled) | Set to `ollama` to enable |
 | `AWARENESS_EMBEDDING_MODEL` | `granite-embedding:278m` | Ollama model name |
 | `AWARENESS_OLLAMA_URL` | `http://ollama:11434` | Ollama API endpoint |
-| `AWARENESS_SEARCH_MIN_SIMILARITY` | _(none)_ | Relevance cutoff for every `search` that doesn't pass its own `min_similarity`, per embedding model: `model=cutoff`, from 0 to 1, comma-separated. Without an entry for the current model, no cutoff is applied. Run `backfill_embeddings` first: entries with no embedding are dropped. |
+| `AWARENESS_SEARCH_MIN_SIMILARITY` | _(none)_ | Relevance cutoff for every `search` that doesn't pass its own `min_similarity`, per embedding model: `model=cutoff`, from 0 to 1, comma-separated. Without an entry for the current model, no cutoff is applied. Entries with no embedding are dropped, so run `backfill_embeddings` until `remaining` is 0 before setting it, or wait for the background check to finish. |
 
 Without the embeddings profile, `search` matches by words only, and its reply says so (`degraded`).
 
