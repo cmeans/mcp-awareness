@@ -177,7 +177,11 @@ class Store(Protocol):
     def upsert_by_logical_key(
         self, owner_id: str, source: str, logical_key: str, entry: Entry
     ) -> tuple[Entry, bool]:
-        """Upsert by source + logical_key. Returns (entry, created)."""
+        """Upsert by source + logical_key. Returns (entry, created).
+
+        For records, the schema_version is replaced like any other changed
+        field; a different schema_ref raises SchemaRefMismatchError.
+        """
         ...
 
     def get_stats(self, owner_id: str) -> dict[str, Any]:

@@ -44,6 +44,7 @@ from psycopg_pool import ConnectionPool
 from .language import SIMPLE
 from .schema import Entry, EntryType, ensure_dt, ensure_dt_optional, make_id, now_utc, to_iso
 from .store import SearchHit, SearchResults
+from .validation import SchemaRefMismatchError
 
 # Default owner for backward compatibility — used as column DEFAULT in DDL
 # so inserts without explicit owner_id still work.
@@ -727,11 +728,22 @@ class PostgresStore:
             rows = cur.fetchall()
             old = self._row_to_entry(rows[0])
 
+            # Data fields an upsert replaces. A record also carries the schema
+            # its content was validated against: the version may change (the
+            # caller validated against the new one), the family may not.
+            fields: tuple[str, ...] = ("description", "content", "content_type")
+            if entry.type == EntryType.RECORD and old.type == EntryType.RECORD:
+                if entry.data.get("schema_ref") != old.data.get("schema_ref"):
+                    raise SchemaRefMismatchError(
+                        old.id, old.data.get("schema_ref", ""), entry.data.get("schema_ref", "")
+                    )
+                fields += ("schema_version",)
+
             # Compute diff
             updates: dict[str, Any] = {}
             if entry.tags != old.tags:
                 updates["tags"] = entry.tags
-            for field in ("description", "content", "content_type"):
+            for field in fields:
                 new_val = entry.data.get(field)
                 old_val = old.data.get(field)
                 if new_val is not None and new_val != old_val:
@@ -746,7 +758,7 @@ class PostgresStore:
             if "tags" in updates and updates["tags"] != old.tags:
                 changed["tags"] = old.tags
                 old.tags = updates["tags"]
-            for field in ("description", "content", "content_type"):
+            for field in fields:
                 if field in updates and updates[field] != old.data.get(field):
                     old_val = old.data.get(field)
                     if old_val is not None:
@@ -1280,25 +1292,32 @@ class PostgresStore:
         """Find entries whose embedding text_hash differs from their current content.
 
         Returns entries that have an embedding but whose text has changed since
-        it was generated. The caller should re-embed these entries.
+        it was generated. The caller should re-embed these entries. Looks through
+        all embedded entries, a page at a time, until it has found ``limit``.
         """
         from .embeddings import compose_embedding_text as _compose
         from .embeddings import text_hash as _hash
 
-        with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
-            self._set_rls_context(cur, owner_id)
-            cur.execute(
-                _load_sql("get_stale_embeddings"),
-                (model, owner_id, limit),
-            )
-            rows = cur.fetchall()
+        page_size = 500
+        last_id = ""
         stale: list[Entry] = []
-        for r in rows:
-            entry = self._row_to_entry(r)
-            current_hash = _hash(_compose(entry))
-            if current_hash != r["emb_text_hash"]:
-                stale.append(entry)
-        return stale
+        while True:
+            with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+                self._set_rls_context(cur, owner_id)
+                cur.execute(
+                    _load_sql("get_stale_embeddings"),
+                    (model, owner_id, last_id, page_size),
+                )
+                rows = cur.fetchall()
+            for r in rows:
+                entry = self._row_to_entry(r)
+                if _hash(_compose(entry)) != r["emb_text_hash"]:
+                    stale.append(entry)
+                    if len(stale) == limit:
+                        return stale
+            if len(rows) < page_size:
+                return stale
+            last_id = rows[-1]["id"]
 
     def hybrid_search(
         self,
