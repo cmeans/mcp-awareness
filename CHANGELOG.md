@@ -57,6 +57,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Tests: the tenant isolation property tests no longer report a false leak, and the `get_sources` one now checks isolation. ([#439](https://github.com/cmeans/mcp-awareness/pull/439))
 - Tests: the two background embedding isolation tests can now fail if isolation is removed. ([#494](https://github.com/cmeans/mcp-awareness/pull/494))
 - Tests: a test now checks that the deprecated `semantic_search` alias passes `min_similarity` on to `search`. ([#494](https://github.com/cmeans/mcp-awareness/pull/494))
+- Tests cover the index check's hourly interval and its count of failed entries, and the deployment guide names the log line that says a check has finished. ([#470](https://github.com/cmeans/mcp-awareness/issues/470))
 
 ## [0.18.4] - 2026-04-27
 

@@ -139,12 +139,14 @@ This adds an **ollama** container that auto-pulls the `granite-embedding:278m` e
 
 Once running, the `search` tool finds entries by meaning (not just by words or tags), and write tools automatically generate embeddings in the background. Entries left without an embedding, or with an outdated one, are fixed by a background check. It starts with the first write or search after a start, or a minute or more after an outage began, and then runs at most once an hour while the server is in use. `backfill_embeddings` does the same on demand.
 
+When a check has found anything to fix, it logs at INFO level `Repaired the search index: N entries embedded, M failed`. A check that found nothing to fix logs nothing, so if no such line follows the first write or search that embeds successfully after a start, the index was already complete. A WARNING about an entry or the embedding provider instead means the check hasn't run yet. If M is 0, the index is complete. If M is more than 0, the WARNING lines `Entry <id> can't be embedded: <error>` above it name each entry and the reason; those entries can't be found by meaning until they're fixed or deleted, and each check tries them again. A check that stops partway logs the WARNING `Repairing the search index stopped; it will be retried (<error>)`, once per outage, and runs again at a write or search a minute or more later.
+
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `AWARENESS_EMBEDDING_PROVIDER` | `""` (disabled) | Set to `ollama` to enable |
 | `AWARENESS_EMBEDDING_MODEL` | `granite-embedding:278m` | Ollama model name |
 | `AWARENESS_OLLAMA_URL` | `http://ollama:11434` | Ollama API endpoint |
-| `AWARENESS_SEARCH_MIN_SIMILARITY` | _(none)_ | Relevance cutoff for every `search` that doesn't pass its own `min_similarity`, per embedding model: `model=cutoff`, from 0 to 1, comma-separated. Without an entry for the current model, no cutoff is applied. Entries with no embedding are dropped, so run `backfill_embeddings` until `remaining` is 0 before setting it, or wait for the background check to finish. |
+| `AWARENESS_SEARCH_MIN_SIMILARITY` | _(none)_ | Relevance cutoff for every `search` that doesn't pass its own `min_similarity`, per embedding model: `model=cutoff`, from 0 to 1, comma-separated. Without an entry for the current model, no cutoff is applied. Entries with no embedding are dropped, so run `backfill_embeddings` until `remaining` is 0 before setting it, or wait for the background check's `Repaired the search index` log line (see above). |
 
 Without the embeddings profile, `search` matches by words only, and its reply says so (`degraded`).
 
