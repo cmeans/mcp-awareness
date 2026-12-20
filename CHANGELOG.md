@@ -26,8 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`search` and `get_knowledge`'s `hint` match word forms without `language`**, so `activated` finds `activate`. `search` now ignores a `language` without full-text support. ([#441](https://github.com/cmeans/mcp-awareness/pull/441))
 - **New intentions, preferences and unsupported-language alerts can be found by meaning.** For existing ones, run `backfill_embeddings` until `remaining` is 0. ([#455](https://github.com/cmeans/mcp-awareness/pull/455))
 - **List mode says what a preference is.** Preferences now show their `key`, `value` and `scope`, suppressions their `metric`, `suppress_level`, reason and `expires`, and records their `schema_ref` and `schema_version`. ([#456](https://github.com/cmeans/mcp-awareness/issues/456))
-- **`update_entry` saves a field the entry didn't have yet**, such as a description on a preference or intention, or content on a note saved without it. Before, it answered `ok` and changed nothing. ([#312](https://github.com/cmeans/mcp-awareness/issues/312))
-- **`update_entry` lists the types it really takes:** notes, patterns, context, preferences, intentions and records, but not status, alert, suppression or schema entries. ([#312](https://github.com/cmeans/mcp-awareness/issues/312))
+- **`update_entry` saves a field the entry didn't have yet**, such as a description on a preference or intention, or content on a note saved without it. Before, it answered `ok` and changed nothing. ([#456](https://github.com/cmeans/mcp-awareness/issues/456))
+- **`update_entry` lists the types it really takes:** notes, patterns, context, preferences, intentions and records, but not status, alert, suppression or schema entries. ([#456](https://github.com/cmeans/mcp-awareness/issues/456))
 - **The wheel and Docker image build again** with hatchling 1.30 and later. ([#432](https://github.com/cmeans/mcp-awareness/pull/432))
 
 ### Security
