@@ -55,22 +55,20 @@ leading digits, owner IDs equal to a reserved-looking literal).
 ## Meta-verification (what these tests catch when both defenses drop)
 
 A single-layer regression does NOT fail these tests — that's defense
-in depth working as designed. Patching **both** layers reproduces a
-hypothesis failure with shrinking. The repro procedure documents the
-aggregate contract rather than a single-layer guarantee:
+in depth working as designed. Removing **both** layers makes all three
+fail. The repro procedure documents the aggregate contract rather than
+a single-layer guarantee:
 
-1. Drop ``WHERE owner_id = %s`` from ``src/mcp_awareness/sql/get_tags.sql``.
+1. In ``src/mcp_awareness/sql/``, replace ``owner_id = %s`` with
+   ``%s::text IS NOT NULL`` in ``get_tags.sql``, ``get_sources.sql`` and
+   ``query_entries.sql`` (used by ``get_entries``). That drops the filter
+   but keeps the parameter the store passes.
 2. Weaken the ``entries``-table RLS policy in ``rls_store`` to ``USING (true)``.
-3. ``rm -rf .hypothesis`` (hypothesis caches failing examples and
-   replays them; clearing the cache forces fresh generation).
-4. Re-run ``pytest tests/test_rls_property.py::test_get_tags_cross_tenant_isolation``.
+3. Re-run ``pytest tests/test_rls_property.py``.
 
-Expected: ``AssertionError: cross-tenant leak: owner_b(...) saw
-owner_a's witness tag ...``. The fixed examples fail first, so hypothesis
-doesn't go on to generate and shrink its own.
-For ``get_sources``, drop the same filter from ``get_sources.sql``; for
-``get_entries``, from ``query_entries.sql``.
-Revert both layers + clear the cache again → all 3 tests pass.
+Expected: all 3 tests fail with ``AssertionError: cross-tenant leak: ...``.
+The fixed examples fail first, so hypothesis doesn't go on to generate and
+shrink its own. Revert both layers → all 3 tests pass.
 
 Single-layer meta-verifications (dropping only ``_set_rls_context``,
 only the SQL filter, etc.) are covered by example-based tests in
@@ -250,7 +248,7 @@ def _insert_entries(
 
 # Two examples that reuse each other's owners and tags with the roles swapped.
 # Run against one database, the second finds rows the first left behind, which
-# the tests once reported as a cross-tenant leak (#437).
+# the get_tags test once reported as a cross-tenant leak (#437).
 _REUSED_1 = ("00", "0", "r4-a-0000", "r4-b-0000", 1, 0)
 _REUSED_2 = ("0", "00", "r4-a-0000", "r4-b-0000", 1, 0)
 
