@@ -283,7 +283,7 @@ Stores vector embeddings for semantic search. One embedding per entry per model.
 |-------|---------|------|---------|
 | `idx_embeddings_owner` | `owner_id` | B-tree | Filter by owner |
 | `idx_embeddings_entry` | `entry_id` | B-tree | Look up embeddings for a specific entry |
-| `idx_embeddings_vector_hnsw` | `embedding` | HNSW (`vector_cosine_ops`) | Approximate nearest neighbor search. Not used by `search` since #426, which scans exactly |
+| `idx_embeddings_vector_hnsw` | `embedding` | HNSW (`vector_cosine_ops`) | Approximate nearest neighbor search. No query uses it since #426 made `search` scan exactly (#429) |
 
 ### Notes
 

@@ -459,7 +459,7 @@ is due:
   [text search infrastructure](https://www.postgresql.org/docs/17/textsearch-configuration.html)
   (regconfigs, tsvector, ts_rank_cd) we lean on for FTS.
 - **[pgvector](https://github.com/pgvector/pgvector)** (Andrew
-  Kane) — the Postgres extension that gives us HNSW-indexed vector
+  Kane) — the Postgres extension that gives us vector
   search alongside everything else in the same database.
 - **[Snowball](https://snowballstem.org)** (Martin Porter et al.) —
   the stemmers behind the 28 FTS regconfigs listed above, most of
