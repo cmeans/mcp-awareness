@@ -2559,6 +2559,14 @@ class TestHybridRetrieval:
             TEST_OWNER, embedding=self._vec(768, 0), model="m", query_text=query, **kwargs
         )
 
+    def test_no_embedding_searches_words_only(self, store):
+        """embedding=None runs the full-text branch alone, without scores."""
+        self._add_at(store, "unrelated", 0.9)
+        match = self._add_at(store, "sensor", 0.9)
+        results = store.hybrid_search(TEST_OWNER, embedding=None, model="m", query_text="sensors")
+        assert [(h.entry.id, h.cosine) for h in results.hits] == [(match, None)]
+        assert store.hybrid_search(TEST_OWNER, embedding=None, model="m").hits == []
+
     def test_hybrid_search_returns_cosine(self, store):
         """Every hit carries its raw cosine, or None when it has no embedding."""
         near = self._add_at(store, "near", 0.9)

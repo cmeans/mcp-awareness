@@ -339,7 +339,7 @@ class Store(Protocol):
     def hybrid_search(
         self,
         owner_id: str,
-        embedding: list[float],
+        embedding: list[float] | None,
         model: str,
         query_text: str = "",
         query_language: str | None = None,
@@ -353,6 +353,7 @@ class Store(Protocol):
     ) -> SearchResults:
         """Hybrid search: vector + FTS fused via RRF, with an optional relevance gate.
 
+        embedding: None searches by words only, so no hit has a cosine.
         query_language: regconfig for query_text; None uses each entry's own language.
         min_cosine: drop hits whose cosine (to 4 decimals) is below it or unknown.
         """

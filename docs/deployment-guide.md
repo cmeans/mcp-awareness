@@ -137,7 +137,7 @@ docker compose --profile embeddings up -d
 
 This adds an **ollama** container that auto-pulls the `granite-embedding:278m` embedding model on first start. The model is cached in a volume — subsequent restarts are instant.
 
-Once running, the `semantic_search` tool finds entries by meaning (not just tags), and write tools automatically generate embeddings in the background. Use `backfill_embeddings` to embed entries created before the provider was configured.
+Once running, the `search` tool finds entries by meaning (not just by words or tags), and write tools automatically generate embeddings in the background. Use `backfill_embeddings` to embed entries created before the provider was configured.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
@@ -146,7 +146,7 @@ Once running, the `semantic_search` tool finds entries by meaning (not just tags
 | `AWARENESS_OLLAMA_URL` | `http://ollama:11434` | Ollama API endpoint |
 | `AWARENESS_SEARCH_MIN_SIMILARITY` | _(none)_ | Relevance cutoff for `search(min_similarity="default")`, per embedding model: `model=cutoff`, from 0 to 1, comma-separated. Without an entry for the current model, `"default"` drops nothing. |
 
-Without the embeddings profile, everything works as before — tag-based search only.
+Without the embeddings profile, `search` matches by words only, and its reply says so (`degraded`).
 
 Verify:
 ```bash

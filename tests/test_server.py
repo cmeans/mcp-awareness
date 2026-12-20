@@ -21,7 +21,7 @@ from __future__ import annotations
 import json
 import os
 import threading
-from typing import ClassVar
+from typing import Any, ClassVar
 
 import psycopg
 import pytest
@@ -1082,16 +1082,10 @@ class TestInvalidEntryType:
     @pytest.mark.anyio
     async def test_semantic_search_limit_clamped(self) -> None:
         """Limit is clamped to 1-100 range — no unbounded queries."""
-        # Limit=0 or negative should be clamped to 1, limit>100 to 100.
-        # The tool raises ToolError about missing embedding provider (expected in test),
-        # but the limit clamping happens before that check.
-        with pytest.raises(ToolError) as exc_info:
-            await server_mod.semantic_search(query="test", limit=999)
-        body = _parse_tool_error(exc_info)
-        # If we got here without crashing, the clamp worked.
-        # Error about embedding provider is expected in test environment.
-        assert body["error"]["code"] == "unavailable"
-        assert "embedding" in body["error"]["message"].lower()
+        page = json.loads(await server_mod.semantic_search(query="test", limit=999))
+        assert page["limit"] == 100
+        page = json.loads(await server_mod.semantic_search(query="test", limit=0))
+        assert page["limit"] == 1
 
 
 class TestSuppressAlertTagsNotDuplicated:
@@ -2929,59 +2923,70 @@ class TestSemanticSearchTool:
         v[axis] = 1.0
         return v
 
-    @pytest.mark.anyio
-    async def test_no_provider_returns_error(self, monkeypatch) -> None:
-        """When no embedding provider is configured, raises ToolError."""
+    @staticmethod
+    def _broken_provider(kind: str) -> Any:
+        """An embedding provider that can't embed the query, in each way that can happen."""
         from mcp_awareness.embeddings import NullEmbedding
 
-        monkeypatch.setattr(server_mod, "_embedding_provider", NullEmbedding())
-        with pytest.raises(ToolError) as exc_info:
-            await server_mod.semantic_search(query="test")
-        body = _parse_tool_error(exc_info)
-        assert body["error"]["code"] == "unavailable"
-        assert "embedding provider" in body["error"]["message"].lower()
-
-    @pytest.mark.anyio
-    async def test_embed_returns_empty(self, monkeypatch) -> None:
-        """When embed returns empty list, raises ToolError."""
-
-        class EmptyProvider:
+        class Broken:
             model_name = "mock"
             dimensions = 768
 
             def embed(self, texts: list[str]) -> list[list[float]]:
-                return []
+                if kind == "raises":
+                    raise ConnectionError("http://ollama.internal:11434 refused")
+                good = [1.0] + [0.0] * 767
+                bad: dict[str, list[list[float]]] = {
+                    "empty": [],
+                    "short": [[1.0, 0.0, 0.0]],
+                    "nan": [[float("nan")] * 768],
+                }
+                return bad.get(kind, [good])
 
             def is_available(self) -> bool:
-                return True
+                return kind != "down"
 
-        monkeypatch.setattr(server_mod, "_embedding_provider", EmptyProvider())
-        with pytest.raises(ToolError) as exc_info:
-            await server_mod.semantic_search(query="test")
-        body = _parse_tool_error(exc_info)
-        assert body["error"]["code"] == "unavailable"
-        assert "failed" in body["error"]["message"].lower()
+        return NullEmbedding() if kind == "none" else Broken()
 
     @pytest.mark.anyio
-    async def test_embed_raises_exception(self, monkeypatch) -> None:
-        """When embed raises, raises ToolError with message."""
+    @pytest.mark.parametrize("kind", ["none", "down", "empty", "raises", "short", "nan"])
+    async def test_search_without_embeddings_matches_words(self, monkeypatch, caplog, kind) -> None:
+        """Without a query embedding, search returns word matches only, and says so (#440)."""
+        monkeypatch.setattr(server_mod, "_embedding_provider", self._mock_provider())
+        self._add_scored([0.9])
+        await server_mod.remember(
+            source="words", tags=["words"], description="The hallway sensors need new batteries"
+        )
+        monkeypatch.setattr(server_mod, "_embedding_provider", self._broken_provider(kind))
+        caplog.clear()
+        page = json.loads(await server_mod.search(query="sensor battery"))
+        assert [e["source"] for e in page["entries"]] == ["words"]
+        assert "cosine_similarity" not in page["entries"][0]
+        configured = kind != "none"
+        assert page["degraded"]["reason"] == (
+            "embeddings_unavailable" if configured else "embeddings_not_configured"
+        )
+        assert "ollama.internal" not in json.dumps(page)
+        # An operator can see an outage in the log; a server without a provider isn't one.
+        assert ("searching by words only" in caplog.text) is configured
 
-        class FailingProvider:
-            model_name = "mock"
-            dimensions = 768
+    @pytest.mark.anyio
+    async def test_search_without_embeddings_and_a_cutoff(self, monkeypatch) -> None:
+        """Nothing can be scored, so a cutoff drops every word match and the reply shows why."""
+        await server_mod.remember(
+            source="words", tags=["words"], description="The hallway sensors need new batteries"
+        )
+        monkeypatch.setattr(server_mod, "_embedding_provider", self._broken_provider("down"))
+        page = json.loads(await server_mod.search(query="sensor battery", min_similarity=0.5))
+        assert page["entries"] == []
+        assert page["gate"] == {"min_similarity": 0.5, "removed": 1, "best_removed": None}
+        assert page["degraded"]["reason"] == "embeddings_unavailable"
 
-            def embed(self, texts: list[str]) -> list[list[float]]:
-                raise ConnectionError("Ollama down")
-
-            def is_available(self) -> bool:
-                return True
-
-        monkeypatch.setattr(server_mod, "_embedding_provider", FailingProvider())
-        with pytest.raises(ToolError) as exc_info:
-            await server_mod.semantic_search(query="test")
-        body = _parse_tool_error(exc_info)
-        assert body["error"]["code"] == "unavailable"
-        assert "Ollama down" in body["error"]["message"]
+    @pytest.mark.anyio
+    async def test_search_with_embeddings_is_not_degraded(self, monkeypatch) -> None:
+        monkeypatch.setattr(server_mod, "_embedding_provider", self._mock_provider())
+        self._add_scored([0.9])
+        assert "degraded" not in json.loads(await server_mod.search(query="zzz"))
 
     @pytest.mark.anyio
     async def test_search_with_mock_provider(self, monkeypatch) -> None:
