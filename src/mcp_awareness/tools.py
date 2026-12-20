@@ -986,6 +986,7 @@ async def set_preference(
         tags=[],
         data={"key": key, "value": value, "scope": scope},
     )
+    _srv._generate_embedding(entry)
     return json.dumps({"status": "ok", "id": entry.id, "key": key, "scope": scope})
 
 
@@ -1371,6 +1372,7 @@ async def remind(
         language=resolved_lang,
     )
     _srv.store.add(_srv._owner_id(), entry)
+    _srv._generate_embedding(entry)
     return json.dumps({"status": "ok", "id": entry.id, "state": "pending"}, indent=2)
 
 
