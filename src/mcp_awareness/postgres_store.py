@@ -44,6 +44,7 @@ from psycopg_pool import ConnectionPool
 from .language import SIMPLE
 from .schema import Entry, EntryType, ensure_dt, ensure_dt_optional, make_id, now_utc, to_iso
 from .store import SearchHit, SearchResults
+from .validation import SchemaRefMismatchError
 
 # Default owner for backward compatibility — used as column DEFAULT in DDL
 # so inserts without explicit owner_id still work.
@@ -722,11 +723,22 @@ class PostgresStore:
             rows = cur.fetchall()
             old = self._row_to_entry(rows[0])
 
+            # Data fields an upsert replaces. A record also carries the schema
+            # its content was validated against: the version may change (the
+            # caller validated against the new one), the family may not.
+            fields: tuple[str, ...] = ("description", "content", "content_type")
+            if entry.type == EntryType.RECORD and old.type == EntryType.RECORD:
+                if entry.data.get("schema_ref") != old.data.get("schema_ref"):
+                    raise SchemaRefMismatchError(
+                        old.id, old.data.get("schema_ref", ""), entry.data.get("schema_ref", "")
+                    )
+                fields += ("schema_version",)
+
             # Compute diff
             updates: dict[str, Any] = {}
             if entry.tags != old.tags:
                 updates["tags"] = entry.tags
-            for field in ("description", "content", "content_type"):
+            for field in fields:
                 new_val = entry.data.get(field)
                 old_val = old.data.get(field)
                 if new_val is not None and new_val != old_val:
@@ -741,7 +753,7 @@ class PostgresStore:
             if "tags" in updates and updates["tags"] != old.tags:
                 changed["tags"] = old.tags
                 old.tags = updates["tags"]
-            for field in ("description", "content", "content_type"):
+            for field in fields:
                 if field in updates and updates[field] != old.data.get(field):
                     old_val = old.data.get(field)
                     if old_val is not None:

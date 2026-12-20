@@ -106,6 +106,23 @@ class SchemaInUseError(Exception):
         super().__init__(f"Cannot delete schema: {total_count} record(s) still reference it")
 
 
+class SchemaRefMismatchError(Exception):
+    """Raised when an upsert would move a record to a different schema family.
+
+    A record's schema_ref is fixed once it is created; only its schema_version
+    can change. Callers at the MCP boundary translate this into a structured
+    schema_ref_mismatch error response.
+    """
+
+    def __init__(self, entry_id: str, schema_ref: str, requested_schema_ref: str):
+        self.entry_id = entry_id
+        self.schema_ref = schema_ref
+        self.requested_schema_ref = requested_schema_ref
+        super().__init__(
+            f"Record {entry_id} uses schema {schema_ref}; it can't change to {requested_schema_ref}"
+        )
+
+
 class _RefCounter(Protocol):
     """Minimal protocol for assert_schema_deletable's store dependency."""
 

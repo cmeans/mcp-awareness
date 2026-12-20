@@ -199,8 +199,8 @@ Written by agents via `create_record`. Content in `data.content`; pinned schema 
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `schema_ref` | string | Yes | Target schema family (e.g., `schema:edge-manifest`). Used to look up the schema definition. |
-| `schema_version` | string | Yes | Target schema version (exact pin, e.g., `"1.0.0"`). Pinned at write time; determines which schema is used for validation on updates. |
+| `schema_ref` | string | Yes | Target schema family (e.g., `schema:edge-manifest`). Used to look up the schema definition. Fixed once the record exists: a `create_record` upsert naming another family is rejected with `schema_ref_mismatch`. |
+| `schema_version` | string | Yes | Target schema version (exact pin, e.g., `"1.0.0"`). Pinned at write time; determines which schema is used for validation on updates. A `create_record` upsert with another version validates against that version and stores it; the previous version is recorded in `changelog`. |
 | `content` | any | Yes | Validated payload — any JSON value (object, array, string, number, boolean, null). Must conform to the pinned schema. |
 | `description` | string | No | Human-readable description of what this record represents. |
 | `learned_from` | string | No | Platform that created the record (e.g., `"claude-code"`, edge provider name). Default: `"conversation"`. |

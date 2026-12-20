@@ -220,9 +220,10 @@ reference it:
 
 Deletion is blocked because records pin their exact schema version.
 To retire a schema, migrate records to a newer version (`album:2`)
-first. (A follow-up, [#293](https://github.com/cmeans/mcp-awareness/issues/293),
-will add a migration helper; today you do it by creating new records
-and deleting the old ones.)
+first: call `create_record` with each record's `logical_key` and the
+new `schema_version`. The record keeps its id and changelog. (A
+follow-up, [#293](https://github.com/cmeans/mcp-awareness/issues/293),
+will add a helper to migrate records in bulk.)
 
 ---
 
@@ -439,7 +440,13 @@ the same rules as the day the first record was written.
 **Versioned.** Records store both `schema_ref` (family) and
 `schema_version` (exact version). A single family can have many
 versions in flight simultaneously. Migrating records from one version
-to another is a deliberate action, not an implicit one.
+to another is a deliberate action, not an implicit one: call
+`create_record` again with the same `source` and `logical_key` and the
+new `schema_version`. The content is validated against that version,
+the record stores it, and the old version shows in the record's
+`changelog`. A lower registered version works the same way. An upsert
+can't change `schema_ref`: it fails with `schema_ref_mismatch`, because
+a record doesn't turn into a different kind of thing.
 
 **Deletion-protected.** `delete_entry` on a schema blocks if any
 records still reference it. This is why immutability and versioning
