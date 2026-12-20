@@ -283,7 +283,7 @@ Stores vector embeddings for semantic search. One embedding per entry per model.
 |-------|---------|------|---------|
 | `idx_embeddings_owner` | `owner_id` | B-tree | Filter by owner |
 | `idx_embeddings_entry` | `entry_id` | B-tree | Look up embeddings for a specific entry |
-| `idx_embeddings_vector_hnsw` | `embedding` | HNSW (`vector_cosine_ops`) | Fast approximate nearest neighbor search |
+| `idx_embeddings_vector_hnsw` | `embedding` | HNSW (`vector_cosine_ops`) | Approximate nearest neighbor search. No query uses it since #426 made `search` scan exactly (#429) |
 
 ### Notes
 
@@ -359,7 +359,7 @@ Use cases: decision → context, intention → action, note → note ("see also"
 - **Driver:** psycopg (sync) — matches the synchronous Store protocol. Auto-healing connection property with 30s health check debounce — dead connections reconnect transparently after Postgres restarts.
 - **Tags/data stored as:** JSONB columns, queried via `jsonb_array_elements_text()` and GIN-indexed `@>` containment
 - **GIN index** on `tags` column for fast tag containment queries
-- **pgvector extension:** Installed via `pgvector/pgvector:pg17` Docker image. Used by the `embeddings` table for HNSW vector similarity search.
+- **pgvector extension:** Installed via `pgvector/pgvector:pg17` Docker image. Used by the `embeddings` table for vector similarity search.
 - **WAL level:** `wal_level=logical` configured for Debezium CDC readiness and logical replication
 - **Replication slots:** `max_replication_slots=4` for future replication/CDC
 - **Background cleanup:** Daemon thread with its own psycopg connection, debounced (10s), with alive-check guard to prevent thread accumulation
