@@ -367,7 +367,7 @@ with no embedding don't have one.
 `min_similarity` drops every result whose `cosine_similarity` is below it:
 
 ```
-search(query="NAS server basement", mode="list", limit=5, min_similarity=0.5)
+search(query="NAS server basement", mode="list", limit=5, min_similarity=0.65)
 ```
 
 - Full-text matches are held to the same cutoff, and dropped if they have
@@ -382,8 +382,39 @@ search(query="NAS server basement", mode="list", limit=5, min_similarity=0.5)
   embedding model, set in `AWARENESS_SEARCH_MIN_SIMILARITY`. There's no
   built-in value. If none is set for the model, nothing is dropped and
   `gate.min_similarity` is null.
-- The right cutoff depends on the embedding model: measure it again after
-  changing models.
+
+#### Choosing a cutoff
+
+The right value depends on the embedding model and on what you store, so
+measure it on your own entries, and again after changing models:
+
+1. Write 20 or more queries that should find something you know is stored,
+   and as many that shouldn't find anything. Include single words, and
+   topics close to ones you store: those are the hardest to tell apart.
+2. Run each one with `mode="list"` and without `min_similarity`. For a
+   query that should find something, note the highest `cosine_similarity`
+   among the entries that answer it. For the others, note the highest of
+   all. Results are sorted by `similarity`, so the highest
+   `cosine_similarity` may not be first.
+3. Pick a value between the two groups. They usually overlap, so decide
+   which matters more: a lower cutoff loses fewer real matches, and a
+   higher one lets less noise through.
+4. Check it on a few new queries, because a value always looks best on the
+   queries it was picked from.
+
+For example, with the default model (`granite-embedding:278m`) on a store
+of about 9,200 entries, 89 queries gave:
+
+| Cutoff | Queries that kept a right answer | Unrelated queries that came back empty |
+|---|---|---|
+| 0.5 | 45 of 45 | 0 of 44 |
+| 0.6 | 45 of 45 | 17 of 44 |
+| 0.625 | 45 of 45 | 30 of 44 |
+| 0.65 | 43 of 45 | 36 of 44 |
+| 0.67 | 40 of 45 | 42 of 44 |
+| 0.7 | 38 of 45 | 44 of 44 |
+
+Between 0.625 and 0.65 is a reasonable place to start with this model.
 
 ### What this means in practice
 
