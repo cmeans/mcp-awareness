@@ -367,7 +367,7 @@ with no embedding don't have one.
 `min_similarity` drops every result whose `cosine_similarity` is below it:
 
 ```
-search(query="NAS server basement", mode="list", limit=5, min_similarity=0.5)
+search(query="NAS server basement", mode="list", limit=5, min_similarity=0.625)
 ```
 
 - Full-text matches are held to the same cutoff, and dropped if they have
@@ -382,8 +382,47 @@ search(query="NAS server basement", mode="list", limit=5, min_similarity=0.5)
   embedding model, set in `AWARENESS_SEARCH_MIN_SIMILARITY`. There's no
   built-in value. If none is set for the model, nothing is dropped and
   `gate.min_similarity` is null.
-- The right cutoff depends on the embedding model: measure it again after
-  changing models.
+
+#### Choosing a cutoff
+
+The right value depends on the embedding model and on what you store, so
+measure it on your own entries, and again after changing models. First run
+`backfill_embeddings` until `remaining` is 0, because an entry with no
+embedding has no score.
+
+1. Write 20 or more queries that should find something you know is stored,
+   and as many that shouldn't find anything. Include single words, and
+   topics close to ones you store: those are the hardest to tell apart.
+2. Run each one with `mode="list"` and `limit=100`, and without
+   `min_similarity`. For a query that should find something, note the
+   highest `cosine_similarity` among the entries that answer it. For the
+   others, note the highest of all. Results are sorted by `similarity`, so
+   the highest `cosine_similarity` can be far down the list. A limit of 100
+   covers every candidate.
+3. Pick a value between the two groups. They often overlap, so decide
+   which matters more: a lower cutoff loses fewer real matches, and a
+   higher one lets less noise through.
+4. Check it on a few new queries, because a value tends to look better on
+   the queries it was picked from.
+5. Pass it as `min_similarity`, or make it the server's default: set
+   `AWARENESS_SEARCH_MIN_SIMILARITY=granite-embedding:278m=0.625` (your
+   model and value), restart the server, and pass
+   `min_similarity="default"`.
+
+For example, with the default model (`granite-embedding:278m`) on a store
+of about 9,200 entries, 89 queries gave:
+
+| Cutoff | Queries that kept a right answer | Unrelated queries that came back empty |
+|---|---|---|
+| 0.5 | 45 of 45 | 0 of 44 |
+| 0.6 | 45 of 45 | 17 of 44 |
+| 0.625 | 45 of 45 | 30 of 44 |
+| 0.65 | 43 of 45 | 36 of 44 |
+| 0.67 | 40 of 45 | 42 of 44 |
+| 0.7 | 38 of 45 | 44 of 44 |
+
+With this model, 0.625 is a reasonable place to start. Go higher if
+irrelevant results cost you more than missed ones.
 
 ### What this means in practice
 
