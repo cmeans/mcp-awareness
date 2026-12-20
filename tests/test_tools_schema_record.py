@@ -23,6 +23,7 @@ _owner_id / store accessors (both monkeypatched for tests).
 from __future__ import annotations
 
 import json
+from typing import Any, cast
 
 import pytest
 
@@ -893,3 +894,190 @@ async def test_update_entry_record_revalidation_truncation(configured_server, mo
     assert err["code"] == "validation_failed"
     assert err["truncated"] is True
     assert err["total_errors"] == 77
+
+
+async def _register_two_versions(family: str = "schema:agent") -> tuple[str, str]:
+    """Register family:0.1.0 (any object) and family:0.2.0 (requires `since`).
+
+    Returns the two schema entry ids.
+    """
+    from mcp_awareness.tools import register_schema
+
+    v1 = json.loads(
+        await register_schema(
+            source="test",
+            tags=[],
+            description="v1",
+            family=family,
+            version="0.1.0",
+            schema={"type": "object"},
+        )
+    )
+    v2 = json.loads(
+        await register_schema(
+            source="test",
+            tags=[],
+            description="v2",
+            family=family,
+            version="0.2.0",
+            schema={
+                "type": "object",
+                "properties": {"since": {"type": "string", "pattern": "^[0-9]{4}-"}},
+                "required": ["since"],
+            },
+        )
+    )
+    return v1["id"], v2["id"]
+
+
+async def _upsert_agent(version: str, content: Any, description: str = "agent") -> dict[str, Any]:
+    from mcp_awareness.tools import create_record
+
+    return cast(
+        dict[str, Any],
+        json.loads(
+            await create_record(
+                source="test",
+                tags=["agent"],
+                description=description,
+                logical_key="agent:test",
+                schema_ref="schema:agent",
+                schema_version=version,
+                content=content,
+            )
+        ),
+    )
+
+
+@pytest.mark.anyio
+async def test_create_record_upsert_stores_requested_schema_version(configured_server, store):
+    """#422: an upsert naming a newer version stores that version and logs the change."""
+    await _register_two_versions()
+    r1 = await _upsert_agent("0.1.0", {"status": "idle"})
+    r2 = await _upsert_agent("0.2.0", {"status": "busy", "since": "2026-11-13T00:00:00Z"})
+    assert r2 == {"status": "ok", "id": r1["id"], "action": "updated"}
+
+    saved = store.get_entry_by_id(TEST_OWNER, r1["id"])
+    assert saved.data["schema_ref"] == "schema:agent"
+    assert saved.data["schema_version"] == "0.2.0"
+    assert saved.data["content"] == {"status": "busy", "since": "2026-11-13T00:00:00Z"}
+    changed = saved.data["changelog"][-1]["changed"]
+    assert changed["schema_version"] == "0.1.0"
+    assert changed["content"] == {"status": "idle"}
+    assert "schema_ref" not in changed
+
+
+@pytest.mark.anyio
+async def test_create_record_upsert_version_only_change_is_stored(configured_server, store):
+    """Changing only the version (same content and description) still updates the record."""
+    await _register_two_versions()
+    content = {"since": "2026-11-13T00:00:00Z"}
+    r1 = await _upsert_agent("0.1.0", content)
+    r2 = await _upsert_agent("0.2.0", content)
+    assert r2["action"] == "updated"
+
+    saved = store.get_entry_by_id(TEST_OWNER, r1["id"])
+    assert saved.data["schema_version"] == "0.2.0"
+    assert saved.updated is not None
+    assert saved.data["changelog"] == [
+        {"updated": saved.data["changelog"][0]["updated"], "changed": {"schema_version": "0.1.0"}}
+    ]
+
+
+@pytest.mark.anyio
+async def test_create_record_upsert_same_version_leaves_changelog_alone(configured_server, store):
+    """Re-sending identical content and version is a no-op, as before."""
+    await _register_two_versions()
+    r1 = await _upsert_agent("0.1.0", {"status": "idle"})
+    await _upsert_agent("0.1.0", {"status": "idle"})
+    saved = store.get_entry_by_id(TEST_OWNER, r1["id"])
+    assert saved.data["schema_version"] == "0.1.0"
+    assert "changelog" not in saved.data
+
+
+@pytest.mark.anyio
+async def test_create_record_upsert_to_lower_version(configured_server, store):
+    """Moving to a lower registered version is allowed when the content validates."""
+    await _register_two_versions()
+    r1 = await _upsert_agent("0.2.0", {"since": "2026-11-13T00:00:00Z"})
+    await _upsert_agent("0.1.0", {"status": "idle"})
+    saved = store.get_entry_by_id(TEST_OWNER, r1["id"])
+    assert saved.data["schema_version"] == "0.1.0"
+    assert saved.data["changelog"][-1]["changed"]["schema_version"] == "0.2.0"
+
+
+@pytest.mark.anyio
+async def test_create_record_upsert_invalid_for_new_version_keeps_old(configured_server, store):
+    """Content that fails the requested version is rejected and the record is untouched."""
+    from mcp.server.fastmcp.exceptions import ToolError
+
+    await _register_two_versions()
+    r1 = await _upsert_agent("0.1.0", {"status": "idle"})
+    with pytest.raises(ToolError) as excinfo:
+        await _upsert_agent("0.2.0", {"since": "soon"})
+    assert _parse_tool_error(excinfo)["error"]["code"] == "validation_failed"
+    saved = store.get_entry_by_id(TEST_OWNER, r1["id"])
+    assert saved.data["schema_version"] == "0.1.0"
+    assert saved.data["content"] == {"status": "idle"}
+
+
+@pytest.mark.anyio
+async def test_create_record_upsert_rejects_schema_ref_change(configured_server, store):
+    """An upsert can't move a record to a different schema family."""
+    from mcp.server.fastmcp.exceptions import ToolError
+
+    from mcp_awareness.tools import create_record, register_schema
+
+    await _register_two_versions()
+    await register_schema(
+        source="test",
+        tags=[],
+        description="other",
+        family="schema:other",
+        version="0.1.0",
+        schema={"type": "object"},
+    )
+    r1 = await _upsert_agent("0.1.0", {"status": "idle"})
+    with pytest.raises(ToolError) as excinfo:
+        await create_record(
+            source="test",
+            tags=["agent"],
+            description="agent",
+            logical_key="agent:test",
+            schema_ref="schema:other",
+            schema_version="0.1.0",
+            content={"status": "busy"},
+        )
+    err = _parse_tool_error(excinfo)["error"]
+    assert err["code"] == "schema_ref_mismatch"
+    assert err["retryable"] is False
+    assert err["entry_id"] == r1["id"]
+    assert err["schema_ref"] == "schema:agent"
+    assert err["requested_schema_ref"] == "schema:other"
+
+    saved = store.get_entry_by_id(TEST_OWNER, r1["id"])
+    assert saved.data["schema_ref"] == "schema:agent"
+    assert saved.data["content"] == {"status": "idle"}
+    assert "changelog" not in saved.data
+
+
+@pytest.mark.anyio
+async def test_old_schema_deletable_after_records_upgraded(configured_server):
+    """After the only record moves to 0.2.0, 0.1.0 can be deleted and 0.2.0 can't."""
+    from mcp.server.fastmcp.exceptions import ToolError
+
+    from mcp_awareness.tools import delete_entry
+
+    v1_id, v2_id = await _register_two_versions()
+    r1 = await _upsert_agent("0.1.0", {"status": "idle"})
+    await _upsert_agent("0.2.0", {"since": "2026-11-13T00:00:00Z"})
+
+    with pytest.raises(ToolError) as excinfo:
+        await delete_entry(entry_id=v2_id)
+    err = _parse_tool_error(excinfo)["error"]
+    assert err["code"] == "schema_in_use"
+    assert err["referencing_records"] == [r1["id"]]
+
+    body = json.loads(await delete_entry(entry_id=v1_id))
+    assert body["status"] == "acknowledged"
+    assert configured_server.store.get_entry_by_id(TEST_OWNER, v1_id) is None

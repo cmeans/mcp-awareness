@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`search` no longer misses the closest entries.** It now compares the query with every entry instead of using an approximate index, and so does `get_knowledge`'s `hint`. Searches take longer as the store grows; see Benchmarks in the README. ([#430](https://github.com/cmeans/mcp-awareness/pull/430))
 - **`search` and `get_knowledge`'s `hint` match word forms without `language`**, so `activated` finds `activate`. `search` now ignores a `language` without full-text support. ([#441](https://github.com/cmeans/mcp-awareness/pull/441))
 - **New intentions, preferences and unsupported-language alerts can be found by meaning.** For existing ones, run `backfill_embeddings` until `remaining` is 0. ([#455](https://github.com/cmeans/mcp-awareness/pull/455))
+- **`create_record` keeps a record's `schema_version` in step with its content.** An upsert that names another version now stores it and records the old one in the `changelog`, so the old schema can be deleted once no record uses it; an upsert can't change `schema_ref`. ([#422](https://github.com/cmeans/mcp-awareness/issues/422))
 - **The wheel and Docker image build again** with hatchling 1.30 and later. ([#432](https://github.com/cmeans/mcp-awareness/pull/432))
 
 ### Security

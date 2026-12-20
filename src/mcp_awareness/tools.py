@@ -654,14 +654,21 @@ async def create_record(
     caller-owned, falls back to _system). Validates content against the
     schema on write; rejects with a structured validation_failed error
     listing every validation error. Upserts on matching (source, logical_key)
-    — same logical_key means update in place with changelog.
+    — same logical_key means update in place with changelog. An upsert may
+    name a different schema_version: the content is validated against it,
+    the record stores it, and the changelog keeps the old one. It can't
+    change schema_ref (schema_ref_mismatch error).
 
     Returns:
         JSON: {"status": "ok", "id": "<uuid>", "action": "created" | "updated"}
 
     If you receive an unstructured error, the failure is in the transport
     or platform layer, not in awareness."""
-    from mcp_awareness.validation import resolve_schema, validate_record_content
+    from mcp_awareness.validation import (
+        SchemaRefMismatchError,
+        resolve_schema,
+        validate_record_content,
+    )
 
     resolved = resolve_schema(_srv.store, _srv._owner_id(), schema_ref, schema_version)
     if resolved is None:
@@ -731,7 +738,23 @@ async def create_record(
         language=resolved_lang,
     )
 
-    saved, created = _srv.store.upsert_by_logical_key(_srv._owner_id(), source, logical_key, entry)
+    try:
+        saved, created = _srv.store.upsert_by_logical_key(
+            _srv._owner_id(), source, logical_key, entry
+        )
+    except SchemaRefMismatchError as e:
+        _error_response(
+            "schema_ref_mismatch",
+            (
+                f"Record {source}/{logical_key} uses schema {e.schema_ref}; an upsert can"
+                f" change its schema_version but not its schema_ref"
+                f" (requested {e.requested_schema_ref})"
+            ),
+            retryable=False,
+            entry_id=e.entry_id,
+            schema_ref=e.schema_ref,
+            requested_schema_ref=e.requested_schema_ref,
+        )
     _srv._generate_embedding(saved)
     action = "created" if created else "updated"
     return json.dumps({"status": "ok", "id": saved.id, "action": action})
