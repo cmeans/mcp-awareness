@@ -3912,7 +3912,10 @@ class TestSemanticSearchIntegration:
             schema_version="1",
             content={},
         )
+        # Text in an unsupported language also saves an alert about it.
+        await server_mod.remember(**src, description="这是一个用中文写的关于家庭网络备份的笔记")
         saved = _store().get_entries(TEST_OWNER)
+        assert any(e.data.get("alert_id") == "unsupported-language-zh" for e in saved)
         assert {e.id for e in sent} == {e.id for e in saved}
         # A new entry type needs a call above, unless it's never embedded.
         embeddable = {
@@ -3923,6 +3926,14 @@ class TestSemanticSearchIntegration:
             )
         }
         assert {e.type for e in sent} == embeddable
+
+    @pytest.mark.anyio
+    async def test_update_entry_embeds_the_changed_text(self, monkeypatch) -> None:
+        sent: list[Entry] = []
+        monkeypatch.setattr(server_mod, "_generate_embedding", sent.append)
+        saved = json.loads(await server_mod.remember(source="s", tags=["t"], description="old"))
+        await server_mod.update_entry(entry_id=saved["id"], description="new")
+        assert [(e.id, e.data["description"]) for e in sent][1:] == [(saved["id"], "new")]
 
     @skip_no_ollama
     @pytest.mark.anyio
