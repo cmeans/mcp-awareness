@@ -29,7 +29,7 @@ mcp-awareness-register-schema = "mcp_awareness.cli_register_schema:main"
 
 [project.optional-dependencies]
 dev = [
-    "ruff",
+    "ruff==0.17.8",
     "mypy",
     "pytest",
     "pytest-cov",
