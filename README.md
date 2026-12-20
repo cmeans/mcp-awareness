@@ -208,7 +208,7 @@ The server is running on port 8420. Point any MCP client at `http://localhost:84
 | `AWARENESS_EMBEDDING_MODEL` | `granite-embedding:278m` | Ollama model name for embeddings. Must match the model pulled in the Ollama container. |
 | `AWARENESS_OLLAMA_URL` | `http://ollama:11434` | Ollama API endpoint. Default works with Docker Compose; change for external Ollama instances. |
 | `AWARENESS_EMBEDDING_DIMENSIONS` | `768` | Vector dimensions. Must match the model output. Only change if using a non-default model. |
-| `AWARENESS_SEARCH_MIN_SIMILARITY` | _(none)_ | Relevance cutoff for every `search` that doesn't pass its own `min_similarity`, per embedding model: `model=cutoff`, from 0 to 1, comma-separated. Without an entry for the current model, no cutoff is applied. |
+| `AWARENESS_SEARCH_MIN_SIMILARITY` | _(none)_ | Relevance cutoff for every `search` that doesn't pass its own `min_similarity`, per embedding model: `model=cutoff`, from 0 to 1, comma-separated. Without an entry for the current model, no cutoff is applied. Run `backfill_embeddings` first: entries with no embedding are dropped. |
 
 #### Authentication (optional)
 
@@ -377,7 +377,7 @@ If you believe you've found a security issue in `mcp-awareness`, please do **not
 - **Schema + record entry types** — typed data contracts via JSON Schema Draft 2020-12 (`register_schema`), with records (`create_record`) that validate on write and re-validate on update. Schemas are immutable; family + version form the `logical_key`. Per-owner storage with a shared `_system` namespace for built-in shapes. Schema deletion blocked while live records reference a version
 
 ### Hybrid search
-- `search` tool — hybrid vector + full-text search fused via Reciprocal Rank Fusion (RRF, k=60). Finds entries by meaning *and* by exact terms — long documents are rescued by lexical matches, rare identifiers are found by FTS, semantic queries still use vector similarity
+- `search` tool — hybrid vector + full-text search fused via Reciprocal Rank Fusion (RRF, k=60). Finds entries by meaning *and* by exact terms — long documents are rescued by lexical matches, rare identifiers are found by FTS, semantic queries still use vector similarity. A relevance cutoff, if set, applies to both
 - Optional relevance cutoff, per search (`min_similarity`) or for the whole server, with each result's raw `cosine_similarity`, so a search can return nothing when nothing is relevant
 - `semantic_search` — deprecated alias for `search`, will be removed in a future release
 - `backfill_embeddings` tool — embed pre-existing entries and re-embed stale ones

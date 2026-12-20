@@ -382,9 +382,12 @@ search(query="NAS server basement", mode="list", limit=5, min_similarity=0.625)
   find an exact identifier, pass `min_similarity=0`.
 - When a cutoff was applied, the reply's `gate` object has its value
   (`min_similarity`), how many candidates it `removed`, and the best
-  `cosine_similarity` among those (`best_removed`). Empty `entries` with
-  `removed` above 0 mean nothing scored high enough, not that no record
-  exists. With `removed` at 0, the search found no candidates at all.
+  `cosine_similarity` among those (`best_removed`). `removed` is usually
+  up to 50 even for an unrelated query, because search always picks the
+  nearest entries first.
+- `gate.removed_word_matches` counts the dropped entries that contain all
+  the query's words (ignoring common words). Above 0, the entry you want
+  may be among them, so try `min_similarity=0`.
 - When the reply is `degraded`, nothing has a score, so the server's
   cutoff isn't applied. A `min_similarity` you pass still is, and drops
   everything.
@@ -414,7 +417,8 @@ embedding has no score.
    `AWARENESS_SEARCH_MIN_SIMILARITY=granite-embedding:278m=0.625` (your
    model and value) and restart the server. A search without
    `min_similarity` should then have a `gate` with your value. If it
-   doesn't, the model name in the setting isn't the one in use.
+   doesn't, and the reply isn't `degraded`, check the model name in the
+   setting.
 
 For example, with the default model (`granite-embedding:278m`) on a store
 of about 9,200 entries, 89 queries gave:
@@ -437,13 +441,14 @@ irrelevant results cost you more than missed ones.
 |----------|:---:|:---:|--------|
 | Same-language query (e.g., English → English) | ✓ strong | ✓ strong | Best recall — both branches contribute |
 | Cross-language query (e.g., French → English) | ✓ strong | ✗ miss | Vector carries the match; still works |
-| Rare identifier or exact term | ✗ weak | ✓ strong | FTS rescues the match |
-| Long document (>500 chars) | ✗ partial (first 500 chars embedded) | ✓ full text indexed | FTS rescues buried terms |
+| Rare identifier or exact term | ✗ weak | ✓ strong | FTS rescues the match, unless a [cutoff](#dropping-weak-matches) drops it |
+| Long document (>500 chars) | ✗ partial (first 500 chars embedded) | ✓ full text indexed | FTS rescues buried terms, unless a [cutoff](#dropping-weak-matches) drops them |
 | Embeddings unavailable (no provider configured, or Ollama is down) | ✗ skipped | ✓ only branch | Word matches only; the reply has a `degraded` object |
 
 **Graceful degradation:** if the query can't be embedded (no provider
-configured, or Ollama is down), search runs FTS only. If an entry has no embedding (new entry,
-backfill not yet run), it still participates in FTS. If the query
+configured, or Ollama is down), search runs FTS only. If an entry has no
+embedding (new entry, backfill not yet run), it still participates in
+FTS, but a cutoff drops it. If the query
 text is too short for meaningful FTS (stop words only), the vector
 branch carries. Each branch compensates for the other's gaps.
 

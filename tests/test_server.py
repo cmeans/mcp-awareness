@@ -2940,6 +2940,7 @@ class TestSemanticSearchTool:
                     "empty": [],
                     "short": [[1.0, 0.0, 0.0]],
                     "nan": [[float("nan")] * 768],
+                    "zero": [[0.0] * 768],
                 }
                 return bad.get(kind, [good])
 
@@ -2949,7 +2950,7 @@ class TestSemanticSearchTool:
         return NullEmbedding() if kind == "none" else Broken()
 
     @pytest.mark.anyio
-    @pytest.mark.parametrize("kind", ["none", "down", "empty", "raises", "short", "nan"])
+    @pytest.mark.parametrize("kind", ["none", "down", "empty", "raises", "short", "nan", "zero"])
     async def test_search_without_embeddings_matches_words(self, monkeypatch, caplog, kind) -> None:
         """Without a query embedding, search returns word matches only, and says so (#440)."""
         monkeypatch.setattr(server_mod, "_embedding_provider", self._mock_provider())
@@ -2982,7 +2983,7 @@ class TestSemanticSearchTool:
         monkeypatch.setattr(server_mod, "_embedding_provider", self._broken_provider("down"))
         page = json.loads(await server_mod.search(query="sensor battery", min_similarity=0.5))
         assert page["entries"] == []
-        assert page["gate"] == {"min_similarity": 0.5, "removed": 1, "best_removed": None}
+        assert page["gate"] == self._gate(1, None, words=1)
         assert page["degraded"]["reason"] == "embeddings_unavailable"
 
     @pytest.mark.anyio
@@ -3089,6 +3090,16 @@ class TestSemanticSearchTool:
         page = json.loads(await server_mod.search(query="activate sensor", language=language))
         assert (text_id in [e["id"] for e in page["entries"]]) is found
 
+    @staticmethod
+    def _gate(removed: int, best_removed: float | None, words: int = 0) -> dict[str, Any]:
+        """The reply's gate object for a cutoff of 0.5."""
+        return {
+            "min_similarity": 0.5,
+            "removed": removed,
+            "best_removed": best_removed,
+            "removed_word_matches": words,
+        }
+
     def _add_scored(self, cosines: list[float]) -> list[str]:
         """Add one embedded entry per cosine to the mock query vector; return their IDs."""
         s = _store()
@@ -3130,7 +3141,7 @@ class TestSemanticSearchTool:
         strong, _, _ = self._add_scored([0.8, 0.4, 0.2])
         page = json.loads(await server_mod.search(query="zzz", min_similarity=0.5, mode=mode))
         assert [e["id"] for e in page["entries"]] == [strong]
-        assert page["gate"] == {"min_similarity": 0.5, "removed": 2, "best_removed": 0.4}
+        assert page["gate"] == self._gate(2, 0.4)
         assert page["has_more"] is False
 
     @pytest.mark.anyio
@@ -3145,7 +3156,7 @@ class TestSemanticSearchTool:
             await server_mod.search(query="zzz", min_similarity=0.5, source="nowhere")
         )
         assert absent["entries"] == []
-        assert absent["gate"] == {"min_similarity": 0.5, "removed": 0, "best_removed": None}
+        assert absent["gate"] == self._gate(0, None)
 
     @pytest.mark.anyio
     async def test_search_uses_the_server_cutoff(self, monkeypatch) -> None:
@@ -3156,7 +3167,7 @@ class TestSemanticSearchTool:
         for search in (server_mod.search, server_mod.semantic_search):
             page = json.loads(await search(query="zzz"))
             assert [e["cosine_similarity"] for e in page["entries"]] == [0.8]
-            assert page["gate"] == {"min_similarity": 0.5, "removed": 1, "best_removed": 0.4}
+            assert page["gate"] == self._gate(1, 0.4)
         page = json.loads(await server_mod.search(query="zzz", min_similarity=0.3))
         assert len(page["entries"]) == 2
         assert page["gate"]["min_similarity"] == 0.3

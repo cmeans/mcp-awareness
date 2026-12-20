@@ -41,11 +41,14 @@ class SearchHit(NamedTuple):
 
 
 class SearchResults(NamedTuple):
-    """Search results, plus what the min_cosine gate removed from the candidates."""
+    """Search results, plus what the min_cosine gate removed from the candidates.
+
+    removed_word_matches is how many of the removed ones matched the query's words."""
 
     hits: list[SearchHit]
     removed: int
     best_removed: float | None
+    removed_word_matches: int
 
 
 @runtime_checkable

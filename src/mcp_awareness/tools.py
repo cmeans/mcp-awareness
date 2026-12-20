@@ -1447,7 +1447,12 @@ def _embed_query(provider: EmbeddingProvider, query: str) -> list[float] | None:
         return None
     try:
         vector = provider.embed([query])[0]
-        if len(vector) == provider.dimensions and all(math.isfinite(v) for v in vector):
+        # An all-zero vector has no direction, so nothing could be scored against it.
+        if (
+            len(vector) == provider.dimensions
+            and all(math.isfinite(v) for v in vector)
+            and any(vector)
+        ):
             return vector
         logger.warning(
             "Query embedding is unusable (%d values; AWARENESS_EMBEDDING_DIMENSIONS is %d); "
@@ -1497,12 +1502,12 @@ async def search(
     server's own cutoff, if it has one. Pass 0 for no cutoff, for example to find an
     exact identifier.
     When a cutoff was applied, the reply has a 'gate' object: the cutoff
-    (min_similarity), removed (candidates dropped) and best_removed (their highest
-    cosine_similarity).
-    Empty entries don't prove that no record exists. removed > 0 means nothing scored
-    above the cutoff; removed = 0 means no candidates were found (entries not yet
-    embedded are found only by their words). Before saying there is no record, retry
-    once: with min_similarity=0 if removed > 0, with other words if removed = 0."""
+    (min_similarity), removed (candidates dropped, usually just the nearest unrelated
+    entries), best_removed (their highest cosine_similarity) and removed_word_matches.
+    If removed_word_matches > 0, entries that contain all the query's words were
+    dropped: if you don't have what you need, retry with min_similarity=0.
+    Empty entries don't prove that no record exists: if removed_word_matches is 0, try
+    other words once before saying there is none."""
     from .language import iso_to_regconfig
 
     limit = max(1, min(limit, 100))
@@ -1560,6 +1565,7 @@ async def search(
             "min_similarity": min_cosine,
             "removed": results.removed,
             "best_removed": results.best_removed,
+            "removed_word_matches": results.removed_word_matches,
         }
     if embedding is None:
         page["degraded"] = {
@@ -1590,6 +1596,7 @@ async def semantic_search(
     min_similarity: float | None = None,
 ) -> str:
     """Deprecated alias for search. Use search() instead.
+    Weak matches may be dropped; pass min_similarity=0 to see everything.
     This tool will be removed in a future release."""
     result: str = await search(
         query=query,
