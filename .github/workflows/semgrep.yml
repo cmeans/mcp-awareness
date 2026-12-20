@@ -31,7 +31,8 @@ jobs:
     runs-on: ubuntu-latest
     # The semgrep container ships the CLI + required runtime; no extra
     # install step needed. Using a pinned tag rather than :latest so a
-    # new semgrep release can't change the policy without a PR.
+    # new semgrep release can't change the engine without a PR. The p/ rule packs
+    # below come from the registry at run time, so new rules can still appear.
     container:
       image: semgrep/semgrep:1.161.0
     steps:

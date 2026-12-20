@@ -57,7 +57,7 @@ updates:
           - "minor"
           - "patch"
 
-  # GitHub Actions — workflow step versions (actions/checkout@vN, etc.).
+  # GitHub Actions — workflow step versions (pinned commit SHAs).
   # Always group: these bumps are mechanical and low-risk.
   - package-ecosystem: "github-actions"
     directory: "/"

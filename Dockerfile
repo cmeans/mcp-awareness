@@ -37,6 +37,7 @@ COPY docker-entrypoint.sh ./
 COPY seed-demo.sql seed_demo.py ./
 
 RUN uv pip install --system --no-cache . \
+    && python -m pip uninstall --yes --root-user-action=ignore pip \
     && useradd --system --no-create-home awareness \
     && mkdir -p /app/data \
     && chown -R awareness:awareness /app
