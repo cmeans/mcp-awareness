@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **Relevance cutoff for `search`.** Set `AWARENESS_SEARCH_MIN_SIMILARITY` per embedding model, or pass `min_similarity`. It's off by default. It also drops word matches below the cutoff, and entries with no embedding, so run `backfill_embeddings` first; the [language guide](https://github.com/cmeans/mcp-awareness/blob/main/docs/language-guide.md#choosing-a-cutoff) helps you choose a value. ([#442](https://github.com/cmeans/mcp-awareness/pull/442), [#450](https://github.com/cmeans/mcp-awareness/pull/450))
+- **`get_stats` counts how often each tool is called.** A new `tool_calls` section gives per-tool counts for the last 30 days, with `mode='list'` calls and full calls counted separately; pass `since` to count from another time. Calls are kept for 90 days. The server creates the table at startup; run `mcp-awareness-migrate` when upgrading to turn on row-level security for it. `mcp-awareness-user export` and `delete` include a user's tool calls. ([#473](https://github.com/cmeans/mcp-awareness/issues/473))
 - **`search` results include `cosine_similarity`**, the raw closeness in meaning to the query, for entries that have an embedding. `similarity` is unchanged. ([#442](https://github.com/cmeans/mcp-awareness/pull/442))
 
 ### Changed

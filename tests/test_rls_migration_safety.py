@@ -55,15 +55,21 @@ from alembic.config import Config
 from alembic.script import ScriptDirectory
 
 RLS_TEST_ROLE = "rls_test_role"
-_RLS_TABLES = ("entries", "reads", "actions", "embeddings")
-_RLS_SEQUENCES = ("reads_id_seq", "actions_id_seq", "embeddings_id_seq")
+_RLS_TABLES = ("entries", "reads", "actions", "embeddings", "tool_calls")
+_RLS_SEQUENCES = (
+    "reads_id_seq",
+    "actions_id_seq",
+    "embeddings_id_seq",
+    "tool_calls_id_seq",
+)
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def _provision_rls_role(conn: psycopg.Connection) -> None:
     """Idempotently create rls_test_role and grant the privileges every RLS
-    test needs. Mirrors the helper in test_rls.py."""
+    test needs. Mirrors the helper in test_rls.py, but skips tool_calls and
+    its sequence when the database is at a revision before o0j1k2l3m4n5."""
     with conn.cursor() as cur:
         cur.execute(
             "DO $$ BEGIN "
@@ -72,10 +78,19 @@ def _provision_rls_role(conn: psycopg.Connection) -> None:
             "END IF; END $$"
         )
         cur.execute(f"GRANT USAGE ON SCHEMA public TO {RLS_TEST_ROLE}")
+        skip = set() if _has_tool_calls(cur) else {"tool_calls", "tool_calls_id_seq"}
         for table in _RLS_TABLES:
-            cur.execute(f"GRANT SELECT, INSERT, UPDATE, DELETE ON {table} TO {RLS_TEST_ROLE}")
+            if table not in skip:
+                cur.execute(f"GRANT SELECT, INSERT, UPDATE, DELETE ON {table} TO {RLS_TEST_ROLE}")
         for seq in _RLS_SEQUENCES:
-            cur.execute(f"GRANT USAGE, SELECT ON SEQUENCE {seq} TO {RLS_TEST_ROLE}")
+            if seq not in skip:
+                cur.execute(f"GRANT USAGE, SELECT ON SEQUENCE {seq} TO {RLS_TEST_ROLE}")
+
+
+def _has_tool_calls(cur: psycopg.Cursor[Any]) -> bool:
+    cur.execute("SELECT to_regclass('public.tool_calls') IS NOT NULL")
+    row = cur.fetchone()
+    return bool(row and row[0])
 
 
 def _set_rls_ctx(cur: psycopg.Cursor[Any], owner_id: str) -> None:
@@ -225,3 +240,51 @@ class TestRLSMigrationSafety:
             actual = row[0]
         msg = hint or (f"{owner_id} sees {actual} copies of {entry_id}, expected {expected_count}")
         assert actual == expected_count, msg
+
+
+class TestToolCallsMigration:
+    """The tool_calls migration (#473) upgrades with RLS and downgrades cleanly."""
+
+    _REVISION = "o0j1k2l3m4n5"
+    _PREVIOUS = "n9i0j1k2l3m4"
+
+    @staticmethod
+    def _table_exists(dsn: str) -> bool:
+        with psycopg.connect(dsn) as conn, conn.cursor() as cur:
+            cur.execute("SELECT to_regclass('public.tool_calls') IS NOT NULL")
+            row = cur.fetchone()
+            assert row is not None
+            return bool(row[0])
+
+    def test_upgrade_and_downgrade(self, migration_test_dsn: str) -> None:
+        _upgrade_to(migration_test_dsn, self._REVISION)
+        assert self._table_exists(migration_test_dsn)
+
+        with psycopg.connect(migration_test_dsn) as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT relrowsecurity, relforcerowsecurity FROM pg_class "
+                "WHERE relname = 'tool_calls'"
+            )
+            assert cur.fetchone() == (True, True)
+            cur.execute("SELECT policyname FROM pg_policies WHERE tablename = 'tool_calls'")
+            assert {r[0] for r in cur.fetchall()} == {"owner_isolation", "owner_insert"}
+            cur.execute("SELECT indexname FROM pg_indexes WHERE tablename = 'tool_calls'")
+            assert "idx_tool_calls_owner_timestamp" in {r[0] for r in cur.fetchall()}
+
+        # Under a non-superuser role, alice's call is hers alone.
+        with psycopg.connect(migration_test_dsn, autocommit=True) as conn:
+            _provision_rls_role(conn)
+        with psycopg.connect(migration_test_dsn) as conn, conn.cursor() as cur:
+            _set_rls_ctx(cur, "alice")
+            cur.execute(
+                "INSERT INTO tool_calls (owner_id, tool, mode) VALUES ('alice', 'search', 'list')"
+            )
+            conn.commit()
+        for owner, expected in (("alice", 1), ("bob", 0)):
+            with psycopg.connect(migration_test_dsn) as conn, conn.cursor() as cur:
+                _set_rls_ctx(cur, owner)
+                cur.execute("SELECT COUNT(*) FROM tool_calls")
+                assert cur.fetchone() == (expected,)
+
+        command.downgrade(_alembic_config_for(migration_test_dsn), self._PREVIOUS)
+        assert not self._table_exists(migration_test_dsn)

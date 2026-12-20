@@ -100,8 +100,13 @@ from mcp_awareness.postgres_store import PostgresStore
 from mcp_awareness.schema import Entry, EntryType, make_id, now_utc
 
 RLS_TEST_ROLE = "rls_test_role"
-_RLS_TABLES = ("entries", "reads", "actions", "embeddings")
-_RLS_SEQUENCES = ("reads_id_seq", "actions_id_seq", "embeddings_id_seq")
+_RLS_TABLES = ("entries", "reads", "actions", "embeddings", "tool_calls")
+_RLS_SEQUENCES = (
+    "reads_id_seq",
+    "actions_id_seq",
+    "embeddings_id_seq",
+    "tool_calls_id_seq",
+)
 
 
 def _provision_rls_role(conn: psycopg.Connection) -> None:
@@ -174,6 +179,7 @@ def rls_store(pg_dsn: str, monkeypatch: pytest.MonkeyPatch) -> Any:
         cur.execute("DELETE FROM actions")
         cur.execute("DELETE FROM embeddings")
         cur.execute("DELETE FROM entries")
+        cur.execute("DELETE FROM tool_calls")
 
 
 def _expired_entry(description: str) -> Entry:
@@ -282,6 +288,29 @@ class TestRLSBackgroundCleanup:
 
         assert len(rls_store.get_entries("alice", tags=["r2-cleanup"])) == 0
         assert len(rls_store.get_entries("bob", tags=["r2-cleanup"])) == 1
+
+
+class TestRLSBackgroundToolCallCleanup:
+    """The tool-call retention cleanup (#473) deletes per owner under RLS."""
+
+    def test_tool_call_cleanup_deletes_old_rows_for_each_owner(
+        self, rls_store: PostgresStore
+    ) -> None:
+        """Rows older than 90 days go for every owner (no opt-in needed); newer stay."""
+        for owner in ("alice", "bob"):
+            rls_store.log_tool_call(owner, "get_stats", None)
+        with psycopg.connect(rls_store.dsn, autocommit=True) as conn, conn.cursor() as cur:
+            cur.execute("UPDATE tool_calls SET timestamp = timestamp - interval '91 days'")
+        for owner in ("alice", "bob"):
+            rls_store.log_tool_call(owner, "get_tags", None)
+
+        rls_store._do_cleanup()
+
+        long_ago = now_utc() - timedelta(days=365)
+        for owner in ("alice", "bob"):
+            assert rls_store.get_tool_call_counts(owner, long_ago) == {
+                "get_tags": {"list": 0, "full": 0, "other": 1}
+            }
 
 
 def _bare_entry(source: str) -> Entry:

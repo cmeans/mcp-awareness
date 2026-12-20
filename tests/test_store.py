@@ -3726,3 +3726,129 @@ def test_system_user_exists_after_migration_idempotent(store):
         # Cursor may be dict_row — handle both styles
         count = row["count"] if isinstance(row, dict) else row[0]
         assert count == 1
+
+
+# ------------------------------------------------------------------
+# Tool-call log (#473)
+# ------------------------------------------------------------------
+
+
+def _age_tool_calls(store, owner_id, days):
+    """Move all of an owner's tool-call rows back in time by some days."""
+    with store._pool.connection() as conn, conn.cursor() as cur:
+        cur.execute(
+            "UPDATE tool_calls SET timestamp = timestamp - make_interval(days => %s) "
+            "WHERE owner_id = %s",
+            (days, owner_id),
+        )
+        conn.commit()
+
+
+def test_tool_call_counts_per_tool_and_mode(store):
+    """Counts split list-mode, full and no-mode calls, per tool."""
+    from datetime import timedelta
+
+    store.log_tool_call(TEST_OWNER, "get_knowledge", "list")
+    store.log_tool_call(TEST_OWNER, "get_knowledge", "list")
+    store.log_tool_call(TEST_OWNER, "get_knowledge", "full")
+    store.log_tool_call(TEST_OWNER, "get_stats", None)
+    counts = store.get_tool_call_counts(TEST_OWNER, now_utc() - timedelta(days=1))
+    assert counts == {
+        "get_knowledge": {"list": 2, "full": 1, "other": 0},
+        "get_stats": {"list": 0, "full": 0, "other": 1},
+    }
+
+
+def test_tool_call_counts_are_per_owner(store):
+    """Another owner's calls aren't counted."""
+    from datetime import timedelta
+
+    store.log_tool_call("tool-call-other-owner", "get_stats", None)
+    try:
+        assert store.get_tool_call_counts(TEST_OWNER, now_utc() - timedelta(days=1)) == {}
+    finally:
+        store.clear("tool-call-other-owner")
+
+
+def test_tool_call_counts_respect_since(store):
+    """Calls before since aren't counted."""
+    from datetime import timedelta
+
+    store.log_tool_call(TEST_OWNER, "get_stats", None)
+    _age_tool_calls(store, TEST_OWNER, 3)
+    store.log_tool_call(TEST_OWNER, "get_tags", None)
+    counts = store.get_tool_call_counts(TEST_OWNER, now_utc() - timedelta(days=1))
+    assert counts == {"get_tags": {"list": 0, "full": 0, "other": 1}}
+
+
+def test_log_tool_call_silences_pool_errors(store):
+    """log_tool_call swallows exceptions when the pool is broken."""
+    from unittest.mock import patch
+
+    with patch.object(store._pool, "connection", side_effect=RuntimeError("pool closed")):
+        store.log_tool_call(TEST_OWNER, "get_stats", None)  # should not raise
+
+
+def test_log_tool_call_waits_at_most_a_second(store):
+    """A connection that isn't free within a second is given up on."""
+    from unittest.mock import patch
+
+    real = store._pool.connection
+    timeouts = []
+
+    def spy(*args, **kwargs):
+        timeouts.append(kwargs.get("timeout"))
+        return real(*args, **kwargs)
+
+    with patch.object(store._pool, "connection", side_effect=spy):
+        store.log_tool_call(TEST_OWNER, "get_stats", None)
+    assert timeouts == [1]
+
+
+def test_clear_deletes_tool_calls(store):
+    """clear() removes an owner's tool-call rows too."""
+    from datetime import timedelta
+
+    store.log_tool_call(TEST_OWNER, "get_stats", None)
+    store.clear(TEST_OWNER)
+    assert store.get_tool_call_counts(TEST_OWNER, now_utc() - timedelta(days=1)) == {}
+
+
+def test_cleanup_deletes_only_old_tool_calls(store):
+    """The background cleanup deletes rows older than 90 days, for every owner."""
+    from datetime import timedelta
+
+    from mcp_awareness.postgres_store import TOOL_CALL_RETENTION_DAYS
+
+    assert TOOL_CALL_RETENTION_DAYS == 90
+    other = "tool-call-cleanup-owner"
+    try:
+        for owner in (TEST_OWNER, other):
+            store.log_tool_call(owner, "get_stats", None)
+            _age_tool_calls(store, owner, 91)
+            store.log_tool_call(owner, "get_tags", None)
+            _age_tool_calls(store, owner, 89)  # now 180 and 89 days old
+            store.log_tool_call(owner, "search", "full")
+        store._do_cleanup()
+        long_ago = now_utc() - timedelta(days=365)
+        for owner in (TEST_OWNER, other):
+            assert store.get_tool_call_counts(owner, long_ago) == {
+                "get_tags": {"list": 0, "full": 0, "other": 1},
+                "search": {"list": 0, "full": 1, "other": 0},
+            }
+    finally:
+        store.clear(other)
+
+
+def test_tool_call_cleanup_logs_errors(store, caplog):
+    """A failing tool-call cleanup is logged, not raised."""
+    import logging
+    from unittest.mock import patch
+
+    caplog.set_level(logging.ERROR, logger="mcp_awareness.postgres_store")
+    with patch.object(store._pool, "connection", side_effect=Exception("test error")):
+        store._cleanup_tool_calls()
+    assert any(
+        "Tool-call cleanup failed" in r.getMessage() and "test error" in r.getMessage()
+        for r in caplog.records
+    )

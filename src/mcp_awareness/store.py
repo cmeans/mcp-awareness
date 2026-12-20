@@ -236,6 +236,20 @@ class Store(Protocol):
         """Record that entries were read. Fire-and-forget — failures are silent."""
         ...
 
+    def log_tool_call(
+        self,
+        owner_id: str,
+        tool: str,
+        mode: str | None,
+        platform: str | None = None,
+    ) -> None:
+        """Record one tool call. Fire-and-forget — failures are silent."""
+        ...
+
+    def get_tool_call_counts(self, owner_id: str, since: datetime) -> dict[str, dict[str, int]]:
+        """Count an owner's tool calls since a time, per tool: list, full and other."""
+        ...
+
     def log_action(
         self,
         owner_id: str,
@@ -413,5 +427,5 @@ class Store(Protocol):
         ...
 
     def clear(self, owner_id: str) -> None:
-        """Delete all entries, reads, actions, and embeddings for an owner."""
+        """Delete all entries, reads, actions, embeddings, and tool calls for an owner."""
         ...
