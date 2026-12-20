@@ -153,7 +153,7 @@ When trivy fails, the triage path is the same shape as pip-audit:
 ## Pull request guidelines
 
 - One concern per PR — don't mix unrelated changes
-- Add changelog entries under `[Unreleased]` in `CHANGELOG.md`
+- Add changelog entries under `[Unreleased]` in `CHANGELOG.md`, in the [CHANGELOG format](CLAUDE.md#changelog-format)
 - Update `README.md` if your change affects documented features or counts
 - Update `docs/data-dictionary.md` if schema changed
 - Every PR must include a `## QA` section with manual test steps

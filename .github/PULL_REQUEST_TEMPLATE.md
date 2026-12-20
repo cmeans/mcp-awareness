@@ -69,7 +69,7 @@ name the MCP tool + arguments, and describe the expected outcome.
 
 ## Checklist
 
-- [ ] `CHANGELOG.md` entry added under `[Unreleased]` in Keep-a-Changelog format
+- [ ] `CHANGELOG.md` entry added under `[Unreleased]`, in the [CHANGELOG format](https://github.com/cmeans/mcp-awareness/blob/main/CLAUDE.md#changelog-format)
 - [ ] `README.md` and `docs/data-dictionary.md` updated if affected (tool count, schema, documented features)
 - [ ] No secrets, credentials, API tokens, signing keys, or `.env` contents included in the diff
 - [ ] `ruff check`, `mypy`, and `pytest` pass locally
