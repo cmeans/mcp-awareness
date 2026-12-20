@@ -19,6 +19,10 @@ come first. Narrow with 2–3 specific tags rather than one broad tag.
 Use since/until for time-bounded queries. Call get_stats or get_tags
 first if you're unsure how much data exists.
 
+To change an entry in place, use update_entry. It works on notes,
+patterns, context, preferences, intentions and records, but not on
+status, alert, suppression or schema entries.
+
 When you need typed data contracts for edge providers, tag taxonomies, or any
 shape that should be validated on write: register a schema via `register_schema`
 (family + version + JSON Schema body), then write records via `create_record`

@@ -628,7 +628,12 @@ class PostgresStore:
         )
 
     def update_entry(self, owner_id: str, entry_id: str, updates: dict[str, Any]) -> Entry | None:
-        """Update an entry in place, appending previous values to changelog."""
+        """Update an entry in place, appending previous values to changelog.
+
+        Rejects status, alert and suppression entries (returns None); the tool
+        layer rejects schema entries before calling this. A field the entry
+        didn't have is logged with a previous value of None.
+        """
         entry = self.get_entry_by_id(owner_id, entry_id)
         if entry is None:
             return None
@@ -648,9 +653,9 @@ class PostgresStore:
             entry.language = self.validate_regconfig(updates["language"])
         for field in ("description", "content", "content_type"):
             if field in updates and updates[field] != entry.data.get(field):
-                old_val = entry.data.get(field)
-                if old_val is not None:
-                    changed[field] = old_val
+                # Log the old value even when the field was absent (None), so a
+                # first-time value is still a change: it's written and logged.
+                changed[field] = entry.data.get(field)
                 entry.data[field] = updates[field]
 
         if not changed:

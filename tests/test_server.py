@@ -1392,6 +1392,89 @@ class TestUpdateEntryTool:
         assert entries[0]["data"]["changelog"][0]["changed"]["tags"] == ["old-tag"]
 
     @pytest.mark.anyio
+    async def test_update_intention_and_preference(self) -> None:
+        """update_entry works on intentions and preferences, as its docstring says (#312)."""
+        intention = json.loads(
+            await server_mod.remind(goal="Pick up milk", source="personal", tags=[])
+        )
+        await server_mod.set_preference(key="alert_verbosity", value="one_sentence")
+        pref = json.loads(await server_mod.get_knowledge(entry_type="preference"))["entries"][0]
+        for entry_id in (intention["id"], pref["id"]):
+            result = json.loads(await server_mod.update_entry(entry_id=entry_id, tags=["edited"]))
+            assert result["status"] == "ok"
+            stored = _store().get_entry_by_id(TEST_OWNER, entry_id)
+            assert stored is not None
+            assert stored.tags == ["edited"]
+
+    @pytest.mark.anyio
+    async def test_update_suppression_rejected(self) -> None:
+        result = json.loads(await server_mod.suppress_alert(source="nas", reason="maintenance"))
+        with pytest.raises(ToolError) as exc_info:
+            await server_mod.update_entry(entry_id=result["id"], description="changed")
+        assert _parse_tool_error(exc_info)["error"]["code"] == "not_found"
+
+    @staticmethod
+    def _type_sentences(doc: str) -> tuple[set[str], set[str]]:
+        """Return the types named in the works-on and can't-be-updated sentences."""
+        flat = " ".join(doc.split())
+        works = flat.split("Works on ", 1)[1].split(" entries.", 1)[0]
+        cant = flat.split("These can't be updated: ", 1)[1].split(".", 1)[0]
+        values = {t.value for t in EntryType}
+        words_works = set(works.replace(",", " ").split())
+        words_cant = set(cant.replace(",", " ").split())
+        return values & words_works, values & words_cant
+
+    def test_docstring_names_every_entry_type(self) -> None:
+        """Each entry type is in exactly one of update_entry's two type sentences."""
+        works, cant = self._type_sentences(server_mod.update_entry.__doc__ or "")
+        assert works == {"note", "pattern", "context", "preference", "intention", "record"}
+        assert cant == {"status", "alert", "suppression", "schema"}
+        assert works | cant == {t.value for t in EntryType}
+
+    def test_docstring_check_catches_a_dropped_type(self) -> None:
+        """Dropping 'status' from the can't-be-updated sentence fails the check."""
+        doc = (server_mod.update_entry.__doc__ or "").replace("status, alert", "alert", 1)
+        works, cant = self._type_sentences(doc)
+        assert works | cant != {t.value for t in EntryType}
+
+    @pytest.mark.anyio
+    async def test_update_adds_field_the_entry_lacked(self) -> None:
+        """A field the entry didn't have is written and logged, for every updatable type."""
+        await server_mod.set_preference(key="alert_verbosity", value="one_sentence")
+        pref_id = json.loads(await server_mod.get_knowledge(entry_type="preference"))["entries"][0][
+            "id"
+        ]
+        intention_id = json.loads(
+            await server_mod.remind(goal="Pick up milk", source="personal", tags=[])
+        )["id"]
+        note_id = json.loads(
+            await server_mod.remember(source="personal", tags=[], description="no content")
+        )["id"]
+        cases = [
+            (pref_id, "description", "How long alert mentions are"),
+            (intention_id, "description", "Errand"),
+            (note_id, "content", "now with content"),
+        ]
+        for entry_id, field, value in cases:
+            await server_mod.update_entry(entry_id=entry_id, **{field: value})
+            stored = _store().get_entry_by_id(TEST_OWNER, entry_id)
+            assert stored is not None
+            assert stored.data[field] == value
+            assert stored.updated is not None
+            assert stored.data["changelog"][-1]["changed"] == {field: None}
+
+    @pytest.mark.anyio
+    async def test_preference_list_mode_shows_key_value_scope(self) -> None:
+        """get_knowledge(mode='list') says what a preference is (#456)."""
+        await server_mod.set_preference(key="alert_verbosity", value="one_sentence")
+        entries = json.loads(await server_mod.get_knowledge(entry_type="preference", mode="list"))[
+            "entries"
+        ]
+        assert entries[0]["key"] == "alert_verbosity"
+        assert entries[0]["value"] == "one_sentence"
+        assert entries[0]["scope"] == "global"
+
+    @pytest.mark.anyio
     async def test_update_immutable_type_rejected(self) -> None:
         await server_mod.report_alert(
             source="nas",
