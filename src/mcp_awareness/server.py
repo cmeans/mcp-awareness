@@ -241,6 +241,9 @@ _index_lock = threading.Lock()
 _next_catch_up: dict[str, float] = {}  # owner -> time.monotonic() of the next check
 _catch_up_running = False
 _embedding_down = False
+# Until this time.monotonic(), searches don't wait for the provider. Set by tools.py
+# when a search finds it unavailable, and cleared by any embedding that works.
+_query_retry_at = 0.0
 
 
 class _ProviderBroken(Exception):
@@ -260,9 +263,10 @@ def _embedding_outage(owner_id: str, what: str, exc: Exception) -> None:
 
 
 def _embedding_recovered() -> None:
-    global _embedding_down
+    global _embedding_down, _query_retry_at
     with _index_lock:
         was_down, _embedding_down = _embedding_down, False
+        _query_retry_at = 0.0
     if was_down:
         logger.info("Embeddings are working again")
 

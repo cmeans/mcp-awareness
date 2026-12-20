@@ -444,10 +444,12 @@ irrelevant results cost you more than missed ones.
 | Cross-language query (e.g., French → English) | ✓ strong | ✗ miss | Vector carries the match; still works |
 | Rare identifier or exact term | ✗ weak | ✓ strong | FTS rescues the match, unless a [cutoff](#dropping-weak-matches) drops it |
 | Long document (>500 chars) | ✗ partial (first 500 chars embedded) | ✓ full text indexed | FTS rescues buried terms, unless a [cutoff](#dropping-weak-matches) drops them |
-| Embeddings unavailable (no provider configured, or Ollama is down) | ✗ skipped | ✓ only branch | Word matches only; the reply has a `degraded` object |
+| Embeddings unavailable (no provider configured, Ollama is down, or it took more than 10 seconds) | ✗ skipped | ✓ only branch | Word matches only; the reply has a `degraded` object |
 
 **Graceful degradation:** if the query can't be embedded (no provider
-configured, or Ollama is down), search runs FTS only. If an entry has no
+configured, Ollama is down, or it takes more than 10 seconds), search
+runs FTS only. Once a search finds Ollama down, searches don't wait for
+it for the next 30 seconds, or until an embedding works again. If an entry has no
 embedding yet (just written, or written during an outage), it still participates in
 FTS, but a cutoff drops it. If the query
 text is too short for meaningful FTS (stop words only), the vector

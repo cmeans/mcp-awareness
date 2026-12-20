@@ -27,11 +27,15 @@ at call time.
 
 from __future__ import annotations
 
+import asyncio
+import concurrent.futures
 import json
 import logging
 import math
+import threading
+import time
 from datetime import timedelta
-from typing import Any
+from typing import Any, NamedTuple
 
 from . import server as _srv
 from .collator import generate_briefing
@@ -293,27 +297,25 @@ async def get_knowledge(
     similarity_map: dict[str, float] = {}
     if hint and entries:
         provider = _srv._get_embedding_provider()
-        if provider.is_available():
+        hint_vec = (await _embed_query(provider, hint)).vector if provider.model_name else None
+        if hint_vec is not None:
             try:
-                hint_vec = provider.embed([hint])
-                if hint_vec:
-                    hint_et = et
-                    scored = _srv.store.semantic_search(
-                        _srv._owner_id(),
-                        embedding=hint_vec[0],
-                        model=provider.model_name,
-                        query_text=hint,
-                        source=source,
-                        tags=tags,
-                        entry_type=hint_et,
-                        since=since_dt,
-                        until=until_dt,
-                        limit=len(entries) + 10,
-                    )
-                    similarity_map = {e.id: s for e, s in scored}
-                    # Re-sort: entries with embeddings by similarity (desc),
-                    # entries without embeddings at the end
-                    entries.sort(key=lambda e: similarity_map.get(e.id, -1.0), reverse=True)
+                scored = _srv.store.semantic_search(
+                    _srv._owner_id(),
+                    embedding=hint_vec,
+                    model=provider.model_name,
+                    query_text=hint,
+                    source=source,
+                    tags=tags,
+                    entry_type=et,
+                    since=since_dt,
+                    until=until_dt,
+                    limit=len(entries) + 10,
+                )
+                similarity_map = {e.id: s for e, s in scored}
+                # Re-sort: entries with embeddings by similarity (desc),
+                # entries without embeddings at the end
+                entries.sort(key=lambda e: similarity_map.get(e.id, -1.0), reverse=True)
             except Exception:  # pragma: no cover
                 logger.debug("Hint re-ranking failed", exc_info=True)
 
@@ -1478,13 +1480,30 @@ async def update_intention(
     return json.dumps({"status": "ok", "id": entry_id})
 
 
-def _embed_query(provider: EmbeddingProvider, query: str) -> list[float] | None:
-    """Embed a search query, or return None (and log why) if that isn't possible."""
+# How long a search waits for its query to be embedded. Long enough for Ollama to
+# load the model, and it covers name lookups, which have no timeout of their own.
+QUERY_EMBEDDING_TIMEOUT = 10.0
+# After a search finds the provider unavailable, how long later searches skip it
+# instead of each waiting to find out. Any embedding that works ends it early.
+QUERY_EMBEDDING_RETRY = 30.0
+# Their own threads, so that neither waits behind the other or behind sign-ins,
+# which use the default executor.
+_query_pool = concurrent.futures.ThreadPoolExecutor(4, thread_name_prefix="query-embed")
+_backfill_pool = concurrent.futures.ThreadPoolExecutor(2, thread_name_prefix="backfill")
+_backfills_running: set[str] = set()  # owners with a backfill running, under _index_lock
+BACKFILL_MAX_LIMIT = 500
+
+
+def _embed_query_blocking(
+    provider: EmbeddingProvider, query: str, abandoned: threading.Event
+) -> list[float] | None:
+    """Embed a search query, or return None (and log why) if the result is unusable.
+
+    Raises ConnectionError if the provider is unavailable. Once the search has
+    stopped waiting (`abandoned`), a failure is only logged at DEBUG.
+    """
     if not provider.is_available():
-        logger.warning(
-            "Embedding model %s is unavailable; searching by words only", provider.model_name
-        )
-        return None
+        raise ConnectionError(f"{provider.model_name} is unavailable")
     try:
         vector = provider.embed([query])[0]
         # An all-zero vector has no direction, so nothing could be scored against it.
@@ -1493,6 +1512,7 @@ def _embed_query(provider: EmbeddingProvider, query: str) -> list[float] | None:
             and all(math.isfinite(v) for v in vector)
             and any(vector)
         ):
+            _srv._embedding_recovered()
             return vector
         logger.warning(
             "Query embedding is unusable (%d values; AWARENESS_EMBEDDING_DIMENSIONS is %d); "
@@ -1501,8 +1521,56 @@ def _embed_query(provider: EmbeddingProvider, query: str) -> list[float] | None:
             provider.dimensions,
         )
     except Exception:
-        logger.warning("Query embedding failed; searching by words only", exc_info=True)
+        if abandoned.is_set():
+            logger.debug("Query embedding failed after its search gave up", exc_info=True)
+        else:
+            logger.warning("Query embedding failed; searching by words only", exc_info=True)
     return None
+
+
+class _QueryEmbedding(NamedTuple):
+    vector: list[float] | None
+    timed_out: bool = False
+
+
+async def _embed_query(provider: EmbeddingProvider, query: str) -> _QueryEmbedding:
+    """Embed a search query without holding up other requests.
+
+    A provider that is unavailable is skipped by later searches for a while. One
+    that is only slow isn't: this search gives up (`timed_out`), and the next one
+    tries again.
+    """
+    now = time.monotonic()
+    with _srv._index_lock:
+        retry_at = _srv._query_retry_at
+        if now < retry_at:
+            return _QueryEmbedding(None)
+        if retry_at:  # after an outage, one search at a time finds out if it's over
+            _srv._query_retry_at = now + QUERY_EMBEDDING_TIMEOUT
+    abandoned = threading.Event()
+    future = asyncio.get_running_loop().run_in_executor(
+        _query_pool, _embed_query_blocking, provider, query, abandoned
+    )
+    try:
+        return _QueryEmbedding(await asyncio.wait_for(future, QUERY_EMBEDDING_TIMEOUT))
+    except ConnectionError:
+        pass
+    except asyncio.TimeoutError:
+        abandoned.set()
+        logger.warning(
+            "Query embedding took more than %d s; searching by words only",
+            QUERY_EMBEDDING_TIMEOUT,
+        )
+        if not retry_at:
+            return _QueryEmbedding(None, timed_out=True)
+    with _srv._index_lock:
+        _srv._query_retry_at = time.monotonic() + QUERY_EMBEDDING_RETRY
+    logger.warning(
+        "Embedding model %s is unavailable; searching by words only, trying it again in %d s",
+        provider.model_name,
+        QUERY_EMBEDDING_RETRY,
+    )
+    return _QueryEmbedding(None)
 
 
 @_srv.mcp.tool()
@@ -1568,7 +1636,8 @@ async def search(
         )
     provider = _srv._get_embedding_provider()
     configured = bool(provider.model_name)
-    embedding = _embed_query(provider, query) if configured else None
+    query_embedding = await _embed_query(provider, query) if configured else None
+    embedding = query_embedding.vector if query_embedding else None
     if embedding is not None:
         _srv._embedding_worked(_srv._owner_id())
 
@@ -1611,15 +1680,23 @@ async def search(
             "removed_word_matches": results.removed_word_matches,
         }
     if embedding is None:
+        if not configured:
+            reason = "embeddings_not_configured"
+            advice = "This server has no embedding provider, so retrying won't change that."
+        elif query_embedding and query_embedding.timed_out:
+            reason = "embeddings_timeout"
+            advice = (
+                "The embedding provider is slow right now, so trying again may take "
+                f"{QUERY_EMBEDDING_TIMEOUT:g} seconds and still match by words only."
+            )
+        else:
+            reason = "embeddings_unavailable"
+            advice = "This may be temporary: try again later."
         page["degraded"] = {
-            "reason": "embeddings_unavailable" if configured else "embeddings_not_configured",
+            "reason": reason,
             "message": "Matched by words only, not by meaning, so related entries may be "
             "missing. No result has a cosine_similarity, so passing a cutoff drops them all. "
-            + (
-                "This may be temporary: try again later."
-                if configured
-                else "This server has no embedding provider, so retrying won't change that."
-            ),
+            + advice,
         }
     return json.dumps(page, indent=2)
 
@@ -1656,21 +1733,7 @@ async def semantic_search(
     return result
 
 
-@_srv.mcp.tool()
-@_timed
-async def backfill_embeddings(
-    limit: int = 50,
-) -> str:
-    """Generate embeddings for entries that don't have one yet.
-    Also re-embeds entries whose content changed since their last embedding.
-    The server also does this by itself in the background, so call this only to
-    speed it up, such as right after enabling an embedding provider.
-    Returns counts of new and refreshed embeddings. Each call handles up to
-    `limit` of each. `remaining` is 0 once there's nothing left to try, otherwise
-    at least 1. `failed` counts entries that can't be embedded; the server log
-    says which and why. If the same entries fail on every call, the background
-    check still reaches the ones after them.
-    Requires an embedding provider (AWARENESS_EMBEDDING_PROVIDER env var)."""
+def _backfill(oid: str, limit: int) -> str:
     provider = _srv._get_embedding_provider()
     if not provider.is_available():
         _error_response(
@@ -1679,7 +1742,6 @@ async def backfill_embeddings(
             retryable=True,
         )
 
-    oid = _srv._owner_id()
     missing = _srv.store.get_entries_without_embeddings(oid, provider.model_name, limit=limit)
     # One more than needed, to know whether any are left.
     stale = _srv.store.get_stale_embeddings(oid, provider.model_name, limit=limit + 1)
@@ -1702,6 +1764,40 @@ async def backfill_embeddings(
             "remaining": len({e.id for e in still_missing} - missing_failed) + len(stale[limit:]),
         }
     )
+
+
+@_srv.mcp.tool()
+@_timed
+async def backfill_embeddings(
+    limit: int = 50,
+) -> str:
+    """Generate embeddings for entries that don't have one yet.
+    Also re-embeds entries whose content changed since their last embedding.
+    The server also does this by itself in the background, so call this only to
+    speed it up, such as right after enabling an embedding provider.
+    Returns counts of new and refreshed embeddings. Each call handles up to
+    `limit` of each. `remaining` is 0 once there's nothing left to try, otherwise
+    at least 1. `failed` counts entries that can't be embedded; the server log
+    says which and why. If the same entries fail on every call, the background
+    check still reaches the ones after them.
+    `limit` is at most 500. One runs at a time per user.
+    Requires an embedding provider (AWARENESS_EMBEDDING_PROVIDER env var)."""
+    oid = _srv._owner_id()
+    limit = max(1, min(limit, BACKFILL_MAX_LIMIT))
+    with _srv._index_lock:
+        running = oid in _backfills_running
+        _backfills_running.add(oid)
+    if running:
+        _error_response("unavailable", "Your backfill is already running", retryable=True)
+
+    def finished(_: concurrent.futures.Future[str]) -> None:
+        with _srv._index_lock:
+            _backfills_running.discard(oid)
+
+    # Done when the work ends, not when this call does: a canceled call leaves it running.
+    work = _backfill_pool.submit(_backfill, oid, limit)
+    work.add_done_callback(finished)
+    return await asyncio.wrap_future(work)
 
 
 @_srv.mcp.tool()
