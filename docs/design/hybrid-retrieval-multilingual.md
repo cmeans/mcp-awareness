@@ -395,6 +395,8 @@ ORDER BY f.score DESC
 LIMIT %s;
 ```
 
+> **Superseded for the vector branch ([#426](https://github.com/cmeans/mcp-awareness/issues/426)):** it now scans exactly, because the HNSW index missed the closest entries.
+
 Both branches use their indexes (HNSW + GIN). Fusion is in-memory over ≤100 rows. No planner cleverness required. RRF k=60 is the published default and stays unchanged unless benchmarks demand tuning.
 
 **Language resolution at write time:**

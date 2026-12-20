@@ -110,7 +110,7 @@ from the [IBM Granite](https://www.ibm.com/granite) family
 ([paper](https://arxiv.org/html/2502.20204v1)), served locally via
 [Ollama](https://ollama.com/library/granite-embedding). We chose it
 because it is open-weight, enterprise-licensed, produces 768-dim
-vectors that fit our HNSW index, and runs well on modest hardware.
+vectors that fit our schema, and runs well on modest hardware.
 If you're using the default configuration, you're using this model;
 see the [embedding provider docs](deployment-guide.md#embedding-provider)
 for alternatives.
@@ -306,7 +306,7 @@ special value `"simple"` (entries with no detected language).
 ```mermaid
 flowchart TD
     Q["search(query, ...)"] --> P["Resolve query language"]
-    P --> V["Vector branch\n(HNSW index)"]
+    P --> V["Vector branch\n(exact scan)"]
     P --> F["FTS branch\n(GIN index)"]
 
     V --> V1["Embed query text\n(granite-embedding)"]

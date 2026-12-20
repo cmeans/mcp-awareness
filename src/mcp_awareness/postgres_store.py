@@ -1342,19 +1342,17 @@ class PostgresStore:
         query = psql.SQL(_load_sql("semantic_search")).format(where=where)
 
         # Positional params match the SQL template after {where} expansion:
-        #   1: query_vector (vector_hits ROW_NUMBER window)
+        #   1: query_vector (vector_hits distance)
         #   2: model (embeddings JOIN)
         #   [filter_params for vector_hits WHERE]
-        #   3: query_vector (vector_hits ORDER BY — after WHERE)
-        #   4: query_language (plainto_tsquery regconfig)
-        #   5: query_text (plainto_tsquery input)
+        #   3: query_language (plainto_tsquery regconfig)
+        #   4: query_text (plainto_tsquery input)
         #   [filter_params for lexical_hits WHERE — duplicated]
-        #   6: limit
+        #   5: limit
         ordered_params: list[Any] = [
             vector_literal,
             model,
             *filter_params,
-            vector_literal,
             query_language,
             query_text,
             *filter_params,

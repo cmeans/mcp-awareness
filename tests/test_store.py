@@ -23,6 +23,7 @@ import time
 import pytest
 
 from mcp_awareness.language import SIMPLE
+from mcp_awareness.postgres_store import PostgresStore
 from mcp_awareness.schema import Entry, EntryType, make_id, now_utc
 
 TEST_OWNER = "test-owner"
@@ -1942,6 +1943,51 @@ class TestEmbeddings:
         found_entry, score = results[0]
         assert found_entry.id == entry.id
         assert score > 0  # RRF score: 1/(60+rnk) summed across branches
+
+    def test_search_is_exact_when_other_rows_are_nearer(self, store, pg_dsn):
+        """The owner's matches are found even when others' vectors crowd the query (#426).
+
+        An HNSW index scan returns about hnsw.ef_search (40) candidates and filters
+        them afterwards, so 120 nearer vectors, half another owner's and half another
+        model's, used to leave the vector branch with no rows. Sorts are penalized
+        because the planner would otherwise skip the index on a table this small.
+        """
+        other_owner = "other-owner"
+
+        def add(owner: str, model: str, vec: list[float]) -> str:
+            entry = Entry(
+                id=make_id(),
+                type=EntryType.NOTE,
+                source="test",
+                tags=[],
+                created=now_utc(),
+                expires=None,
+                data={"description": "crowding test"},
+            )
+            store.add(owner, entry)
+            store.upsert_embedding(owner, entry.id, model, 768, entry.id, vec)
+            return entry.id
+
+        query = self._vec(768, 0)
+        for i in range(60):
+            near = self._vec(768, 0)
+            near[i + 1] = 0.01
+            add(other_owner, "m", near)
+            add(TEST_OWNER, "old-model", near)
+        expected = []
+        for i in range(3):
+            far = self._vec(768, 0)
+            far[100] = 1.0 + i
+            expected.append(add(TEST_OWNER, "m", far))
+
+        separator = "&" if "?" in pg_dsn else "?"
+        index_store = PostgresStore(f"{pg_dsn}{separator}options=-c%20enable_sort%3Doff")
+        try:
+            results = index_store.semantic_search(TEST_OWNER, query, "m", limit=5)
+        finally:
+            index_store._pool.close()
+            store.clear(other_owner)
+        assert [entry.id for entry, _ in results] == expected
 
     def test_upsert_embedding_replaces(self, store):
         """Upserting same entry+model replaces the embedding."""
