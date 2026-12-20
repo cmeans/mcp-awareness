@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **Bump pip group: mcp 2.0,>=1.27.0→2.3.0** (#434)
 - **`ruff`, `actions/checkout` and `actions/setup-python` are pinned**, the first in the `dev` extra (0.17.7), the actions to commit SHAs like the others. A newer ruff had turned the lint check red on every PR; its one finding, in the collator, is fixed with no behavior change. Dependabot now waits 7 days before proposing a new version; security updates aren't delayed. `uv.lock` is brought up to date with `pyproject.toml`'s dev tools; no runtime dependency changes version. Some tools still float ([#431](https://github.com/cmeans/mcp-awareness/issues/431)).
 - **The Docker image no longer includes pip.** Neither the installed copy nor the one Python keeps in `ensurepip` is left. The app is installed with `uv`, and the packages bundled in pip had known HIGH-severity vulnerabilities that failed the image scan. To add packages in an image built on this one, use `uv pip install --system`.
 - **CI badge URL switched from modern `actions/workflows/ci.yml/badge.svg` form to legacy `/workflows/CI/badge.svg`** (the `badge_url` GitHub itself reports for our workflows). The modern form rendered "no status" because it implicitly uses the same broken filter described in the Fixed entry below; the legacy form correctly returns "passing." Closes part of [#406](https://github.com/cmeans/mcp-awareness/issues/406).
