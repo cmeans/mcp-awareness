@@ -197,8 +197,9 @@ def parse_min_similarity(raw: str) -> dict[str, float]:
     """Parse AWARENESS_SEARCH_MIN_SIMILARITY: ``model=threshold``, comma-separated.
 
     Keyed by embedding model, because cosine scores from different models
-    aren't comparable. Raises ValueError on a bad entry, so a typo stops
-    startup instead of leaving the gate off unnoticed.
+    aren't comparable. Raises ValueError on a malformed entry, which stops
+    startup. Model names aren't checked: search's gate.min_similarity is null
+    when the current model has no entry.
     """
     thresholds: dict[str, float] = {}
     for item in filter(None, (part.strip() for part in raw.split(","))):

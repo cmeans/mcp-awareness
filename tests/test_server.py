@@ -2899,6 +2899,24 @@ class TestParseMinSimilarity:
             parse_min_similarity(raw)
 
 
+def test_min_similarity_is_read_from_the_environment() -> None:
+    """The documented variable name fills SEARCH_MIN_SIMILARITY at startup."""
+    import os
+    import subprocess
+    import sys
+
+    # A separate process: reloading server here would leave it with no tools.
+    code = "from mcp_awareness import server; print(server.SEARCH_MIN_SIMILARITY)"
+    out = subprocess.run(
+        [sys.executable, "-c", code],
+        env={**os.environ, "AWARENESS_SEARCH_MIN_SIMILARITY": "m=0.5"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert out.stdout.strip() == "{'m': 0.5}"
+
+
 class TestSemanticSearchTool:
     """Tests for the semantic_search tool.
 

@@ -30,7 +30,8 @@
     11: min_cosine
     12: limit
    Each hit carries its raw cosine, whichever branch found it; it's NULL if the
-   entry has no embedding for the model.  With min_cosine, hits that pass sort
+   entry has no embedding for the model.  It's rounded here, so the score a
+   caller sees is the one the gate compares.  With min_cosine, hits that pass sort
    first, so the limit can't be used up by hits that don't.  Those still come
    back if there's room (passes = false), for the caller to drop: without them,
    an empty result couldn't say how many were removed.
@@ -68,7 +69,8 @@ fused AS (
 ),
 scored AS (
   SELECT f.id, f.score,
-         NULLIF(1 - (emb.embedding <=> %s::vector), 'NaN'::float8) AS cosine
+         ROUND(NULLIF(1 - (emb.embedding <=> %s::vector), 'NaN'::float8)::numeric, 4)::float8
+           AS cosine
   FROM fused f LEFT JOIN embeddings emb ON emb.entry_id = f.id AND emb.model = %s
 ),
 gated AS (

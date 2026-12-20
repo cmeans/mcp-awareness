@@ -1464,7 +1464,7 @@ async def search(
     A supported ISO 639-1 code (e.g., 'en') stems the query in that language only;
     unsupported codes are ignored. 'simple' doesn't stem the query, so it's mainly
     for entries with no detected language.
-    mode: omit for full entries, 'list' for metadata only + similarity.
+    mode: omit for full entries, 'list' for metadata only + scores.
     Scores: 'similarity' only ranks results within one search. 'cosine_similarity'
     says how close the meaning is (1 = same); it's missing if the entry has no
     embedding yet.
@@ -1474,9 +1474,10 @@ async def search(
     With min_similarity, the reply has a 'gate' object: the cutoff applied
     (min_similarity, null if 'default' isn't configured, so nothing was dropped),
     removed (candidates dropped) and best_removed (their highest cosine_similarity).
-    Empty entries with removed > 0 mean nothing scored above the cutoff, not that no
-    record exists: before saying there is none, retry once with other words or
-    without min_similarity."""
+    Empty entries don't prove that no record exists. removed > 0 means nothing scored
+    above the cutoff; removed = 0 means no candidates were found (entries not yet
+    embedded are found only by their words). Before saying there is no record, retry
+    once with other words or without min_similarity."""
     from .language import iso_to_regconfig
 
     limit = max(1, min(limit, 100))
@@ -1536,15 +1537,14 @@ async def search(
         d = hit.entry.to_list_dict() if mode == "list" else hit.entry.to_dict()
         d["similarity"] = round(hit.score, 4)
         if hit.cosine is not None:
-            d["cosine_similarity"] = round(hit.cosine, 4)
+            d["cosine_similarity"] = hit.cosine
         items.append(d)
     page = _paginate(items, limit, None)
     if min_similarity is not None:
-        best = results.best_removed
         page["gate"] = {
             "min_similarity": min_cosine,
             "removed": results.removed,
-            "best_removed": None if best is None else round(best, 4),
+            "best_removed": results.best_removed,
         }
     return json.dumps(page, indent=2)
 

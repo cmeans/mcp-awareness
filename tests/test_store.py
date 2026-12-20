@@ -2583,10 +2583,26 @@ class TestHybridRetrieval:
         edge = self._add_at(store, "edge", 0.5)
         self._add_at(store, "weak", 0.4)
         self._add_at(store, "weaker", 0.2)
-        results = self._hybrid(store, min_cosine=0.499999)
+        results = self._hybrid(store, min_cosine=0.5)
         assert [h.entry.id for h in results.hits] == [strong, edge]
         assert results.removed == 2
         assert results.best_removed == pytest.approx(0.4, abs=1e-5)
+
+    @pytest.mark.parametrize("cosine", [0.45, 0.49996, 0.7, 0.95])
+    def test_gate_keeps_a_result_at_its_own_score(self, store, cosine):
+        """A score a result was shown with, passed back as the cutoff, keeps that result."""
+        self._add_at(store, "edge", cosine)
+        shown = self._hybrid(store).hits[0].cosine
+        assert shown == round(cosine, 4)
+        assert len(self._hybrid(store, min_cosine=shown).hits) == 1
+        assert self._hybrid(store, min_cosine=shown + 0.0001).hits == []
+
+    def test_cosine_comes_from_the_searched_model(self, store):
+        """An entry embedded under two models is one hit, with the searched model's cosine."""
+        entry_id = self._add_at(store, "sensor", 0.3)
+        store.upsert_embedding(TEST_OWNER, entry_id, "old", 768, "h", self._vec(768, 0))
+        hits = self._hybrid(store, "sensor").hits
+        assert [h.cosine for h in hits] == [0.3]
 
     def test_gate_applies_to_text_matches(self, store):
         """A full-text match doesn't pass on its words alone: weak or no cosine is dropped."""

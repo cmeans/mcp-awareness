@@ -33,7 +33,7 @@ TRASH_RETENTION_DAYS = 30
 
 class SearchHit(NamedTuple):
     """One search result. score is the fused RRF score, which only ranks hits;
-    cosine is the raw similarity, or None if the entry has no embedding."""
+    cosine is the raw similarity to 4 decimals, or None if the entry has no embedding."""
 
     entry: Entry
     score: float
