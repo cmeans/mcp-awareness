@@ -345,9 +345,11 @@ The `search` tool runs two branches in parallel:
   word forms, not translations.
 
 You rarely need `search`'s `language` parameter. With an ISO 639-1 code,
-the query is parsed in that language only. `language="simple"` turns
-word-form matching off, so only exact words match, and it misses entries
-whose stored words were stemmed. Codes with no FTS support are ignored.
+the query is parsed in that language only. With `language="simple"` the
+query isn't stemmed, so a word matches only if it's stored in exactly that
+form; entries with a detected language store stems. Codes with no FTS
+support are ignored. Entries stored as `simple` (short texts, undetected
+languages, alerts and preferences) match exact words only.
 
 Results from both branches are fused via **Reciprocal Rank Fusion**
 (red above, k=60). RRF doesn't care about absolute scores — it

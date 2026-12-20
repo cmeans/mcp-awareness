@@ -2521,9 +2521,19 @@ class TestHybridRetrieval:
     def test_fts_explicit_language_applies_to_every_entry(self, store):
         """With query_language, the query is parsed in that language only."""
         english = self._add_text(store, "The activated sensors are running", "english")
-        self._add_text(store, "The activated sensors are running", SIMPLE)
+        simple = self._add_text(store, "The activated sensors are running", SIMPLE)
         assert self._text_search(store, "activating", query_language="english") == {english}
-        assert self._text_search(store, "activated", query_language=SIMPLE) != {english}
+        assert self._text_search(store, "activated", query_language=SIMPLE) == {simple}
+
+    def test_fts_default_counts_each_entry_once(self, store):
+        """A word that parses the same in several languages doesn't inflate an entry's score."""
+        for lang in ("english", "german", SIMPLE):
+            self._add_text(store, "sensor", lang)
+        results = store.semantic_search(
+            TEST_OWNER, embedding=self._vec(768, 0), model="m", query_text="sensor"
+        )
+        assert len(results) == 3
+        assert max(score for _, score in results) == pytest.approx(1 / 61)
 
     def test_fts_default_stays_within_owner_and_filters(self, store):
         """The per-language queries don't widen the owner or source filters."""

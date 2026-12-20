@@ -1458,9 +1458,11 @@ async def search(
     Combines with filters: source, tags, entry_type, since, until.
     Returns entries sorted by relevance with similarity scores.
     Requires an embedding provider (AWARENESS_EMBEDDING_PROVIDER env var).
-    language: rarely needed. By default, exact-word matching uses each entry's own
-    language, so 'activated' also finds 'activate'. An ISO 639-1 code (e.g., 'en')
-    parses the query in that language only; 'simple' turns word-form matching off.
+    language: rarely needed. By default the query is stemmed in each entry's own
+    language, so 'activated' finds 'activate' in entries with a detected language.
+    A supported ISO 639-1 code (e.g., 'en') stems the query in that language only;
+    unsupported codes are ignored. 'simple' doesn't stem the query, so it's mainly
+    for entries with no detected language.
     mode: omit for full entries, 'list' for metadata only + similarity."""
     from .language import iso_to_regconfig
 
