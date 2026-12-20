@@ -17,7 +17,7 @@
    {{where}} — conditional WHERE clauses (e.owner_id, e.deleted IS NULL,
                optionally AND e.type/source/tags/updated filters)
    Params (positional):
-     1: query_vector (vector_hits distance)
+     1: query_vector (vector_hits distance; NULL = words only, no vector branch)
      2: model        (embedding model name)
      3: [...filter params from {{where}}, for vector_hits]
      4: query_language (regconfig for plainto_tsquery; NULL = each entry's own)
@@ -44,6 +44,7 @@ WITH vector_hits AS (
     JOIN embeddings emb ON e.id = emb.entry_id AND emb.model = %s
     WHERE {where}
   ) d
+  WHERE distance IS NOT NULL
   ORDER BY distance
   LIMIT 50
 ),

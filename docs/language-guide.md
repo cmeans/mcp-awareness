@@ -393,7 +393,7 @@ search(query="NAS server basement", mode="list", limit=5, min_similarity=0.5)
 | Cross-language query (e.g., French → English) | ✓ strong | ✗ miss | Vector carries the match; still works |
 | Rare identifier or exact term | ✗ weak | ✓ strong | FTS rescues the match |
 | Long document (>500 chars) | ✗ partial (first 500 chars embedded) | ✓ full text indexed | FTS rescues buried terms |
-| No embedding provider configured | ✗ skipped | ✓ only branch | FTS-only mode, still functional |
+| Embeddings unavailable (no provider configured, or Ollama is down) | ✗ skipped | ✓ only branch | Word matches only; the reply has a `degraded` object |
 
 **Graceful degradation:** if no embedding provider is configured,
 search runs FTS only. If an entry has no embedding (new entry,

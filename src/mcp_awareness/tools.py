@@ -1458,7 +1458,8 @@ async def search(
     about 401k, pension, financial goals — even if not tagged that way.
     Combines with filters: source, tags, entry_type, since, until.
     Returns entries sorted by relevance with similarity scores.
-    Requires an embedding provider (AWARENESS_EMBEDDING_PROVIDER env var).
+    If embeddings are unavailable, results match by words only and the reply has a
+    'degraded' object: search again later, or use different words.
     language: rarely needed. By default the query is stemmed in each entry's own
     language, so 'activated' finds 'activate' in entries with a detected language.
     A supported ISO 639-1 code (e.g., 'en') stems the query in that language only;
@@ -1497,20 +1498,13 @@ async def search(
             value=str(min_similarity),
         )
     provider = _srv._get_embedding_provider()
-    if not provider.is_available():
-        _error_response(
-            "unavailable",
-            "Semantic search requires an embedding provider. "
-            "Set AWARENESS_EMBEDDING_PROVIDER=ollama and ensure Ollama is running.",
-            retryable=True,
-        )
-    # Generate query embedding
-    try:
-        vectors = provider.embed([query])
-        if not vectors:
-            _error_response("unavailable", "Failed to generate query embedding", retryable=True)
-    except Exception as exc:
-        _error_response("unavailable", f"Embedding error: {exc}", retryable=True)
+    embedding: list[float] | None = None
+    if provider.is_available():
+        try:
+            vectors = provider.embed([query])
+            embedding = vectors[0] if vectors else None
+        except Exception:
+            logger.warning("Query embedding failed; searching by words only", exc_info=True)
 
     min_cosine = (
         _srv.SEARCH_MIN_SIMILARITY.get(provider.model_name)
@@ -1519,7 +1513,7 @@ async def search(
     )
     results = _srv.store.hybrid_search(
         _srv._owner_id(),
-        embedding=vectors[0],
+        embedding=embedding,
         model=provider.model_name,
         query_text=query,
         query_language=query_language,
@@ -1545,6 +1539,13 @@ async def search(
             "min_similarity": min_cosine,
             "removed": results.removed,
             "best_removed": results.best_removed,
+        }
+    if embedding is None:
+        page["degraded"] = {
+            "reason": "embeddings_unavailable",
+            "message": "Matched by words only, not by meaning, so related entries may be "
+            "missing. No result has a cosine_similarity, and a min_similarity cutoff "
+            "drops them all.",
         }
     return json.dumps(page, indent=2)
 
