@@ -48,9 +48,8 @@ leading digits, owner IDs equal to a reserved-looking literal).
 - Entry payloads are held constant (trivial ``description`` only).
   Entry-content fuzzing is out of scope for R4 — a separate tracker
   can cover payload-shape property tests if desired.
-- ``semantic_search`` fuzz is deliberately deferred: it requires the
-  embedding provider to be live, which would make the test
-  environment-dependent. Covered by example-based tests already.
+- ``semantic_search`` fuzz is deliberately deferred. Covered by
+  example-based tests already.
 
 ## Meta-verification (what these tests catch when both defenses drop)
 

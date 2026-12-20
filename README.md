@@ -302,7 +302,7 @@ The server exposes 32 MCP tools. Clients that support MCP resources also get 6 r
 | `get_unread` | Entries with zero reads. Cleanup candidates or missed knowledge. |
 | `get_activity` | Combined read + action feed, chronological. |
 | `get_related` | Bidirectional entry relationships — entries referenced via `related_ids` and entries that reference the given entry. |
-| `search` | Hybrid search — finds entries by meaning (vector) and by exact terms (FTS), fused via Reciprocal Rank Fusion. Combines with tag/source/type/date/language filters. Optional `min_similarity` drops weak matches. Requires embedding provider for vector branch; FTS works without it. |
+| `search` | Hybrid search — finds entries by meaning (vector) and by exact terms (FTS), fused via Reciprocal Rank Fusion. Combines with tag/source/type/date filters. Optional `min_similarity` drops weak matches. The vector branch needs an embedding provider; without one, results match by words only and the reply says so (`degraded`). |
 | `semantic_search` | Deprecated alias for `search`. Will be removed in a future release. |
 
 ### Write tools

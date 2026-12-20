@@ -29,12 +29,13 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from datetime import timedelta
 from typing import Any, Literal
 
 from . import server as _srv
 from .collator import generate_briefing
-from .embeddings import compose_embedding_text, text_hash
+from .embeddings import EmbeddingProvider, compose_embedding_text, text_hash
 from .helpers import (
     DEFAULT_QUERY_LIMIT,
     VALID_ALERT_LEVELS,
@@ -1437,6 +1438,28 @@ async def update_intention(
     return json.dumps({"status": "ok", "id": entry_id})
 
 
+def _embed_query(provider: EmbeddingProvider, query: str) -> list[float] | None:
+    """Embed a search query, or return None (and log why) if that isn't possible."""
+    if not provider.is_available():
+        logger.warning(
+            "Embedding model %s is unavailable; searching by words only", provider.model_name
+        )
+        return None
+    try:
+        vector = provider.embed([query])[0]
+        if len(vector) == provider.dimensions and all(math.isfinite(v) for v in vector):
+            return vector
+        logger.warning(
+            "Query embedding is unusable (%d values; AWARENESS_EMBEDDING_DIMENSIONS is %d); "
+            "searching by words only",
+            len(vector),
+            provider.dimensions,
+        )
+    except Exception:
+        logger.warning("Query embedding failed; searching by words only", exc_info=True)
+    return None
+
+
 @_srv.mcp.tool()
 @_timed
 async def search(
@@ -1458,7 +1481,8 @@ async def search(
     about 401k, pension, financial goals — even if not tagged that way.
     Combines with filters: source, tags, entry_type, since, until.
     Returns entries sorted by relevance with similarity scores.
-    Requires an embedding provider (AWARENESS_EMBEDDING_PROVIDER env var).
+    If the query can't be embedded, results match by words only and the reply has a
+    'degraded' object that says why: try other words, without min_similarity.
     language: rarely needed. By default the query is stemmed in each entry's own
     language, so 'activated' finds 'activate' in entries with a detected language.
     A supported ISO 639-1 code (e.g., 'en') stems the query in that language only;
@@ -1467,7 +1491,7 @@ async def search(
     mode: omit for full entries, 'list' for metadata only + scores.
     Scores: 'similarity' only ranks results within one search. 'cosine_similarity'
     says how close the meaning is (1 = same); it's missing if the entry has no
-    embedding yet.
+    embedding yet or the reply is 'degraded'.
     min_similarity: optional relevance cutoff, off by default. Drops every result whose
     cosine_similarity (not 'similarity') is below it or missing. Pass a number from 0
     to 1, or 'default' for the server's configured cutoff.
@@ -1497,20 +1521,8 @@ async def search(
             value=str(min_similarity),
         )
     provider = _srv._get_embedding_provider()
-    if not provider.is_available():
-        _error_response(
-            "unavailable",
-            "Semantic search requires an embedding provider. "
-            "Set AWARENESS_EMBEDDING_PROVIDER=ollama and ensure Ollama is running.",
-            retryable=True,
-        )
-    # Generate query embedding
-    try:
-        vectors = provider.embed([query])
-        if not vectors:
-            _error_response("unavailable", "Failed to generate query embedding", retryable=True)
-    except Exception as exc:
-        _error_response("unavailable", f"Embedding error: {exc}", retryable=True)
+    configured = bool(provider.model_name)
+    embedding = _embed_query(provider, query) if configured else None
 
     min_cosine = (
         _srv.SEARCH_MIN_SIMILARITY.get(provider.model_name)
@@ -1519,7 +1531,7 @@ async def search(
     )
     results = _srv.store.hybrid_search(
         _srv._owner_id(),
-        embedding=vectors[0],
+        embedding=embedding,
         model=provider.model_name,
         query_text=query,
         query_language=query_language,
@@ -1545,6 +1557,17 @@ async def search(
             "min_similarity": min_cosine,
             "removed": results.removed,
             "best_removed": results.best_removed,
+        }
+    if embedding is None:
+        page["degraded"] = {
+            "reason": "embeddings_unavailable" if configured else "embeddings_not_configured",
+            "message": "Matched by words only, not by meaning, so related entries may be "
+            "missing. No result has a cosine_similarity, so a cutoff drops them all. "
+            + (
+                "This may be temporary: try again later."
+                if configured
+                else "This server has no embedding provider, so retrying won't change that."
+            ),
         }
     return json.dumps(page, indent=2)
 

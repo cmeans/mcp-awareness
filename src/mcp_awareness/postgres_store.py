@@ -1298,7 +1298,7 @@ class PostgresStore:
     def hybrid_search(
         self,
         owner_id: str,
-        embedding: list[float],
+        embedding: list[float] | None,
         model: str,
         query_text: str = "",
         query_language: str | None = None,
@@ -1313,13 +1313,16 @@ class PostgresStore:
         """Hybrid search: vector + FTS fused via Reciprocal Rank Fusion.
 
         Hits are sorted by fused relevance (RRF score).
+        embedding=None searches by words only: no hit has a cosine.
         query_language is a regconfig for parsing query_text; None parses it
         in each entry's own language.
         min_cosine drops every hit whose cosine (to 4 decimals) is below it or
         unknown, full-text matches included.
         Either branch may return zero rows — the CTE degrades gracefully.
         """
-        vector_literal = "[" + ",".join(str(v) for v in embedding) + "]"
+        vector_literal = (
+            None if embedding is None else "[" + ",".join(str(v) for v in embedding) + "]"
+        )
 
         # Build WHERE clauses shared by both CTE branches
         clauses: list[psql.SQL] = [
