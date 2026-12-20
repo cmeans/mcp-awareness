@@ -38,6 +38,7 @@ COPY seed-demo.sql seed_demo.py ./
 
 RUN uv pip install --system --no-cache . \
     && python -m pip uninstall --yes --root-user-action=ignore pip \
+    && rm -r "$(python -c 'import ensurepip; print(ensurepip.__path__[0])')" \
     && useradd --system --no-create-home awareness \
     && mkdir -p /app/data \
     && chown -R awareness:awareness /app
