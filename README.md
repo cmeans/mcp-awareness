@@ -264,8 +264,11 @@ See the [Auth Setup Guide](docs/auth-setup.md) for complete configuration instru
 
 ### Development
 
+Development uses [uv](https://docs.astral.sh/uv/getting-started/installation/), which installs the versions pinned in `uv.lock`.
+
 ```bash
-pip install -e ".[dev]"    # install with dev dependencies
+uv sync --locked --extra dev    # install the locked versions, with dev dependencies, into .venv
+source .venv/bin/activate
 python -m pytest tests/    # run tests
 ruff check src/ tests/     # lint
 mypy src/mcp_awareness/    # type check

@@ -24,10 +24,17 @@
 version: 2
 
 updates:
-  # Python — runtime and dev dependencies declared in pyproject.toml.
-  # Split production vs development so a noisy dev-tool bump (ruff, mypy)
+  # Python — runtime and dev dependencies declared in pyproject.toml and
+  # pinned in uv.lock. The "uv" ecosystem updates both files in one PR; the
+  # image, the deploy and CI install with `--locked`, which fails on a PR that
+  # changes pyproject.toml without uv.lock (what the "pip" ecosystem did).
+  # Split dev tools from the rest so a noisy dev-tool bump (ruff, mypy)
   # doesn't land in the same PR as a runtime-critical bump (psycopg, mcp).
-  - package-ecosystem: "pip"
+  # Groups use name patterns, not `dependency-type`, which GitHub documents
+  # for the pip ecosystem but not for uv. A dependency joins the first group
+  # that matches it, so the dev-tools group comes first and "*" catches the
+  # rest.
+  - package-ecosystem: "uv"
     directory: "/"
     schedule:
       interval: "weekly"
@@ -44,15 +51,26 @@ updates:
       prefix: "chore"
       include: "scope"
     groups:
-      python-production:
+      python-development:
         applies-to: version-updates
-        dependency-type: "production"
+        patterns:
+          - "ruff"
+          - "mypy*"
+          - "pytest*"
+          - "coverage"
+          - "hypothesis"
+          - "testcontainers"
+          - "pre-commit"
+          - "types-*"
+          - "hatchling"
+          - "editables"
         update-types:
           - "minor"
           - "patch"
-      python-development:
+      python-production:
         applies-to: version-updates
-        dependency-type: "development"
+        patterns:
+          - "*"
         update-types:
           - "minor"
           - "patch"
@@ -81,7 +99,9 @@ updates:
           - "*"
 
   # Docker — base image in the repo's Dockerfile.
-  # One file, typically one image; no grouping needed.
+  # The Dockerfile's images: the python base and the uv tag, which also
+  # sets the uv version for CI and the holodeck deploy (scripts/uv-version.sh).
+  # No grouping needed.
   - package-ecosystem: "docker"
     directory: "/"
     schedule:

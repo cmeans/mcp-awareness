@@ -68,7 +68,9 @@ enable_node() {
 update_node() {
     local ip="$1"
     echo "  Updating ${ip}..."
-    ssh "root@${ip}" 'cd /opt/mcp-awareness && sudo -u awareness git pull origin main && sudo -u awareness venv/bin/pip install -e . -q && systemctl restart mcp-awareness'
+    # install-locked.sh comes from the commit just pulled, and installs the
+    # dependency versions pinned in that commit's uv.lock.
+    ssh "root@${ip}" 'cd /opt/mcp-awareness && sudo -u awareness git pull origin main && sudo -u awareness scripts/holodeck/install-locked.sh /opt/mcp-awareness && systemctl restart mcp-awareness'
 }
 
 wait_healthy() {

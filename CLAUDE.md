@@ -24,7 +24,7 @@ Every PR that changes functionality must include:
     ## QA
 
     ### Prerequisites
-    - `pip install -e ".[dev]"`
+    - `uv sync --locked --extra dev`
     - Deploy to test instance on alternate port (`AWARENESS_PORT=8421`)
 
     ### Manual tests (via MCP tools)
@@ -71,7 +71,8 @@ Released versions stay as they are.
 ## Build & Test
 
 ```bash
-pip install -e ".[dev]"   # install with dev dependencies (ruff, mypy, pytest, pytest-cov)
+uv sync --locked --extra dev   # install uv.lock's versions with dev dependencies (ruff, mypy, pytest, pytest-cov) into .venv
+source .venv/bin/activate      # or prefix the commands below with `uv run`
 python -m pytest tests/   # run all tests (requires Docker — testcontainers spins up Postgres)
 python -m pytest tests/test_collator.py::TestIsSuppressed::test_escalation_override_breaks_through  # single test
 ruff check src/ tests/    # lint

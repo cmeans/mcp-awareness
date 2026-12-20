@@ -14,6 +14,24 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+# uv, at the version used everywhere: this image, CI (setup-uv) and the holodeck deploy
+# (scripts/holodeck/install-locked.sh) all read it from this tag, through
+# scripts/uv-version.sh. Dependabot updates it.
+FROM ghcr.io/astral-sh/uv:0.14.0 AS uv
+
+# Build the wheel with the hatchling version in uv.lock (the `build` group), without build
+# isolation, so a new hatchling release can't change or break the build (#432). Only the
+# wheel leaves this stage.
+FROM python:3.13-slim AS build
+COPY --from=uv /uv /usr/local/bin/uv
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+WORKDIR /src
+COPY pyproject.toml uv.lock README.md ./
+COPY src/ src/
+RUN uv export --locked --only-group build --no-emit-project \
+        | uv pip install --system --no-cache --require-hashes -r - \
+    && uv build --wheel --no-build-isolation --python /usr/local/bin/python --out-dir /dist
+
 FROM python:3.13-slim
 
 LABEL org.opencontainers.image.title="mcp-awareness"
@@ -27,7 +45,7 @@ LABEL org.opencontainers.image.vendor="Chris Means"
 
 WORKDIR /app
 
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+COPY --from=uv /uv /usr/local/bin/uv
 
 COPY pyproject.toml uv.lock README.md ./
 COPY src/ src/
@@ -36,9 +54,20 @@ COPY alembic/ alembic/
 COPY docker-entrypoint.sh ./
 COPY seed-demo.sql seed_demo.py ./
 
+# pipefail makes the build fail if uv export fails, instead of installing nothing from it.
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
+# The runtime dependencies come from uv.lock, with the hashes it records, so the image runs
+# the versions CI tested and a rebuild of the same commit installs the same versions.
+# --locked fails the build if uv.lock is out of date with pyproject.toml instead of
+# re-resolving. The project is installed from the wheel built above, with --no-deps, so
+# nothing is resolved or downloaded outside uv.lock.
 # pip is removed because the app is installed with uv, and the packages bundled in pip fail
 # the image scan. ensurepip holds a second copy of pip, which the scan doesn't report.
-RUN uv pip install --system --no-cache . \
+RUN --mount=type=bind,from=build,source=/dist,target=/tmp/dist \
+    uv export --locked --no-dev --no-emit-project \
+        | uv pip install --system --no-cache --require-hashes -r - \
+    && uv pip install --system --no-cache --no-deps /tmp/dist/*.whl \
     && python -m pip uninstall --yes --root-user-action=ignore pip \
     && rm -r "$(python -c 'import ensurepip; print(ensurepip.__path__[0])')" \
     && useradd --system --no-create-home awareness \
