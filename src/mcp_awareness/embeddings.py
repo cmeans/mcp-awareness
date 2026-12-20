@@ -158,7 +158,9 @@ class OllamaEmbedding:
             models = [m.get("name", "") for m in data.get("models", [])]
             # Ollama model names may include :latest suffix
             return any(m == self._model or m.startswith(f"{self._model}:") for m in models)
-        except (urllib.error.URLError, OSError, ValueError, KeyError):
+        except Exception:
+            # Not only connection errors: a half-working Ollama can send a truncated
+            # or malformed reply, and callers rely on a plain False.
             return False
 
 

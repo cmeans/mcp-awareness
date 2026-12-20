@@ -527,8 +527,7 @@ class TestRLSFixtureGuardrail:
 # that would filter a row leaking through a dropped or broken WHERE clause.
 #
 # Deliberately out of scope for R1:
-# * `semantic_search` — needs an embedding provider; covered by a separate
-#   harness in a follow-on issue.
+# * `semantic_search` — covered by a separate harness in a follow-on issue.
 # * `log_read` / `log_action` — already exercised in TestRLSReads /
 #   TestRLSActions above; would be duplicative here.
 

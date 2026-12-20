@@ -56,6 +56,7 @@ from .helpers import (  # noqa: F401 — re-exports for backward compat
     _parse_entry_type,
     _timed,
     _validate_pagination,
+    parse_min_similarity,
 )
 from .postgres_store import PostgresStore
 from .schema import Entry, EntryType, now_utc
@@ -112,6 +113,8 @@ EMBEDDING_PROVIDER = os.environ.get("AWARENESS_EMBEDDING_PROVIDER", "")
 EMBEDDING_MODEL = os.environ.get("AWARENESS_EMBEDDING_MODEL", "granite-embedding:278m")
 OLLAMA_URL = os.environ.get("AWARENESS_OLLAMA_URL", "http://ollama:11434")
 EMBEDDING_DIMENSIONS = int(os.environ.get("AWARENESS_EMBEDDING_DIMENSIONS", "768"))
+# Threshold used by search(min_similarity="default"), per embedding model
+SEARCH_MIN_SIMILARITY = parse_min_similarity(os.environ.get("AWARENESS_SEARCH_MIN_SIMILARITY", ""))
 
 # Stateless HTTP — no MCP session tracking, fresh transport per request.
 # Eliminates session drop/409 issues. Recommended for production since

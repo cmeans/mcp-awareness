@@ -1,33 +1,62 @@
 /* name: semantic_search */
 /* mode: templated */
-/* Hybrid retrieval: fuse vector (HNSW) and lexical (FTS/GIN) results via
+/* Hybrid retrieval: fuse vector (exact scan) and lexical (FTS/GIN) results via
    Reciprocal Rank Fusion (k=60).  Either branch may be empty — an empty
    branch contributes zero rows to the UNION ALL, so the query gracefully
    degrades to vector-only or FTS-only depending on what's available.
+   The vector branch scans exactly, on purpose: "+ 0" keeps the planner off the
+   HNSW index.  An HNSW scan is approximate and applies the filters only after it
+   has picked about hnsw.ef_search candidates, so it dropped the closest entries
+   and sometimes returned no rows at all (#426).  The cost usually grows with the
+   number of embeddings that pass the filters.
+   The lexical branch parses the query once per language, because a tsv holds
+   words stemmed in its own entry's language (#427).  queries holds one parsed
+   query per language among the owner's entries, so that each can use the GIN
+   index; calling plainto_tsquery(e.language, ...) per row could not.  An
+   explicit query_language replaces the entry's language in every one.
    {{where}} — conditional WHERE clauses (e.owner_id, e.deleted IS NULL,
                optionally AND e.type/source/tags/updated filters)
    Params (positional):
-     1: query_vector (vector_hits similarity)
+     1: query_vector (vector_hits distance; NULL = words only, no vector branch)
      2: model        (embedding model name)
-     3: query_vector (vector_hits ORDER BY)
-     4: query_language (regconfig for plainto_tsquery)
+     3: [...filter params from {{where}}, for vector_hits]
+     4: query_language (regconfig for plainto_tsquery; NULL = each entry's own)
      5: query_text     (text for plainto_tsquery)
-     6: [...filter params from {{where}} — duplicated for both CTEs]
-     7: limit
+     6: owner_id       (languages to parse the query in)
+     7: [...filter params from {{where}}, for lexical_hits]
+     8: query_vector (cosine of each hit)
+     9: model        (embedding model name)
+    10: min_cosine   (NULL = no gate)
+    11: min_cosine
+    12: limit
+   Each hit carries its raw cosine, whichever branch found it; it's NULL if the
+   entry has no embedding for the model.  It's rounded here, so the score a
+   caller sees is the one the gate compares.  With min_cosine, hits that pass sort
+   first, so the limit can't be used up by hits that don't.  Those still come
+   back if there's room (passes = false), for the caller to drop: without them,
+   an empty result couldn't say how many were removed.
 */
 WITH vector_hits AS (
-  SELECT e.id, ROW_NUMBER() OVER (ORDER BY emb.embedding <=> %s::vector) AS rnk
-  FROM entries e
-  JOIN embeddings emb ON e.id = emb.entry_id AND emb.model = %s
-  WHERE {where}
-  ORDER BY emb.embedding <=> %s::vector
+  SELECT id, ROW_NUMBER() OVER (ORDER BY distance) AS rnk
+  FROM (
+    SELECT e.id, (emb.embedding <=> %s::vector) + 0 AS distance
+    FROM entries e
+    JOIN embeddings emb ON e.id = emb.entry_id AND emb.model = %s
+    WHERE {where}
+  ) d
+  WHERE distance IS NOT NULL
+  ORDER BY distance
   LIMIT 50
 ),
+queries AS MATERIALIZED (
+  SELECT language, plainto_tsquery(COALESCE(%s::regconfig, language), %s) AS q
+  FROM (SELECT DISTINCT language FROM entries WHERE owner_id = %s) l
+),
 lexical_hits AS (
-  SELECT e.id, ROW_NUMBER() OVER (ORDER BY ts_rank_cd(e.tsv, q) DESC) AS rnk
-  FROM entries e, plainto_tsquery(%s::regconfig, %s) q
-  WHERE e.tsv @@ q AND {where}
-  ORDER BY ts_rank_cd(e.tsv, q) DESC
+  SELECT e.id, ROW_NUMBER() OVER (ORDER BY ts_rank_cd(e.tsv, queries.q) DESC) AS rnk
+  FROM queries JOIN entries e ON e.language = queries.language AND e.tsv @@ queries.q
+  WHERE {where}
+  ORDER BY ts_rank_cd(e.tsv, queries.q) DESC
   LIMIT 50
 ),
 fused AS (
@@ -38,8 +67,25 @@ fused AS (
     SELECT id, rnk FROM lexical_hits
   ) r
   GROUP BY id
+),
+scored AS (
+  SELECT f.id, f.score,
+         ROUND(NULLIF(1 - (emb.embedding <=> %s::vector), 'NaN'::float8)::numeric, 4)::float8
+           AS cosine
+  FROM fused f LEFT JOIN embeddings emb ON emb.entry_id = f.id AND emb.model = %s
+),
+gated AS (
+  SELECT id, score, cosine,
+         %s::float8 IS NULL OR COALESCE(cosine >= %s::float8, false) AS passes
+  FROM scored
+),
+counted AS (
+  SELECT id, score, cosine, passes,
+         COUNT(*) FILTER (WHERE NOT passes) OVER () AS removed,
+         MAX(cosine) FILTER (WHERE NOT passes) OVER () AS best_removed
+  FROM gated
 )
-SELECT e.*, f.score AS similarity
-FROM fused f JOIN entries e ON e.id = f.id
-ORDER BY f.score DESC
+SELECT e.*, c.score AS similarity, c.cosine, c.passes, c.removed, c.best_removed
+FROM counted c JOIN entries e ON e.id = c.id
+ORDER BY c.passes DESC, c.score DESC
 LIMIT %s

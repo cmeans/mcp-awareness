@@ -21,15 +21,17 @@ from __future__ import annotations
 import json
 import os
 import threading
-from typing import ClassVar
+from typing import Any, ClassVar
 
 import psycopg
 import pytest
 from mcp.server.fastmcp.exceptions import ToolError
+from mcp.server.fastmcp.tools import Tool
 from psycopg import sql as psql
 
 from mcp_awareness import server as server_mod
 from mcp_awareness.embeddings import OllamaEmbedding
+from mcp_awareness.helpers import parse_min_similarity
 from mcp_awareness.language import SIMPLE
 from mcp_awareness.postgres_store import PostgresStore
 from mcp_awareness.schema import Entry, EntryType, make_id, now_utc
@@ -1080,16 +1082,10 @@ class TestInvalidEntryType:
     @pytest.mark.anyio
     async def test_semantic_search_limit_clamped(self) -> None:
         """Limit is clamped to 1-100 range — no unbounded queries."""
-        # Limit=0 or negative should be clamped to 1, limit>100 to 100.
-        # The tool raises ToolError about missing embedding provider (expected in test),
-        # but the limit clamping happens before that check.
-        with pytest.raises(ToolError) as exc_info:
-            await server_mod.semantic_search(query="test", limit=999)
-        body = _parse_tool_error(exc_info)
-        # If we got here without crashing, the clamp worked.
-        # Error about embedding provider is expected in test environment.
-        assert body["error"]["code"] == "unavailable"
-        assert "embedding" in body["error"]["message"].lower()
+        page = json.loads(await server_mod.semantic_search(query="test", limit=999))
+        assert page["limit"] == 100
+        page = json.loads(await server_mod.semantic_search(query="test", limit=0))
+        assert page["limit"] == 1
 
 
 class TestSuppressAlertTagsNotDuplicated:
@@ -2881,6 +2877,40 @@ class TestCreatedFilters:
 # ---------------------------------------------------------------------------
 
 
+class TestParseMinSimilarity:
+    """AWARENESS_SEARCH_MIN_SIMILARITY parsing."""
+
+    def test_valid(self) -> None:
+        assert parse_min_similarity("") == {}
+        assert parse_min_similarity("granite-embedding:278m=0.45, hf.co/a/b:q4 = 0.6,") == {
+            "granite-embedding:278m": 0.45,
+            "hf.co/a/b:q4": 0.6,
+        }
+
+    @pytest.mark.parametrize("raw", ["0.45", "=0.45", "m=", "m=high", "m=1.5", "m=-1", "m=nan"])
+    def test_bad_entry_stops_startup(self, raw) -> None:
+        with pytest.raises(ValueError, match="AWARENESS_SEARCH_MIN_SIMILARITY"):
+            parse_min_similarity(raw)
+
+
+def test_min_similarity_is_read_from_the_environment() -> None:
+    """The documented variable name fills SEARCH_MIN_SIMILARITY at startup."""
+    import os
+    import subprocess
+    import sys
+
+    # A separate process: reloading server here would leave it with no tools.
+    code = "from mcp_awareness import server; print(server.SEARCH_MIN_SIMILARITY)"
+    out = subprocess.run(
+        [sys.executable, "-c", code],
+        env={**os.environ, "AWARENESS_SEARCH_MIN_SIMILARITY": "m=0.5"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert out.stdout.strip() == "{'m': 0.5}"
+
+
 class TestSemanticSearchTool:
     """Tests for the semantic_search tool.
 
@@ -2893,59 +2923,70 @@ class TestSemanticSearchTool:
         v[axis] = 1.0
         return v
 
-    @pytest.mark.anyio
-    async def test_no_provider_returns_error(self, monkeypatch) -> None:
-        """When no embedding provider is configured, raises ToolError."""
+    @staticmethod
+    def _broken_provider(kind: str) -> Any:
+        """An embedding provider that can't embed the query, in each way that can happen."""
         from mcp_awareness.embeddings import NullEmbedding
 
-        monkeypatch.setattr(server_mod, "_embedding_provider", NullEmbedding())
-        with pytest.raises(ToolError) as exc_info:
-            await server_mod.semantic_search(query="test")
-        body = _parse_tool_error(exc_info)
-        assert body["error"]["code"] == "unavailable"
-        assert "embedding provider" in body["error"]["message"].lower()
-
-    @pytest.mark.anyio
-    async def test_embed_returns_empty(self, monkeypatch) -> None:
-        """When embed returns empty list, raises ToolError."""
-
-        class EmptyProvider:
+        class Broken:
             model_name = "mock"
             dimensions = 768
 
             def embed(self, texts: list[str]) -> list[list[float]]:
-                return []
+                if kind == "raises":
+                    raise ConnectionError("http://ollama.internal:11434 refused")
+                good = [1.0] + [0.0] * 767
+                bad: dict[str, list[list[float]]] = {
+                    "empty": [],
+                    "short": [[1.0, 0.0, 0.0]],
+                    "nan": [[float("nan")] * 768],
+                }
+                return bad.get(kind, [good])
 
             def is_available(self) -> bool:
-                return True
+                return kind != "down"
 
-        monkeypatch.setattr(server_mod, "_embedding_provider", EmptyProvider())
-        with pytest.raises(ToolError) as exc_info:
-            await server_mod.semantic_search(query="test")
-        body = _parse_tool_error(exc_info)
-        assert body["error"]["code"] == "unavailable"
-        assert "failed" in body["error"]["message"].lower()
+        return NullEmbedding() if kind == "none" else Broken()
 
     @pytest.mark.anyio
-    async def test_embed_raises_exception(self, monkeypatch) -> None:
-        """When embed raises, raises ToolError with message."""
+    @pytest.mark.parametrize("kind", ["none", "down", "empty", "raises", "short", "nan"])
+    async def test_search_without_embeddings_matches_words(self, monkeypatch, caplog, kind) -> None:
+        """Without a query embedding, search returns word matches only, and says so (#440)."""
+        monkeypatch.setattr(server_mod, "_embedding_provider", self._mock_provider())
+        self._add_scored([0.9])
+        await server_mod.remember(
+            source="words", tags=["words"], description="The hallway sensors need new batteries"
+        )
+        monkeypatch.setattr(server_mod, "_embedding_provider", self._broken_provider(kind))
+        caplog.clear()
+        page = json.loads(await server_mod.search(query="sensor battery"))
+        assert [e["source"] for e in page["entries"]] == ["words"]
+        assert "cosine_similarity" not in page["entries"][0]
+        configured = kind != "none"
+        assert page["degraded"]["reason"] == (
+            "embeddings_unavailable" if configured else "embeddings_not_configured"
+        )
+        assert "ollama.internal" not in json.dumps(page)
+        # An operator can see an outage in the log; a server without a provider isn't one.
+        assert ("searching by words only" in caplog.text) is configured
 
-        class FailingProvider:
-            model_name = "mock"
-            dimensions = 768
+    @pytest.mark.anyio
+    async def test_search_without_embeddings_and_a_cutoff(self, monkeypatch) -> None:
+        """Nothing can be scored, so a cutoff drops every word match and the reply shows why."""
+        await server_mod.remember(
+            source="words", tags=["words"], description="The hallway sensors need new batteries"
+        )
+        monkeypatch.setattr(server_mod, "_embedding_provider", self._broken_provider("down"))
+        page = json.loads(await server_mod.search(query="sensor battery", min_similarity=0.5))
+        assert page["entries"] == []
+        assert page["gate"] == {"min_similarity": 0.5, "removed": 1, "best_removed": None}
+        assert page["degraded"]["reason"] == "embeddings_unavailable"
 
-            def embed(self, texts: list[str]) -> list[list[float]]:
-                raise ConnectionError("Ollama down")
-
-            def is_available(self) -> bool:
-                return True
-
-        monkeypatch.setattr(server_mod, "_embedding_provider", FailingProvider())
-        with pytest.raises(ToolError) as exc_info:
-            await server_mod.semantic_search(query="test")
-        body = _parse_tool_error(exc_info)
-        assert body["error"]["code"] == "unavailable"
-        assert "Ollama down" in body["error"]["message"]
+    @pytest.mark.anyio
+    async def test_search_with_embeddings_is_not_degraded(self, monkeypatch) -> None:
+        monkeypatch.setattr(server_mod, "_embedding_provider", self._mock_provider())
+        self._add_scored([0.9])
+        assert "degraded" not in json.loads(await server_mod.search(query="zzz"))
 
     @pytest.mark.anyio
     async def test_search_with_mock_provider(self, monkeypatch) -> None:
@@ -2995,6 +3036,160 @@ class TestSemanticSearchTool:
         # RRF score: 1/(60+rnk) per branch, summed. Exact value depends on
         # how many branches match; just verify it's positive and reasonable.
         assert result[0]["similarity"] > 0
+
+    @staticmethod
+    def _add_english_pair() -> tuple[str, str]:
+        """Add a text match with no embedding, then a newer vector match; return their IDs."""
+        s = _store()
+        ids = []
+        for description in ("The activated sensors are running", "Something about cooking"):
+            entry = Entry(
+                id=make_id(),
+                type=EntryType.NOTE,
+                source="lang-test",
+                tags=["lang-test"],
+                created=now_utc(),
+                expires=None,
+                data={"description": description},
+                language="english",
+            )
+            s.add(TEST_OWNER, entry)
+            ids.append(entry.id)
+        s.upsert_embedding(
+            TEST_OWNER, ids[1], "mock", 768, "h1", TestSemanticSearchTool._vec(768, 0)
+        )
+        return ids[0], ids[1]
+
+    @staticmethod
+    def _mock_provider() -> object:
+        class MockProvider:
+            model_name = "mock"
+            dimensions = 768
+
+            def embed(self, texts: list[str]) -> list[list[float]]:
+                return [TestSemanticSearchTool._vec(768, 0) for _ in texts]
+
+            def is_available(self) -> bool:
+                return True
+
+        return MockProvider()
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize(
+        ("language", "found"),
+        [(None, True), ("en", True), ("ja", True), ("simple", False), (" Simple ", False)],
+    )
+    async def test_search_language(self, monkeypatch, language, found) -> None:
+        """Word forms match by default and for unknown codes, but not with 'simple' (#427)."""
+        monkeypatch.setattr(server_mod, "_embedding_provider", self._mock_provider())
+        text_id, _ = self._add_english_pair()
+        page = json.loads(await server_mod.search(query="activate sensor", language=language))
+        assert (text_id in [e["id"] for e in page["entries"]]) is found
+
+    def _add_scored(self, cosines: list[float]) -> list[str]:
+        """Add one embedded entry per cosine to the mock query vector; return their IDs."""
+        s = _store()
+        ids = []
+        for cosine in cosines:
+            entry = Entry(
+                id=make_id(),
+                type=EntryType.NOTE,
+                source="gate-test",
+                tags=["gate-test"],
+                created=now_utc(),
+                expires=None,
+                data={"description": f"cosine {cosine}"},
+            )
+            s.add(TEST_OWNER, entry)
+            vec = [0.0] * 768
+            vec[0], vec[1] = cosine, (1 - cosine**2) ** 0.5
+            s.upsert_embedding(TEST_OWNER, entry.id, "mock", 768, "h", vec)
+            ids.append(entry.id)
+        return ids
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize("mode", [None, "list"])
+    async def test_search_without_gate(self, monkeypatch, mode) -> None:
+        """By default results carry cosine_similarity, nothing is dropped, and no gate is shown."""
+        monkeypatch.setattr(server_mod, "_embedding_provider", self._mock_provider())
+        monkeypatch.setattr(server_mod, "SEARCH_MIN_SIMILARITY", {"mock": 0.9})
+        self._add_scored([0.8, 0.2])
+        page = json.loads(await server_mod.search(query="zzz", mode=mode))
+        assert [e["cosine_similarity"] for e in page["entries"]] == [0.8, 0.2]
+        assert [e["similarity"] for e in page["entries"]] == [0.0164, 0.0161]
+        assert "gate" not in page
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize("mode", [None, "list"])
+    async def test_search_gate_drops_weak_results(self, monkeypatch, mode) -> None:
+        """min_similarity compares with cosine_similarity and reports what it dropped."""
+        monkeypatch.setattr(server_mod, "_embedding_provider", self._mock_provider())
+        strong, _, _ = self._add_scored([0.8, 0.4, 0.2])
+        page = json.loads(await server_mod.search(query="zzz", min_similarity=0.5, mode=mode))
+        assert [e["id"] for e in page["entries"]] == [strong]
+        assert page["gate"] == {"min_similarity": 0.5, "removed": 2, "best_removed": 0.4}
+        assert page["has_more"] is False
+
+    @pytest.mark.anyio
+    async def test_search_gate_can_empty_the_result(self, monkeypatch) -> None:
+        """An empty gated result differs from one where nothing matched the filters."""
+        monkeypatch.setattr(server_mod, "_embedding_provider", self._mock_provider())
+        self._add_scored([0.4])
+        gated = json.loads(await server_mod.search(query="zzz", min_similarity=0.5))
+        assert gated["entries"] == []
+        assert gated["gate"]["removed"] == 1
+        absent = json.loads(
+            await server_mod.search(query="zzz", min_similarity=0.5, source="nowhere")
+        )
+        assert absent["entries"] == []
+        assert absent["gate"] == {"min_similarity": 0.5, "removed": 0, "best_removed": None}
+
+    @pytest.mark.anyio
+    async def test_search_gate_default_is_per_model(self, monkeypatch) -> None:
+        """'default' uses the current model's cutoff; without one, nothing is dropped."""
+        monkeypatch.setattr(server_mod, "_embedding_provider", self._mock_provider())
+        self._add_scored([0.8, 0.4])
+        monkeypatch.setattr(server_mod, "SEARCH_MIN_SIMILARITY", {"mock": 0.5, "other": 0.9})
+        page = json.loads(await server_mod.search(query="zzz", min_similarity="default"))
+        assert len(page["entries"]) == 1
+        assert page["gate"]["min_similarity"] == 0.5
+        monkeypatch.setattr(server_mod, "SEARCH_MIN_SIMILARITY", {"other": 0.9})
+        page = json.loads(await server_mod.semantic_search(query="zzz", min_similarity="default"))
+        assert len(page["entries"]) == 2
+        assert page["gate"] == {"min_similarity": None, "removed": 0, "best_removed": None}
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize("value", [-0.1, 1.5, float("nan")])
+    async def test_search_gate_rejects_bad_values(self, monkeypatch, value) -> None:
+        """min_similarity outside 0 to 1 is a structured error."""
+        monkeypatch.setattr(server_mod, "_embedding_provider", self._mock_provider())
+        with pytest.raises(ToolError) as exc_info:
+            await server_mod.search(query="zzz", min_similarity=value)
+        body = _parse_tool_error(exc_info)
+        assert body["error"]["code"] == "invalid_parameter"
+        assert body["error"]["param"] == "min_similarity"
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize("value", [0.5, "0.5", "default", 0, 1])
+    async def test_search_gate_accepts_values_over_mcp(self, monkeypatch, value) -> None:
+        """Numbers, numeric strings and 'default' pass the tool's input validation."""
+        monkeypatch.setattr(server_mod, "_embedding_provider", self._mock_provider())
+        monkeypatch.setattr(server_mod, "SEARCH_MIN_SIMILARITY", {"mock": 0.5})
+        # Not server_mod.mcp.call_tool: tests that reload the server leave it with no tools.
+        tool = Tool.from_function(server_mod.search)
+        gate = json.loads(await tool.run({"query": "x", "min_similarity": value}))["gate"]
+        assert gate["min_similarity"] == (0.5 if value == "default" else float(value))
+
+    @pytest.mark.anyio
+    async def test_hint_matches_word_forms(self, monkeypatch) -> None:
+        """get_knowledge's hint scores an entry that only full-text search can match (#427)."""
+        monkeypatch.setattr(server_mod, "_embedding_provider", self._mock_provider())
+        text_id, _ = self._add_english_pair()
+        page = json.loads(
+            await server_mod.get_knowledge(tags=["lang-test"], hint="activate sensor")
+        )
+        scores = {e["id"]: e.get("similarity") for e in page["entries"]}
+        assert scores[text_id] is not None
 
     @pytest.mark.anyio
     async def test_deprecated_semantic_search_delegates(self, monkeypatch) -> None:
