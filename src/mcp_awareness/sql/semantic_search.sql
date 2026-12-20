@@ -14,21 +14,27 @@
    query per language among the owner's entries, so that each can use the GIN
    index; calling plainto_tsquery(e.language, ...) per row could not.  An
    explicit query_language replaces the entry's language in every one.
+   Each branch keeps its branch_limit best rows: at least 50, and at least the
+   caller's limit, so a page can fill from one branch alone (#428).  The floor
+   of 50 keeps the gate's counts (removed, removed_word_matches) covering the
+   same candidates for small pages as they did before.
    {{where}} — conditional WHERE clauses (e.owner_id, e.deleted IS NULL,
-               optionally AND e.type/source/tags/updated filters)
+               optionally AND e.type/source/tags/updated/id filters)
    Params (positional):
      1: query_vector (vector_hits distance; NULL = words only, no vector branch)
      2: model        (embedding model name)
      3: [...filter params from {{where}}, for vector_hits]
-     4: query_language (regconfig for plainto_tsquery; NULL = each entry's own)
-     5: query_text     (text for plainto_tsquery)
-     6: owner_id       (languages to parse the query in)
-     7: [...filter params from {{where}}, for lexical_hits]
-     8: query_vector (cosine of each hit)
-     9: model        (embedding model name)
-    10: min_cosine   (NULL = no gate)
-    11: min_cosine
-    12: limit
+     4: branch_limit (rows the vector branch keeps)
+     5: query_language (regconfig for plainto_tsquery; NULL = each entry's own)
+     6: query_text     (text for plainto_tsquery)
+     7: owner_id       (languages to parse the query in)
+     8: [...filter params from {{where}}, for lexical_hits]
+     9: branch_limit (rows the lexical branch keeps)
+    10: query_vector (cosine of each hit)
+    11: model        (embedding model name)
+    12: min_cosine   (NULL = no gate)
+    13: min_cosine
+    14: limit
    Each hit carries its raw cosine, whichever branch found it; it's NULL if the
    entry has no embedding for the model.  It's rounded here, so the score a
    caller sees is the one the gate compares.  With min_cosine, hits that pass sort
@@ -47,7 +53,7 @@ WITH vector_hits AS (
   ) d
   WHERE distance IS NOT NULL
   ORDER BY distance
-  LIMIT 50
+  LIMIT %s
 ),
 queries AS MATERIALIZED (
   SELECT language, plainto_tsquery(COALESCE(%s::regconfig, language), %s) AS q
@@ -58,7 +64,7 @@ lexical_hits AS (
   FROM queries JOIN entries e ON e.language = queries.language AND e.tsv @@ queries.q
   WHERE {where}
   ORDER BY ts_rank_cd(e.tsv, queries.q) DESC
-  LIMIT 50
+  LIMIT %s
 ),
 fused AS (
   SELECT id, SUM(1.0 / (60 + rnk)) AS score, BOOL_OR(lexical) AS lexical

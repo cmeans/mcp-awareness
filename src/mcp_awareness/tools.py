@@ -224,9 +224,10 @@ async def get_knowledge(
     recorded, not when it was last modified.
     hint: natural language phrase to re-rank results by semantic similarity.
     Requires an embedding provider. Tag/source filters still apply — hint just
-    reorders the results so the most relevant appear first. Example:
-    get_knowledge(tags=["finance"], hint="retirement savings") returns all
-    finance entries but with retirement-related ones ranked first.
+    reorders the entries on the requested page (limit/offset) so the most
+    relevant appear first; it doesn't move entries between pages. Example:
+    get_knowledge(tags=["finance"], hint="retirement savings", limit=10) returns
+    the 10 newest finance entries, with the page's retirement-related ones first.
     mode: omit for full entries, 'list' for metadata only (id, type, source,
     description, tags, created, updated, read_count, last_read, plus short
     type-specific fields: goal/state for intentions, key/value/scope for
@@ -300,22 +301,23 @@ async def get_knowledge(
         hint_vec = (await _embed_query(provider, hint)).vector if provider.model_name else None
         if hint_vec is not None:
             try:
+                # Score exactly this page's entries, however many other
+                # entries would match the hint better (#428). The extra row
+                # fetched for has_more belongs to the next page: it stays last.
+                page_entries, next_page = entries[:limit], entries[limit:]
                 scored = _srv.store.semantic_search(
                     _srv._owner_id(),
                     embedding=hint_vec,
                     model=provider.model_name,
                     query_text=hint,
-                    source=source,
-                    tags=tags,
-                    entry_type=et,
-                    since=since_dt,
-                    until=until_dt,
-                    limit=len(entries) + 10,
+                    limit=len(page_entries),
+                    ids=[e.id for e in page_entries],
                 )
                 similarity_map = {e.id: s for e, s in scored}
                 # Re-sort: entries with embeddings by similarity (desc),
                 # entries without embeddings at the end
-                entries.sort(key=lambda e: similarity_map.get(e.id, -1.0), reverse=True)
+                page_entries.sort(key=lambda e: similarity_map.get(e.id, -1.0), reverse=True)
+                entries = page_entries + next_page
             except Exception:  # pragma: no cover
                 logger.debug("Hint re-ranking failed", exc_info=True)
 

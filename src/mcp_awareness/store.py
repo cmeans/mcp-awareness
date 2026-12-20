@@ -360,12 +360,15 @@ class Store(Protocol):
         until: datetime | None = None,
         limit: int = 10,
         min_cosine: float | None = None,
+        ids: list[str] | None = None,
     ) -> SearchResults:
         """Hybrid search: vector + FTS fused via RRF, with an optional relevance gate.
 
         embedding: None searches by words only, so no hit has a cosine.
         query_language: regconfig for query_text; None uses each entry's own language.
         min_cosine: drop hits whose cosine (to 4 decimals) is below it or unknown.
+        ids: search only these entries.
+        Returns up to limit hits, even when only one of the two branches finds them.
         """
         ...
 
@@ -382,6 +385,7 @@ class Store(Protocol):
         since: datetime | None = None,
         until: datetime | None = None,
         limit: int = 10,
+        ids: list[str] | None = None,
     ) -> list[tuple[Entry, float]]:
         """hybrid_search without the gate. Returns (entry, score) pairs."""
         ...

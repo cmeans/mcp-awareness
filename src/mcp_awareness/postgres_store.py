@@ -66,6 +66,9 @@ def _load_sql(name: str) -> str:
 # How long soft-deleted entries remain recoverable before auto-purge
 TRASH_RETENTION_DAYS = 30
 
+# Fewest rows each branch of hybrid_search keeps before fusing them
+_MIN_BRANCH_LIMIT = 50
+
 
 class PostgresStore:
     def __init__(
@@ -1333,6 +1336,7 @@ class PostgresStore:
         until: datetime | None = None,
         limit: int = 10,
         min_cosine: float | None = None,
+        ids: list[str] | None = None,
     ) -> SearchResults:
         """Hybrid search: vector + FTS fused via Reciprocal Rank Fusion.
 
@@ -1342,6 +1346,9 @@ class PostgresStore:
         in each entry's own language.
         min_cosine drops every hit whose cosine (to 4 decimals) is below it or
         unknown, full-text matches included.
+        ids, if given, limits the search to those entries.
+        Each branch keeps max(50, limit) rows, so limit hits can come back
+        even when only one branch finds them.
         Either branch may return zero rows — the CTE degrades gracefully.
         """
         vector_literal = (
@@ -1370,7 +1377,13 @@ class PostgresStore:
         if until is not None:
             clauses.append(psql.SQL("COALESCE(e.updated, e.created) <= %s"))
             filter_params.append(until)
+        if ids is not None:
+            clauses.append(psql.SQL("e.id = ANY(%s)"))
+            filter_params.append(list(ids))
         where = psql.SQL(" AND ").join(clauses)
+        # At least the caller's limit, so one branch alone can fill it (#428); never
+        # fewer than 50, so the gate counts the same candidates as before.
+        branch_limit = max(_MIN_BRANCH_LIMIT, limit)
 
         query = psql.SQL(_load_sql("semantic_search")).format(where=where)
 
@@ -1378,22 +1391,26 @@ class PostgresStore:
         #   1: query_vector (vector_hits distance)
         #   2: model (embeddings JOIN)
         #   3: [filter_params for vector_hits WHERE]
-        #   4: query_language (plainto_tsquery regconfig)
-        #   5: query_text (plainto_tsquery input)
-        #   6: owner_id (languages to parse the query in)
-        #   7: [filter_params for lexical_hits WHERE — duplicated]
-        #   8: query_vector (cosine of each hit)
-        #   9: model
-        #   10, 11: min_cosine
-        #   12: limit
+        #   4: branch_limit (vector_hits)
+        #   5: query_language (plainto_tsquery regconfig)
+        #   6: query_text (plainto_tsquery input)
+        #   7: owner_id (languages to parse the query in)
+        #   8: [filter_params for lexical_hits WHERE — duplicated]
+        #   9: branch_limit (lexical_hits)
+        #   10: query_vector (cosine of each hit)
+        #   11: model
+        #   12, 13: min_cosine
+        #   14: limit
         ordered_params: list[Any] = [
             vector_literal,
             model,
             *filter_params,
+            branch_limit,
             query_language,
             query_text,
             owner_id,
             *filter_params,
+            branch_limit,
             vector_literal,
             model,
             min_cosine,
@@ -1430,6 +1447,7 @@ class PostgresStore:
         since: datetime | None = None,
         until: datetime | None = None,
         limit: int = 10,
+        ids: list[str] | None = None,
     ) -> list[tuple[Entry, float]]:
         """hybrid_search without the gate, as (entry, rrf_score) pairs."""
         results = self.hybrid_search(
@@ -1444,6 +1462,7 @@ class PostgresStore:
             since=since,
             until=until,
             limit=limit,
+            ids=ids,
         )
         return [(hit.entry, hit.score) for hit in results.hits]
 

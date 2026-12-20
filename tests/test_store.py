@@ -2612,6 +2612,39 @@ class TestHybridRetrieval:
         hits = {h.entry.id: h.cosine for h in self._hybrid(store, "sensor", limit=100).hits}
         assert hits[match] == pytest.approx(0.3, abs=1e-5)
 
+    @pytest.mark.parametrize("query", ["", "sensor"])
+    def test_limit_past_50_fills_from_one_branch(self, store, query):
+        """Each branch keeps at least limit rows, so limit hits come back (#428)."""
+        for i in range(70):
+            self._add_at(store, f"sensor {i}", 0.5)
+        assert len(self._hybrid(store, query, limit=65).hits) == 65
+        words_only = store.hybrid_search(
+            TEST_OWNER, embedding=None, model="m", query_text="sensor", limit=65
+        )
+        assert len(words_only.hits) == 65
+
+    def test_gate_counts_past_50_candidates(self, store):
+        """With a limit past 50, the gate counts every candidate it removed (#428)."""
+        for _ in range(60):
+            self._add_at(store, "weak", 0.2)
+        strong = self._add_at(store, "strong", 0.8)
+        results = self._hybrid(store, limit=61, min_cosine=0.5)
+        assert [h.entry.id for h in results.hits] == [strong]
+        assert results.removed == 60
+
+    def test_ids_limits_the_search(self, store):
+        """ids searches only those entries, in both branches."""
+        closer = [self._add_at(store, "sensor", 0.9) for _ in range(60)]
+        far = self._add_at(store, "sensor", 0.1)
+        text_only = self._add_at(store, "sensor", None)
+        hits = self._hybrid(store, "sensor", ids=[far, text_only], limit=2).hits
+        assert {h.entry.id for h in hits} == {far, text_only}
+        assert self._hybrid(store, "sensor", ids=[], limit=2).hits == []
+        pairs = store.semantic_search(
+            TEST_OWNER, self._vec(768, 0), "m", query_text="sensor", ids=closer[:3], limit=3
+        )
+        assert {e.id for e, _ in pairs} == set(closer[:3])
+
     def test_gate_drops_weak_hits(self, store):
         """min_cosine keeps hits at or above it, and reports what it removed."""
         strong = self._add_at(store, "strong", 0.8)
