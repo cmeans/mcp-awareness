@@ -3883,6 +3883,58 @@ class TestSemanticSearchIntegration:
         assert "401k" in result[0]["data"]["description"]
         assert result[0]["similarity"] > result[1]["similarity"]
 
+    @pytest.mark.anyio
+    async def test_every_tool_that_saves_an_entry_embeds_it(self, monkeypatch) -> None:
+        """Each saved entry is sent for embedding, so search can find it by meaning (#445)."""
+        from mcp_awareness.embeddings import should_embed
+
+        sent: list[Entry] = []
+        monkeypatch.setattr(server_mod, "_generate_embedding", sent.append)
+        src: dict[str, Any] = {"source": "s", "tags": ["t"]}
+        await server_mod.report_status(**src, metrics={"cpu": 1}, inventory=None)
+        await server_mod.report_alert(
+            **src, alert_id="a", level="warning", alert_type="threshold", message="m"
+        )
+        await server_mod.learn_pattern(**src, description="d", conditions={}, effect="e")
+        await server_mod.remember(**src, description="d")
+        await server_mod.remember(**src, description="d", logical_key="k")
+        await server_mod.add_context(**src, description="d")
+        await server_mod.remind(goal="g", **src)
+        await server_mod.set_preference(key="k", value="v")
+        await server_mod.register_schema(
+            **src, description="d", family="schema:x", version="1", schema={"type": "object"}
+        )
+        await server_mod.create_record(
+            **src,
+            description="d",
+            logical_key="r",
+            schema_ref="schema:x",
+            schema_version="1",
+            content={},
+        )
+        # Text in an unsupported language also saves an alert about it.
+        await server_mod.remember(**src, description="这是一个用中文写的关于家庭网络备份的笔记")
+        saved = _store().get_entries(TEST_OWNER)
+        assert any(e.data.get("alert_id") == "unsupported-language-zh" for e in saved)
+        assert {e.id for e in sent} == {e.id for e in saved}
+        # A new entry type needs a call above, unless it's never embedded.
+        embeddable = {
+            t
+            for t in EntryType
+            if should_embed(
+                Entry(id="x", type=t, source="s", tags=[], created=now_utc(), expires=None, data={})
+            )
+        }
+        assert {e.type for e in sent} == embeddable
+
+    @pytest.mark.anyio
+    async def test_update_entry_embeds_the_changed_text(self, monkeypatch) -> None:
+        sent: list[Entry] = []
+        monkeypatch.setattr(server_mod, "_generate_embedding", sent.append)
+        saved = json.loads(await server_mod.remember(source="s", tags=["t"], description="old"))
+        await server_mod.update_entry(entry_id=saved["id"], description="new")
+        assert [(e.id, e.data["description"]) for e in sent][1:] == [(saved["id"], "new")]
+
     @skip_no_ollama
     @pytest.mark.anyio
     async def test_generate_embedding_on_write(self, monkeypatch) -> None:

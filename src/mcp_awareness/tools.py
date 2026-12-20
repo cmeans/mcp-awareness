@@ -81,7 +81,7 @@ def _check_unsupported_language(text: str, resolved: str) -> None:
         return
     alert_id = f"unsupported-language-{iso}"
     try:
-        _srv.store.upsert_alert(
+        alert = _srv.store.upsert_alert(
             _srv._owner_id(),
             source="mcp-awareness",
             tags=["language", "unsupported"],
@@ -97,6 +97,7 @@ def _check_unsupported_language(text: str, resolved: str) -> None:
                 "detected_iso": iso,
             },
         )
+        _srv._generate_embedding(alert)
     except Exception:
         logger.debug("Failed to fire unsupported-language alert for %s", iso, exc_info=True)
 
@@ -986,6 +987,7 @@ async def set_preference(
         tags=[],
         data={"key": key, "value": value, "scope": scope},
     )
+    _srv._generate_embedding(entry)
     return json.dumps({"status": "ok", "id": entry.id, "key": key, "scope": scope})
 
 
@@ -1371,6 +1373,7 @@ async def remind(
         language=resolved_lang,
     )
     _srv.store.add(_srv._owner_id(), entry)
+    _srv._generate_embedding(entry)
     return json.dumps({"status": "ok", "id": entry.id, "state": "pending"}, indent=2)
 
 
