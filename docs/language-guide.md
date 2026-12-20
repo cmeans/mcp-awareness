@@ -358,31 +358,36 @@ surfaces in the final results.
 
 ### Dropping weak matches
 
-Search always returns its best candidates, even when none of them is
-relevant. `similarity` can't tell you that: it's the fused rank score,
-which depends on a result's rank, not on how relevant it is. Each result also has
-`cosine_similarity`, the raw closeness in meaning to the query. Results
-with no embedding don't have one, and no result does when the reply is
-`degraded`.
+Without a cutoff, search always returns its best candidates, even when
+none of them is relevant. `similarity` can't tell you that: it's the
+fused rank score, which depends on a result's rank, not on how relevant
+it is. Each result also has `cosine_similarity`, the raw closeness in
+meaning to the query. Results with no embedding don't have one, and no
+result does when the reply is `degraded`.
 
-`min_similarity` drops every result whose `cosine_similarity` is below it:
+A cutoff drops every result whose `cosine_similarity` is below it. A
+search can set its own with `min_similarity`:
 
 ```
 search(query="NAS server basement", mode="list", limit=5, min_similarity=0.625)
 ```
 
+- **For every search:** set the server's cutoff for your embedding model
+  in `AWARENESS_SEARCH_MIN_SIMILARITY`. It applies to each search that
+  doesn't pass `min_similarity`. There's no built-in value, so without
+  this setting nothing is dropped.
+- **To turn it off** for one search, pass `min_similarity=0`.
 - Full-text matches are held to the same cutoff, and dropped if they have
   no embedding, because sharing words is weak evidence of relevance. To
-  find an exact identifier, leave `min_similarity` out.
-- The reply's `gate` object has the cutoff applied, how many candidates it
-  `removed`, and the best `cosine_similarity` among those
-  (`best_removed`). Empty `entries` with `removed` above 0 mean nothing
-  scored high enough, not that no record exists. With `removed` at 0, the
-  search found no candidates at all.
-- `min_similarity="default"` uses the server's cutoff for the current
-  embedding model, set in `AWARENESS_SEARCH_MIN_SIMILARITY`. There's no
-  built-in value. If none is set for the model, nothing is dropped and
-  `gate.min_similarity` is null.
+  find an exact identifier, pass `min_similarity=0`.
+- When a cutoff was applied, the reply's `gate` object has its value
+  (`min_similarity`), how many candidates it `removed`, and the best
+  `cosine_similarity` among those (`best_removed`). Empty `entries` with
+  `removed` above 0 mean nothing scored high enough, not that no record
+  exists. With `removed` at 0, the search found no candidates at all.
+- When the reply is `degraded`, nothing has a score, so the server's
+  cutoff isn't applied. A `min_similarity` you pass still is, and drops
+  everything.
 
 #### Choosing a cutoff
 
@@ -394,11 +399,11 @@ embedding has no score.
 1. Write 20 or more queries that should find something you know is stored,
    and as many that shouldn't find anything. Include single words, and
    topics close to ones you store: those are the hardest to tell apart.
-2. Run each one with `mode="list"` and `limit=100`, and without
-   `min_similarity`. For a query that should find something, note the
-   highest `cosine_similarity` among the entries that answer it. For the
-   others, note the highest of all. Results are sorted by `similarity`, so
-   the highest `cosine_similarity` can be far down the list. A limit of 100
+2. Run each one with `mode="list"`, `limit=100` and `min_similarity=0`.
+   For a query that should find something, note the highest
+   `cosine_similarity` among the entries that answer it. For the others,
+   note the highest of all. Results are sorted by `similarity`, so the
+   highest `cosine_similarity` can be far down the list. A limit of 100
    covers every candidate.
 3. Pick a value between the two groups. They often overlap, so decide
    which matters more: a lower cutoff loses fewer real matches, and a
@@ -407,8 +412,9 @@ embedding has no score.
    the queries it was picked from.
 5. Pass it as `min_similarity`, or make it the server's default: set
    `AWARENESS_SEARCH_MIN_SIMILARITY=granite-embedding:278m=0.625` (your
-   model and value), restart the server, and pass
-   `min_similarity="default"`.
+   model and value) and restart the server. A search without
+   `min_similarity` should then have a `gate` with your value. If it
+   doesn't, the model name in the setting isn't the one in use.
 
 For example, with the default model (`granite-embedding:278m`) on a store
 of about 9,200 entries, 89 queries gave:

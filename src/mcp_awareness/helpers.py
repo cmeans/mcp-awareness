@@ -198,7 +198,7 @@ def parse_min_similarity(raw: str) -> dict[str, float]:
 
     Keyed by embedding model, because cosine scores from different models
     aren't comparable. Raises ValueError on a malformed entry, which stops
-    startup. Model names aren't checked: search's gate.min_similarity is null
+    startup. Model names aren't checked: search applies no cutoff of its own
     when the current model has no entry.
     """
     thresholds: dict[str, float] = {}

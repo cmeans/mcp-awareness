@@ -31,7 +31,7 @@ import json
 import logging
 import math
 from datetime import timedelta
-from typing import Any, Literal
+from typing import Any
 
 from . import server as _srv
 from .collator import generate_briefing
@@ -1472,7 +1472,7 @@ async def search(
     limit: int = 10,
     mode: str | None = None,
     language: str | None = None,
-    min_similarity: float | Literal["default"] | None = None,
+    min_similarity: float | None = None,
 ) -> str:
     """Search knowledge by meaning — hybrid vector + full-text search with RRF fusion.
     Use when tag-based filtering (get_knowledge) isn't specific enough,
@@ -1492,16 +1492,17 @@ async def search(
     Scores: 'similarity' only ranks results within one search. 'cosine_similarity'
     says how close the meaning is (1 = same); it's missing if the entry has no
     embedding yet or the reply is 'degraded'.
-    min_similarity: optional relevance cutoff, off by default. Drops every result whose
-    cosine_similarity (not 'similarity') is below it or missing. Pass a number from 0
-    to 1, or 'default' for the server's configured cutoff.
-    With min_similarity, the reply has a 'gate' object: the cutoff applied
-    (min_similarity, null if 'default' isn't configured, so nothing was dropped),
-    removed (candidates dropped) and best_removed (their highest cosine_similarity).
+    min_similarity: relevance cutoff from 0 to 1. Drops every result whose
+    cosine_similarity (not 'similarity') is below it or missing. Omit it to use the
+    server's own cutoff, if it has one. Pass 0 for no cutoff, for example to find an
+    exact identifier.
+    When a cutoff was applied, the reply has a 'gate' object: the cutoff
+    (min_similarity), removed (candidates dropped) and best_removed (their highest
+    cosine_similarity).
     Empty entries don't prove that no record exists. removed > 0 means nothing scored
     above the cutoff; removed = 0 means no candidates were found (entries not yet
     embedded are found only by their words). Before saying there is no record, retry
-    once: without min_similarity if removed > 0, with other words if removed = 0."""
+    once: with min_similarity=0 if removed > 0, with other words if removed = 0."""
     from .language import iso_to_regconfig
 
     limit = max(1, min(limit, 100))
@@ -1512,10 +1513,10 @@ async def search(
     query_language: str | None = iso_to_regconfig(language)
     if query_language == SIMPLE and (language or "").strip().lower() != SIMPLE:
         query_language = None
-    if isinstance(min_similarity, float | int) and not 0 <= min_similarity <= 1:
+    if min_similarity is not None and not 0 <= min_similarity <= 1:
         _error_response(
             "invalid_parameter",
-            "min_similarity must be from 0 to 1, or 'default'",
+            "min_similarity must be from 0 to 1",
             retryable=False,
             param="min_similarity",
             value=str(min_similarity),
@@ -1524,11 +1525,13 @@ async def search(
     configured = bool(provider.model_name)
     embedding = _embed_query(provider, query) if configured else None
 
-    min_cosine = (
-        _srv.SEARCH_MIN_SIMILARITY.get(provider.model_name)
-        if min_similarity == "default"
-        else min_similarity
-    )
+    min_cosine = min_similarity
+    if min_cosine is None and embedding is not None:
+        # Without a query embedding nothing has a score, so the server's cutoff
+        # would drop every word match.
+        min_cosine = _srv.SEARCH_MIN_SIMILARITY.get(provider.model_name)
+    if min_cosine == 0:
+        min_cosine = None
     results = _srv.store.hybrid_search(
         _srv._owner_id(),
         embedding=embedding,
@@ -1552,7 +1555,7 @@ async def search(
             d["cosine_similarity"] = hit.cosine
         items.append(d)
     page = _paginate(items, limit, None)
-    if min_similarity is not None:
+    if min_cosine is not None:
         page["gate"] = {
             "min_similarity": min_cosine,
             "removed": results.removed,
@@ -1562,7 +1565,7 @@ async def search(
         page["degraded"] = {
             "reason": "embeddings_unavailable" if configured else "embeddings_not_configured",
             "message": "Matched by words only, not by meaning, so related entries may be "
-            "missing. No result has a cosine_similarity, so a cutoff drops them all. "
+            "missing. No result has a cosine_similarity, so passing a cutoff drops them all. "
             + (
                 "This may be temporary: try again later."
                 if configured
@@ -1584,7 +1587,7 @@ async def semantic_search(
     limit: int = 10,
     mode: str | None = None,
     language: str | None = None,
-    min_similarity: float | Literal["default"] | None = None,
+    min_similarity: float | None = None,
 ) -> str:
     """Deprecated alias for search. Use search() instead.
     This tool will be removed in a future release."""
