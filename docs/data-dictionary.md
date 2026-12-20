@@ -217,7 +217,7 @@ Written by agents via `create_record`. Content in `data.content`; pinned schema 
 
 ## Table: `reads`
 
-Auto-populated when entries are accessed via `get_knowledge` and `get_alerts`. Fire-and-forget — read log failures never block tool responses.
+Auto-populated when `get_knowledge`, `get_alerts`, `search` (and its `semantic_search` alias) or `get_related` return full entries: one row per returned entry. Calls with `mode='list'` return metadata only and write no rows, so they don't change `read_count` or `last_read`. Fire-and-forget — read log failures never block tool responses.
 
 | Column | Type | Nullable | Description |
 |--------|------|----------|-------------|
