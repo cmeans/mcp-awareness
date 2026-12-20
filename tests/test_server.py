@@ -18,9 +18,12 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 import os
 import threading
+import time
 import urllib.error
 from collections.abc import Iterator
 from types import SimpleNamespace
@@ -33,6 +36,7 @@ from mcp.server.fastmcp.tools import Tool
 from psycopg import sql as psql
 
 from mcp_awareness import server as server_mod
+from mcp_awareness import tools as tools_mod
 from mcp_awareness.embeddings import OllamaEmbedding
 from mcp_awareness.helpers import parse_min_similarity
 from mcp_awareness.language import SIMPLE
@@ -56,6 +60,7 @@ def _use_temp_store(store: Store, monkeypatch: pytest.MonkeyPatch) -> Iterator[N
     # The index check runs on its own thread; only its own tests turn it on.
     monkeypatch.setattr(server_mod, "_next_catch_up", {TEST_OWNER: float("inf")})
     monkeypatch.setattr(server_mod, "_embedding_down", False)
+    monkeypatch.setattr(server_mod, "_query_retry_at", 0.0)
     yield
     # Let background embeds finish while this test's store is still there. Once both
     # workers wait here, everything queued before has run.
@@ -4045,6 +4050,279 @@ class TestIndexUpkeep:
         assert (first["refreshed_embeddings"], first["remaining"]) == (2, 1)
         second = json.loads(await server_mod.backfill_embeddings(limit=2))
         assert (second["refreshed_embeddings"], second["remaining"]) == (1, 0)
+
+
+class TestSlowProvider:
+    """Waiting on the embedding provider holds up nobody else (#446)."""
+
+    @pytest.fixture
+    def provider(self, monkeypatch: pytest.MonkeyPatch) -> Any:
+        provider = _FakeProvider()
+        monkeypatch.setattr(server_mod, "_embedding_provider", provider)
+        return provider
+
+    @staticmethod
+    def _add_note() -> None:
+        _store().add(
+            TEST_OWNER,
+            Entry(
+                id=make_id(),
+                type=EntryType.NOTE,
+                source="s",
+                tags=[],
+                created=now_utc(),
+                expires=None,
+                data={"description": "d"},
+            ),
+        )
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize(
+        ("tool", "kwargs"),
+        [("search", {"query": "q"}), ("get_knowledge", {"hint": "q"}), ("backfill_embeddings", {})],
+    )
+    async def test_other_calls_run_while_one_waits(
+        self, provider, monkeypatch, tool, kwargs
+    ) -> None:
+        release = threading.Event()
+        embed = provider.embed
+
+        def waiting_embed(texts: list[str]) -> list[list[float]]:
+            assert release.wait(timeout=5), "the event loop was blocked"
+            return embed(texts)
+
+        self._add_note()
+        monkeypatch.setattr(provider, "embed", waiting_embed)
+
+        async def other_client() -> None:
+            await server_mod.get_stats()
+            release.set()
+
+        await asyncio.gather(getattr(server_mod, tool)(**kwargs), other_client())
+        assert provider.texts
+
+    @pytest.mark.anyio
+    async def test_slow_provider_is_given_up_on_but_not_skipped(
+        self, provider, monkeypatch, caplog
+    ) -> None:
+        release = threading.Event()
+        embed = provider.embed
+
+        def slow_embed(texts: list[str]) -> list[list[float]]:
+            release.wait(timeout=30)
+            return embed(texts)
+
+        monkeypatch.setattr(provider, "embed", slow_embed)
+        monkeypatch.setattr(tools_mod, "QUERY_EMBEDDING_TIMEOUT", 0.2)
+        started = time.monotonic()
+        try:
+            page = json.loads(await server_mod.search(query="q"))
+        finally:
+            release.set()
+        assert time.monotonic() - started < 2
+        assert page["degraded"]["reason"] == "embeddings_timeout"
+        assert "took more than" in caplog.text
+        monkeypatch.setattr(provider, "embed", embed)
+        assert "degraded" not in json.loads(await server_mod.search(query="q"))
+
+    @pytest.mark.anyio
+    async def test_outage_is_remembered_until_embeddings_work(self, provider, monkeypatch) -> None:
+        checks: list[bool] = []
+
+        def is_available() -> bool:
+            checks.append(provider.up)
+            return provider.up
+
+        monkeypatch.setattr(provider, "is_available", is_available)
+        provider.up = False
+        for _ in range(3):
+            page = json.loads(await server_mod.search(query="q"))
+            assert page["degraded"]["reason"] == "embeddings_unavailable"
+        assert len(checks) == 1
+        provider.up = True
+        self._add_note()
+        json.loads(await server_mod.backfill_embeddings())  # an embedding works again
+        assert "degraded" not in json.loads(await server_mod.search(query="q"))
+
+    @pytest.mark.anyio
+    async def test_after_an_outage_one_search_checks_at_a_time(self, provider, monkeypatch) -> None:
+        release = threading.Event()
+        checks: list[int] = []
+
+        def is_available() -> bool:
+            checks.append(1)
+            release.wait(timeout=5)
+            return True
+
+        monkeypatch.setattr(provider, "is_available", is_available)
+        monkeypatch.setattr(server_mod, "_query_retry_at", 1.0)  # an outage, now over
+
+        async def later() -> dict[str, Any]:
+            await asyncio.sleep(0.05)
+            page = json.loads(await server_mod.search(query="q"))
+            release.set()
+            return page
+
+        first, second = await asyncio.gather(server_mod.search(query="q"), later())
+        assert len(checks) == 1
+        assert "degraded" not in json.loads(first)
+        assert "degraded" in second
+
+    @pytest.mark.anyio
+    async def test_one_backfill_at_a_time(self, provider, monkeypatch) -> None:
+        release = threading.Event()
+        embed = provider.embed
+
+        def waiting_embed(texts: list[str]) -> list[list[float]]:
+            release.wait(timeout=5)
+            return embed(texts)
+
+        self._add_note()
+        monkeypatch.setattr(provider, "embed", waiting_embed)
+
+        async def second() -> str:
+            await asyncio.sleep(0.05)
+            try:
+                return await server_mod.backfill_embeddings()
+            finally:
+                release.set()
+
+        first, other = await asyncio.gather(
+            server_mod.backfill_embeddings(), second(), return_exceptions=True
+        )
+        assert json.loads(first)["new_embeddings"] == 1
+        assert isinstance(other, ToolError)
+        assert "already running" in str(other)
+
+    @pytest.mark.anyio
+    async def test_one_users_backfill_does_not_block_another(self, provider, monkeypatch) -> None:
+        release = threading.Event()
+        embed = provider.embed
+
+        def waiting_embed(texts: list[str]) -> list[list[float]]:
+            release.wait(timeout=5)
+            return embed(texts)
+
+        self._add_note()
+        monkeypatch.setattr(provider, "embed", waiting_embed)
+
+        async def other_user() -> str:
+            await asyncio.sleep(0.05)
+            token = server_mod._owner_ctx.set("someone-else")
+            try:
+                return await server_mod.backfill_embeddings()
+            finally:
+                server_mod._owner_ctx.reset(token)
+                release.set()
+
+        first, other = await asyncio.gather(server_mod.backfill_embeddings(), other_user())
+        assert json.loads(first)["new_embeddings"] == 1
+        assert json.loads(other)["status"] == "ok"
+
+    @pytest.mark.anyio
+    async def test_backfill_limit_is_capped(self, provider, monkeypatch) -> None:
+        seen: list[int] = []
+        backfill = tools_mod._backfill
+
+        def recording(oid: str, limit: int) -> str:
+            seen.append(limit)
+            return backfill(oid, limit)
+
+        monkeypatch.setattr(tools_mod, "_backfill", recording)
+        await server_mod.backfill_embeddings(limit=100000)
+        await server_mod.backfill_embeddings(limit=0)
+        assert seen == [tools_mod.BACKFILL_MAX_LIMIT, 1]
+
+    @pytest.mark.anyio
+    async def test_a_timed_out_check_after_an_outage_keeps_skipping(
+        self, provider, monkeypatch
+    ) -> None:
+        release = threading.Event()
+        embed = provider.embed
+
+        def slow_embed(texts: list[str]) -> list[list[float]]:
+            release.wait(timeout=30)
+            return embed(texts)
+
+        monkeypatch.setattr(provider, "embed", slow_embed)
+        monkeypatch.setattr(tools_mod, "QUERY_EMBEDDING_TIMEOUT", 0.2)
+        monkeypatch.setattr(server_mod, "_query_retry_at", 1.0)  # an outage, now over
+        try:
+            await server_mod.search(query="q")  # the check, which times out
+            started = time.monotonic()
+            page = json.loads(await server_mod.search(query="q"))
+        finally:
+            release.set()
+        assert time.monotonic() - started < 0.1  # skipped, not waited for
+        assert page["degraded"]["reason"] == "embeddings_unavailable"
+
+    @pytest.mark.anyio
+    async def test_queries_do_not_wait_behind_the_default_executor(self, provider) -> None:
+        release = threading.Event()
+        loop = asyncio.get_running_loop()
+        blockers = [loop.run_in_executor(None, release.wait, 5) for _ in range(64)]
+        try:
+            page = json.loads(await asyncio.wait_for(server_mod.search(query="q"), 3))
+        finally:
+            release.set()
+            await asyncio.gather(*blockers)
+        assert "degraded" not in page
+
+    @pytest.mark.anyio
+    async def test_a_late_failure_is_logged_quietly(self, provider, monkeypatch, caplog) -> None:
+        release = threading.Event()
+        failed = threading.Event()
+
+        def late_failure(texts: list[str]) -> list[list[float]]:
+            release.wait(timeout=5)
+            failed.set()
+            raise RuntimeError("late")
+
+        monkeypatch.setattr(provider, "embed", late_failure)
+        monkeypatch.setattr(tools_mod, "QUERY_EMBEDDING_TIMEOUT", 0.1)
+        with caplog.at_level("DEBUG", logger=tools_mod.logger.name):
+            await server_mod.search(query="q")
+            release.set()
+            assert await asyncio.to_thread(failed.wait, 5)
+            await asyncio.sleep(0.1)
+        late = [r for r in caplog.records if r.exc_info]
+        assert [r.levelname for r in late] == ["DEBUG"]
+
+    @pytest.mark.anyio
+    async def test_a_canceled_backfill_still_counts_until_it_ends(
+        self, provider, monkeypatch
+    ) -> None:
+        release = threading.Event()
+        started = threading.Event()
+        embed = provider.embed
+
+        def waiting_embed(texts: list[str]) -> list[list[float]]:
+            started.set()
+            release.wait(timeout=5)
+            return embed(texts)
+
+        self._add_note()
+        monkeypatch.setattr(provider, "embed", waiting_embed)
+        first = asyncio.ensure_future(server_mod.backfill_embeddings())
+        assert await asyncio.to_thread(started.wait, 5)
+        first.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await first  # the call has ended; its work hasn't
+        try:
+            with pytest.raises(ToolError, match="already running"):
+                await server_mod.backfill_embeddings()
+        finally:
+            release.set()
+        for _ in range(50):
+            if TEST_OWNER not in tools_mod._backfills_running:
+                break
+            await asyncio.sleep(0.05)
+        assert json.loads(await server_mod.backfill_embeddings())["status"] == "ok"
+
+    @pytest.mark.anyio
+    async def test_one_failed_query_does_not_affect_the_next(self, provider) -> None:
+        assert "degraded" in json.loads(await server_mod.search(query="poison"))
+        assert "degraded" not in json.loads(await server_mod.search(query="q"))
 
 
 # ---------------------------------------------------------------------------
