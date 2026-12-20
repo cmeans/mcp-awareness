@@ -7,8 +7,8 @@
    The vector branch scans exactly, on purpose: "+ 0" keeps the planner off the
    HNSW index.  An HNSW scan is approximate and applies the filters only after it
    has picked about hnsw.ef_search candidates, so it dropped the closest entries
-   and sometimes returned no rows at all (#426).  The cost grows with the number
-   of embeddings that pass the filters.
+   and sometimes returned no rows at all (#426).  The cost usually grows with the
+   number of embeddings that pass the filters.
    {{where}} — conditional WHERE clauses (e.owner_id, e.deleted IS NULL,
                optionally AND e.type/source/tags/updated filters)
    Params (positional):

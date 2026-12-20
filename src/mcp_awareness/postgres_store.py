@@ -1344,11 +1344,11 @@ class PostgresStore:
         # Positional params match the SQL template after {where} expansion:
         #   1: query_vector (vector_hits distance)
         #   2: model (embeddings JOIN)
-        #   [filter_params for vector_hits WHERE]
-        #   3: query_language (plainto_tsquery regconfig)
-        #   4: query_text (plainto_tsquery input)
-        #   [filter_params for lexical_hits WHERE — duplicated]
-        #   5: limit
+        #   3: [filter_params for vector_hits WHERE]
+        #   4: query_language (plainto_tsquery regconfig)
+        #   5: query_text (plainto_tsquery input)
+        #   6: [filter_params for lexical_hits WHERE — duplicated]
+        #   7: limit
         ordered_params: list[Any] = [
             vector_literal,
             model,
