@@ -74,6 +74,21 @@ def _proxy_for(scheme: str, netloc: str) -> tuple[str, int | None, dict[str, str
     return parts.hostname or "", parts.port, headers
 
 
+def _unverified_claims(token: str) -> dict[str, object]:
+    """Read a JWT's claims without checking anything, for a fast reject only.
+
+    Raises jwt.DecodeError for a token that isn't a JWT, as jwt.decode does.
+    """
+    try:
+        payload = jwt.utils.base64url_decode(token.split(".")[1].encode("ascii"))
+        claims = json.loads(payload)
+    except (IndexError, ValueError, UnicodeError) as exc:
+        raise jwt.DecodeError("Invalid token") from exc
+    if not isinstance(claims, dict):
+        raise jwt.DecodeError("Invalid token payload")
+    return claims
+
+
 class _SigningKeys:
     """The provider's signing keys, cached and refreshed in place.
 
@@ -431,8 +446,9 @@ class OAuthTokenValidator:
         """
         # Check the issuer before looking up keys, so a token from another
         # issuer is rejected without a fetch (and without a 503 in an outage).
-        unverified = jwt.decode(token, options={"verify_signature": False})
-        if unverified.get("iss") != self.issuer:
+        # Reading `iss` before verifying is only a fast reject: the token is
+        # fully verified below, with the issuer checked again.
+        if _unverified_claims(token).get("iss") != self.issuer:
             raise jwt.InvalidIssuerError("Invalid issuer")
         kid = jwt.get_unverified_header(token).get("kid")
         if not isinstance(kid, str) or not kid:

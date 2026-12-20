@@ -118,6 +118,23 @@ class TestOAuthTokenValidator:
         assert result["email"] == "alice@example.com"
         assert result["name"] == "Alice"
 
+    @pytest.mark.parametrize(
+        "token",
+        [
+            "not-a-jwt",  # no payload segment
+            "a.!!!.c",  # payload isn't base64
+            "a." + base64.urlsafe_b64encode(b"not json").decode().rstrip("=") + ".c",
+            "a." + base64.urlsafe_b64encode(b"[1, 2]").decode().rstrip("=") + ".c",
+            "a.\u00e9.c",  # not ASCII
+        ],
+    )
+    def test_malformed_token_is_a_decode_error_without_a_fetch(self, token: str) -> None:
+        validator = self._make_validator()
+        self._mock_jwk_client(validator)
+        with pytest.raises(jwt.DecodeError):
+            validator.validate(token)
+        validator._signing_keys.get.assert_not_called()  # type: ignore[attr-defined]
+
     def test_expired_token_raises(self) -> None:
         validator = self._make_validator()
         self._mock_jwk_client(validator)
@@ -557,6 +574,7 @@ def _test_tls(tmp_path: Any) -> tuple[ssl.SSLContext, bytes]:
     cert_file.write_bytes(cert.public_bytes(Encoding.PEM))
     key_file.write_bytes(key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()))
     server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server_ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     server_ctx.load_cert_chain(cert_file, key_file)
     return server_ctx, ca_cert.public_bytes(Encoding.PEM)
 
