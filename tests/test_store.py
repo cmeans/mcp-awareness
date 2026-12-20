@@ -2621,6 +2621,16 @@ class TestHybridRetrieval:
         assert results.removed == 2
         assert results.best_removed == pytest.approx(0.2, abs=1e-5)
 
+    def test_gate_counts_the_text_matches_it_removed(self, store):
+        """removed_word_matches tells a dropped text match from an unrelated neighbor."""
+        self._add_at(store, "sensor one", 0.9)
+        self._add_at(store, "sensor two", 0.2)
+        self._add_at(store, "sensor three", None)
+        self._add_at(store, "unrelated", 0.1)
+        results = self._hybrid(store, "sensor", min_cosine=0.5)
+        assert (results.removed, results.removed_word_matches) == (3, 2)
+        assert self._hybrid(store, "zebra", min_cosine=0.5).removed_word_matches == 0
+
     def test_gate_runs_before_the_limit(self, store):
         """Weak hits that rank first don't use up the limit."""
         for i in range(3):
@@ -2636,7 +2646,7 @@ class TestHybridRetrieval:
 
     def test_gate_off_removes_nothing(self, store):
         """Without min_cosine nothing is removed; an empty store reports nothing either."""
-        assert self._hybrid(store, min_cosine=0.5) == ([], 0, None)
+        assert self._hybrid(store, min_cosine=0.5) == ([], 0, None, 0)
         self._add_at(store, "weak", 0.0)
         results = self._hybrid(store)
         assert len(results.hits) == 1

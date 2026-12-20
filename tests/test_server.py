@@ -2940,6 +2940,7 @@ class TestSemanticSearchTool:
                     "empty": [],
                     "short": [[1.0, 0.0, 0.0]],
                     "nan": [[float("nan")] * 768],
+                    "zero": [[0.0] * 768],
                 }
                 return bad.get(kind, [good])
 
@@ -2949,7 +2950,7 @@ class TestSemanticSearchTool:
         return NullEmbedding() if kind == "none" else Broken()
 
     @pytest.mark.anyio
-    @pytest.mark.parametrize("kind", ["none", "down", "empty", "raises", "short", "nan"])
+    @pytest.mark.parametrize("kind", ["none", "down", "empty", "raises", "short", "nan", "zero"])
     async def test_search_without_embeddings_matches_words(self, monkeypatch, caplog, kind) -> None:
         """Without a query embedding, search returns word matches only, and says so (#440)."""
         monkeypatch.setattr(server_mod, "_embedding_provider", self._mock_provider())
@@ -2958,8 +2959,11 @@ class TestSemanticSearchTool:
             source="words", tags=["words"], description="The hallway sensors need new batteries"
         )
         monkeypatch.setattr(server_mod, "_embedding_provider", self._broken_provider(kind))
+        # Nothing has a score, so the server's own cutoff mustn't drop the word matches.
+        monkeypatch.setattr(server_mod, "SEARCH_MIN_SIMILARITY", {"mock": 0.5, "": 0.5})
         caplog.clear()
         page = json.loads(await server_mod.search(query="sensor battery"))
+        assert "gate" not in page
         assert [e["source"] for e in page["entries"]] == ["words"]
         assert "cosine_similarity" not in page["entries"][0]
         configured = kind != "none"
@@ -2972,14 +2976,14 @@ class TestSemanticSearchTool:
 
     @pytest.mark.anyio
     async def test_search_without_embeddings_and_a_cutoff(self, monkeypatch) -> None:
-        """Nothing can be scored, so a cutoff drops every word match and the reply shows why."""
+        """A cutoff the caller passes still applies: it drops every match and says why."""
         await server_mod.remember(
             source="words", tags=["words"], description="The hallway sensors need new batteries"
         )
         monkeypatch.setattr(server_mod, "_embedding_provider", self._broken_provider("down"))
         page = json.loads(await server_mod.search(query="sensor battery", min_similarity=0.5))
         assert page["entries"] == []
-        assert page["gate"] == {"min_similarity": 0.5, "removed": 1, "best_removed": None}
+        assert page["gate"] == self._gate(1, None, words=1)
         assert page["degraded"]["reason"] == "embeddings_unavailable"
 
     @pytest.mark.anyio
@@ -3086,6 +3090,16 @@ class TestSemanticSearchTool:
         page = json.loads(await server_mod.search(query="activate sensor", language=language))
         assert (text_id in [e["id"] for e in page["entries"]]) is found
 
+    @staticmethod
+    def _gate(removed: int, best_removed: float | None, words: int = 0) -> dict[str, Any]:
+        """The reply's gate object for a cutoff of 0.5."""
+        return {
+            "min_similarity": 0.5,
+            "removed": removed,
+            "best_removed": best_removed,
+            "removed_word_matches": words,
+        }
+
     def _add_scored(self, cosines: list[float]) -> list[str]:
         """Add one embedded entry per cosine to the mock query vector; return their IDs."""
         s = _store()
@@ -3110,9 +3124,9 @@ class TestSemanticSearchTool:
     @pytest.mark.anyio
     @pytest.mark.parametrize("mode", [None, "list"])
     async def test_search_without_gate(self, monkeypatch, mode) -> None:
-        """By default results carry cosine_similarity, nothing is dropped, and no gate is shown."""
+        """With no cutoff set, nothing is dropped and no gate is shown."""
         monkeypatch.setattr(server_mod, "_embedding_provider", self._mock_provider())
-        monkeypatch.setattr(server_mod, "SEARCH_MIN_SIMILARITY", {"mock": 0.9})
+        monkeypatch.setattr(server_mod, "SEARCH_MIN_SIMILARITY", {"other": 0.9})
         self._add_scored([0.8, 0.2])
         page = json.loads(await server_mod.search(query="zzz", mode=mode))
         assert [e["cosine_similarity"] for e in page["entries"]] == [0.8, 0.2]
@@ -3127,7 +3141,7 @@ class TestSemanticSearchTool:
         strong, _, _ = self._add_scored([0.8, 0.4, 0.2])
         page = json.loads(await server_mod.search(query="zzz", min_similarity=0.5, mode=mode))
         assert [e["id"] for e in page["entries"]] == [strong]
-        assert page["gate"] == {"min_similarity": 0.5, "removed": 2, "best_removed": 0.4}
+        assert page["gate"] == self._gate(2, 0.4)
         assert page["has_more"] is False
 
     @pytest.mark.anyio
@@ -3142,21 +3156,41 @@ class TestSemanticSearchTool:
             await server_mod.search(query="zzz", min_similarity=0.5, source="nowhere")
         )
         assert absent["entries"] == []
-        assert absent["gate"] == {"min_similarity": 0.5, "removed": 0, "best_removed": None}
+        assert absent["gate"] == self._gate(0, None)
 
     @pytest.mark.anyio
-    async def test_search_gate_default_is_per_model(self, monkeypatch) -> None:
-        """'default' uses the current model's cutoff; without one, nothing is dropped."""
+    async def test_search_uses_the_server_cutoff(self, monkeypatch) -> None:
+        """Without min_similarity, the current model's configured cutoff applies."""
         monkeypatch.setattr(server_mod, "_embedding_provider", self._mock_provider())
         self._add_scored([0.8, 0.4])
         monkeypatch.setattr(server_mod, "SEARCH_MIN_SIMILARITY", {"mock": 0.5, "other": 0.9})
-        page = json.loads(await server_mod.search(query="zzz", min_similarity="default"))
-        assert len(page["entries"]) == 1
-        assert page["gate"]["min_similarity"] == 0.5
-        monkeypatch.setattr(server_mod, "SEARCH_MIN_SIMILARITY", {"other": 0.9})
-        page = json.loads(await server_mod.semantic_search(query="zzz", min_similarity="default"))
+        for search in (server_mod.search, server_mod.semantic_search):
+            page = json.loads(await search(query="zzz"))
+            assert [e["cosine_similarity"] for e in page["entries"]] == [0.8]
+            assert page["gate"] == self._gate(1, 0.4)
+        page = json.loads(await server_mod.search(query="zzz", min_similarity=0.3))
         assert len(page["entries"]) == 2
-        assert page["gate"] == {"min_similarity": None, "removed": 0, "best_removed": None}
+        assert page["gate"]["min_similarity"] == 0.3
+
+    @pytest.mark.anyio
+    async def test_search_zero_turns_the_cutoff_off(self, monkeypatch) -> None:
+        """min_similarity=0 drops nothing, not even an entry without an embedding."""
+        monkeypatch.setattr(server_mod, "_embedding_provider", self._mock_provider())
+        monkeypatch.setattr(server_mod, "SEARCH_MIN_SIMILARITY", {"mock": 0.9})
+        scored = self._add_scored([0.2])
+        unscored = Entry(
+            id=make_id(),
+            type=EntryType.NOTE,
+            source="gate-test",
+            tags=["gate-test"],
+            created=now_utc(),
+            expires=None,
+            data={"description": "zzz"},
+        )
+        _store().add(TEST_OWNER, unscored)
+        page = json.loads(await server_mod.search(query="zzz", min_similarity=0))
+        assert {e["id"] for e in page["entries"]} == {*scored, unscored.id}
+        assert "gate" not in page
 
     @pytest.mark.anyio
     @pytest.mark.parametrize("value", [-0.1, 1.5, float("nan")])
@@ -3170,15 +3204,14 @@ class TestSemanticSearchTool:
         assert body["error"]["param"] == "min_similarity"
 
     @pytest.mark.anyio
-    @pytest.mark.parametrize("value", [0.5, "0.5", "default", 0, 1])
+    @pytest.mark.parametrize("value", [0.5, "0.5", 1])
     async def test_search_gate_accepts_values_over_mcp(self, monkeypatch, value) -> None:
-        """Numbers, numeric strings and 'default' pass the tool's input validation."""
+        """Numbers and numeric strings pass the tool's input validation."""
         monkeypatch.setattr(server_mod, "_embedding_provider", self._mock_provider())
-        monkeypatch.setattr(server_mod, "SEARCH_MIN_SIMILARITY", {"mock": 0.5})
         # Not server_mod.mcp.call_tool: tests that reload the server leave it with no tools.
         tool = Tool.from_function(server_mod.search)
         gate = json.loads(await tool.run({"query": "x", "min_similarity": value}))["gate"]
-        assert gate["min_similarity"] == (0.5 if value == "default" else float(value))
+        assert gate["min_similarity"] == float(value)
 
     @pytest.mark.anyio
     async def test_hint_matches_word_forms(self, monkeypatch) -> None:

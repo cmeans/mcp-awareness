@@ -34,7 +34,8 @@
    caller sees is the one the gate compares.  With min_cosine, hits that pass sort
    first, so the limit can't be used up by hits that don't.  Those still come
    back if there's room (passes = false), for the caller to drop: without them,
-   an empty result couldn't say how many were removed.
+   an empty result couldn't say how many were removed, or how many of those
+   the lexical branch had found.
 */
 WITH vector_hits AS (
   SELECT id, ROW_NUMBER() OVER (ORDER BY distance) AS rnk
@@ -60,32 +61,34 @@ lexical_hits AS (
   LIMIT 50
 ),
 fused AS (
-  SELECT id, SUM(1.0 / (60 + rnk)) AS score
+  SELECT id, SUM(1.0 / (60 + rnk)) AS score, BOOL_OR(lexical) AS lexical
   FROM (
-    SELECT id, rnk FROM vector_hits
+    SELECT id, rnk, false AS lexical FROM vector_hits
     UNION ALL
-    SELECT id, rnk FROM lexical_hits
+    SELECT id, rnk, true FROM lexical_hits
   ) r
   GROUP BY id
 ),
 scored AS (
-  SELECT f.id, f.score,
+  SELECT f.id, f.score, f.lexical,
          ROUND(NULLIF(1 - (emb.embedding <=> %s::vector), 'NaN'::float8)::numeric, 4)::float8
            AS cosine
   FROM fused f LEFT JOIN embeddings emb ON emb.entry_id = f.id AND emb.model = %s
 ),
 gated AS (
-  SELECT id, score, cosine,
+  SELECT id, score, lexical, cosine,
          %s::float8 IS NULL OR COALESCE(cosine >= %s::float8, false) AS passes
   FROM scored
 ),
 counted AS (
   SELECT id, score, cosine, passes,
          COUNT(*) FILTER (WHERE NOT passes) OVER () AS removed,
-         MAX(cosine) FILTER (WHERE NOT passes) OVER () AS best_removed
+         MAX(cosine) FILTER (WHERE NOT passes) OVER () AS best_removed,
+         COUNT(*) FILTER (WHERE NOT passes AND lexical) OVER () AS removed_word_matches
   FROM gated
 )
-SELECT e.*, c.score AS similarity, c.cosine, c.passes, c.removed, c.best_removed
+SELECT e.*, c.score AS similarity, c.cosine, c.passes, c.removed, c.best_removed,
+       c.removed_word_matches
 FROM counted c JOIN entries e ON e.id = c.id
 ORDER BY c.passes DESC, c.score DESC
 LIMIT %s

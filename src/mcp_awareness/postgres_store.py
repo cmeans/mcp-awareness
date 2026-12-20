@@ -1387,8 +1387,11 @@ class PostgresStore:
             if r["passes"]
         ]
         if not rows:
-            return SearchResults(hits, 0, None)
-        return SearchResults(hits, rows[0]["removed"], rows[0]["best_removed"])
+            return SearchResults(hits, 0, None, 0)
+        first = rows[0]
+        return SearchResults(
+            hits, first["removed"], first["best_removed"], first["removed_word_matches"]
+        )
 
     def semantic_search(
         self,
