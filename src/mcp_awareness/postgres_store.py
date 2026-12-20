@@ -1300,7 +1300,7 @@ class PostgresStore:
         embedding: list[float],
         model: str,
         query_text: str = "",
-        query_language: str = SIMPLE,
+        query_language: str | None = None,
         entry_type: EntryType | None = None,
         source: str | None = None,
         tags: list[str] | None = None,
@@ -1311,6 +1311,8 @@ class PostgresStore:
         """Hybrid search: vector + FTS fused via Reciprocal Rank Fusion.
 
         Returns (entry, rrf_score) pairs sorted by fused relevance.
+        query_language is a regconfig for parsing query_text; None parses it
+        in each entry's own language.
         Either branch may return zero rows — the CTE degrades gracefully.
         """
         vector_literal = "[" + ",".join(str(v) for v in embedding) + "]"
@@ -1347,14 +1349,16 @@ class PostgresStore:
         #   3: [filter_params for vector_hits WHERE]
         #   4: query_language (plainto_tsquery regconfig)
         #   5: query_text (plainto_tsquery input)
-        #   6: [filter_params for lexical_hits WHERE — duplicated]
-        #   7: limit
+        #   6: owner_id (languages to parse the query in)
+        #   7: [filter_params for lexical_hits WHERE — duplicated]
+        #   8: limit
         ordered_params: list[Any] = [
             vector_literal,
             model,
             *filter_params,
             query_language,
             query_text,
+            owner_id,
             *filter_params,
             limit,
         ]

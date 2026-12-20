@@ -2476,6 +2476,75 @@ class TestHybridRetrieval:
         assert len(results) >= 1
         assert results[0][0].id == entry.id
 
+    def _add_text(self, store, description, language, owner=TEST_OWNER):
+        """Add an entry without an embedding, so only full-text search can find it."""
+        entry = Entry(
+            id=make_id(),
+            type=EntryType.NOTE,
+            source="test",
+            tags=["fts-language"],
+            created=now_utc(),
+            data={"description": description},
+            language=language,
+        )
+        store.add(owner, entry)
+        return entry.id
+
+    def _text_search(self, store, query, **kwargs):
+        results = store.semantic_search(
+            TEST_OWNER, embedding=self._vec(768, 0), model="m", query_text=query, **kwargs
+        )
+        return {e.id for e, _ in results}
+
+    @pytest.mark.parametrize(
+        ("language", "description", "query"),
+        [
+            ("english", "The activated sensors are running", "activate the sensor"),
+            ("german", "Die Katzen schlafen in den Häusern", "Katze Haus"),
+            ("french", "Les réunions importantes du projet", "réunion importante"),
+            (SIMPLE, "The activated sensors are running", "activated sensors"),
+        ],
+    )
+    def test_fts_uses_each_entrys_language_by_default(self, store, language, description, query):
+        """Without query_language, a query matches an entry in the entry's own language (#427)."""
+        entry_id = self._add_text(store, description, language)
+        assert self._text_search(store, query) == {entry_id}
+
+    def test_fts_default_matches_every_language_in_one_search(self, store):
+        """One search finds the same word in entries stored under different languages."""
+        ids = {
+            self._add_text(store, f"Notes on activated sensors {lang}", lang)
+            for lang in ("english", "german", "french", SIMPLE)
+        }
+        assert self._text_search(store, "activated sensors") == ids
+
+    def test_fts_explicit_language_applies_to_every_entry(self, store):
+        """With query_language, the query is parsed in that language only."""
+        english = self._add_text(store, "The activated sensors are running", "english")
+        simple = self._add_text(store, "The activated sensors are running", SIMPLE)
+        assert self._text_search(store, "activating", query_language="english") == {english}
+        assert self._text_search(store, "activated", query_language=SIMPLE) == {simple}
+
+    def test_fts_default_counts_each_entry_once(self, store):
+        """A word that parses the same in several languages doesn't inflate an entry's score."""
+        for lang in ("english", "german", SIMPLE):
+            self._add_text(store, "sensor", lang)
+        results = store.semantic_search(
+            TEST_OWNER, embedding=self._vec(768, 0), model="m", query_text="sensor"
+        )
+        assert len(results) == 3
+        assert max(score for _, score in results) == pytest.approx(1 / 61)
+
+    def test_fts_default_stays_within_owner_and_filters(self, store):
+        """The per-language queries don't widen the owner or source filters."""
+        mine = self._add_text(store, "The activated sensors are running", "english")
+        self._add_text(store, "The activated sensors are running", "english", owner="other-owner")
+        try:
+            assert self._text_search(store, "activate sensor") == {mine}
+            assert self._text_search(store, "activate sensor", source="elsewhere") == set()
+        finally:
+            store.clear("other-owner")
+
     def test_hybrid_fuses_both_branches(self, store):
         """Entries matching both vector and FTS branches rank higher than single-branch hits."""
         # Entry 1: matches both vector (axis 0) and FTS ("planning")

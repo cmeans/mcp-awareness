@@ -412,6 +412,8 @@ The write tools (`remember`, `add_context`, `learn_pattern`, etc.) get an option
 
 **Language resolution at query time:**
 
+> **Superseded by #427 (2026-12-20):** without `language`, the query is parsed in each entry's own language. Falling back to `'simple'` meant a word form such as `activated` never matched an English entry, whose words are stored as stems. Step 2 was never built.
+
 1. Explicit `search(language=...)` parameter
 2. Caller's user preference
 3. Fall back to `'simple'`

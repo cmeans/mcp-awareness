@@ -16,7 +16,8 @@
 
 """Language detection and resolution for multilingual hybrid retrieval.
 
-Provides the language resolution chain used at write time and query time:
+Provides the language resolution chain used at write time (a search without a
+language uses each entry's own instead, #427):
 
   1. Explicit override (caller-provided ISO 639-1 code)
   2. User preference (ISO 639-1 code from ``users.preferences``)
