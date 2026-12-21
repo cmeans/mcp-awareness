@@ -347,8 +347,6 @@ class TestMatchesPattern:
     @pytest.mark.parametrize(
         ("conditions", "matches"),
         [
-            ({"source": "nas"}, True),
-            ({"alert_type": "threshold"}, True),
             ({"alert_id": "cpu-1"}, True),
             ({"metric": "cpu_pct"}, True),
             (
@@ -376,6 +374,30 @@ class TestMatchesPattern:
         effect = "unrelated words entirely" if matches else "suppress cpu_pct"
         pattern = _make_pattern(effect=effect, conditions=conditions)
         assert matches_pattern(alert, [pattern]) is matches
+
+    @pytest.mark.parametrize(
+        "conditions",
+        [
+            {"source": "nas"},
+            {"alert_type": "structural"},
+            {"source": "nas", "alert_type": "structural"},
+            {"source": "nas", "alert_id": None},
+        ],
+    )
+    def test_broad_fields_need_the_effect_too(self, conditions):
+        """Naming only a source or a type doesn't hide everything it covers."""
+        raid = _make_alert(
+            alert_id="raid", alert_type="structural", metric="", message="RAID array degraded"
+        )
+        stopped = _make_alert(alert_id="qbittorrent_stopped", alert_type="structural", metric="")
+        elsewhere = _make_alert(
+            source="ci", alert_id="qbittorrent_stopped", alert_type="threshold", metric=""
+        )
+        pattern = _make_pattern(effect="qbittorrent_stopped is normal", conditions=conditions)
+        assert not matches_pattern(raid, [pattern])
+        assert matches_pattern(stopped, [pattern])
+        assert not matches_pattern(elsewhere, [pattern])  # the fields still have to match
+        assert not matches_pattern(raid, [_make_pattern(effect="", conditions=conditions)])
 
     def test_named_field_the_alert_lacks(self):
         alert = _make_alert(metric="cpu_pct")

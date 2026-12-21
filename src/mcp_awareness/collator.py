@@ -34,8 +34,10 @@ from .store import Store
 _URGENCY_RANK = {"low": 0, "normal": 1, "high": 2}
 _MAX_FIRED_IN_BRIEFING = 10
 
-# Pattern conditions that name the alert exactly, instead of matching by words.
-_ALERT_FIELDS = ("source", "alert_type", "alert_id", "metric")
+# Pattern conditions that must equal the alert's own values. The specific ones are enough
+# to match an alert; the broad ones cover many, so the pattern's effect must match too.
+_SPECIFIC_FIELDS = ("alert_id", "metric")
+_ALERT_FIELDS = ("source", "alert_type", *_SPECIFIC_FIELDS)
 
 # Every condition the collator reads; it ignores any other.
 PATTERN_CONDITIONS = (*_ALERT_FIELDS, "day_of_week", "hour_range")
@@ -127,10 +129,10 @@ def is_suppressed(alert: Entry, suppressions: list[Entry]) -> bool:
 def matches_pattern(alert: Entry, patterns: list[Entry]) -> bool:
     """Check if an alert matches a learned pattern (expected anomaly).
 
-    A pattern whose conditions name alert fields (source, alert_type, alert_id, metric)
-    matches only an alert equal to it in every one of them; its effect is then just
-    text. Any other pattern matches by the words of its effect. Either way, the time
-    conditions (day_of_week, hour_range) must hold too.
+    The alert must equal the pattern in every alert field its conditions name (source,
+    alert_type, alert_id, metric). Unless they name alert_id or metric, the words of its
+    effect must match too: a source or alert_type alone would hide unrelated alerts. The
+    time conditions (day_of_week, hour_range) must hold in every case.
     """
     now = datetime.now(UTC)
 
@@ -141,10 +143,11 @@ def matches_pattern(alert: Entry, patterns: list[Entry]) -> bool:
             conditions = {}
         named = {f: conditions[f] for f in _ALERT_FIELDS if conditions.get(f) is not None}
 
-        if named:
-            if not _fields_match(named, alert):
-                continue
-        elif not _effect_matches_alert(p.data.get("effect", ""), alert.data):
+        if not _fields_match(named, alert):
+            continue
+        if not any(f in named for f in _SPECIFIC_FIELDS) and not _effect_matches_alert(
+            p.data.get("effect", ""), alert.data
+        ):
             continue
 
         # Evaluate conditions — all must match

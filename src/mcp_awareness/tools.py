@@ -442,15 +442,14 @@ async def learn_pattern(
     expected — they are not just metadata, and a pattern that matches too much hides
     real alerts.
     source: the source of the alerts it's about, or "" for every source.
-    conditions: name the alert with "alert_id" and/or "metric" (also "alert_type" and
-    "source"); every one named must equal the alert's exactly. "alert_type" or "source"
-    alone hides every such alert, critical ones too. Limit when it applies with
-    "day_of_week" ("friday") and "hour_range" ([2, 6], UTC). Other keys do nothing and
-    come back in ignored_conditions. Example:
+    conditions: name the alert with "alert_id" and/or "metric"; "alert_type" and
+    "source" can narrow it further. Every one named must equal the alert's exactly.
+    Limit when it applies with "day_of_week" ("friday") and "hour_range" ([2, 6], UTC).
+    Other keys do nothing and come back in ignored_conditions. Example:
     {"alert_id": "qbittorrent_stopped", "day_of_week": "friday"}.
-    effect: what to expect. If conditions names no alert field, the pattern matches
-    alerts by effect's words instead: an alert must share two of them, or half.
-    Prefer naming the alert.
+    effect: what to expect. If conditions names neither alert_id nor metric, effect's
+    words must match the alert too: it must share two of them, or half. Prefer naming
+    the alert.
     NOT for general facts, project notes, or personal knowledge — use remember for those.
     Quick test: does it have a "when X happens, expect Y"? -> learn_pattern. Otherwise -> remember.
     Any agent can write; any agent can read. Knowledge is portable across platforms.
