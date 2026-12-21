@@ -38,7 +38,7 @@ from datetime import timedelta
 from typing import Any, NamedTuple, NoReturn
 
 from . import server as _srv
-from .collator import generate_briefing
+from .collator import PATTERN_CONDITIONS, generate_briefing
 from .embeddings import EmbeddingProvider
 from .helpers import (
     DEFAULT_QUERY_LIMIT,
@@ -395,11 +395,14 @@ async def report_alert(
     details: dict[str, Any] | None = None,
     diagnostics: dict[str, Any] | None = None,
     resolved: bool = False,
+    metric: str | None = None,
 ) -> str:
     """Report an alert or resolve an existing one. Diagnostics should be
     captured at detection time — evidence may be transient. Use resolved=True
     to mark an existing alert as resolved. Alert levels: 'warning', 'critical'.
-    Alert types: 'threshold', 'structural', 'baseline'."""
+    Alert types: 'threshold', 'structural', 'baseline'.
+    metric: the metric the alert is about (e.g. 'cpu_pct'), so a suppression or a
+    learned pattern can name it."""
     _validate_enum(level, "level", VALID_ALERT_LEVELS)
     _validate_enum(alert_type, "alert_type", VALID_ALERT_TYPES)
     data: dict[str, Any] = {
@@ -409,6 +412,8 @@ async def report_alert(
         "message": message,
         "resolved": resolved,
     }
+    if metric:
+        data["metric"] = metric
     if details:
         data["details"] = details
     if diagnostics:
@@ -436,19 +441,23 @@ async def learn_pattern(
     The conditions and effect fields decide which alerts the briefing leaves out as
     expected — they are not just metadata, and a pattern that matches too much hides
     real alerts.
-    conditions: name the alert it's about with any of "source", "alert_type",
-    "alert_id" and "metric"; every one named must equal the alert's exactly. Limit when
-    it applies with "day_of_week" ("friday") and "hour_range" ([2, 6], UTC). Example:
+    source: the source of the alerts it's about, or "" for every source.
+    conditions: name the alert with "alert_id" and/or "metric" (also "alert_type" and
+    "source"); every one named must equal the alert's exactly. "alert_type" or "source"
+    alone hides every such alert, critical ones too. Limit when it applies with
+    "day_of_week" ("friday") and "hour_range" ([2, 6], UTC). Other keys do nothing and
+    come back in ignored_conditions. Example:
     {"alert_id": "qbittorrent_stopped", "day_of_week": "friday"}.
     effect: what to expect. If conditions names no alert field, the pattern matches
     alerts by effect's words instead: an alert must share two of them, or half.
-    Prefer naming the fields.
+    Prefer naming the alert.
     NOT for general facts, project notes, or personal knowledge — use remember for those.
     Quick test: does it have a "when X happens, expect Y"? -> learn_pattern. Otherwise -> remember.
     Any agent can write; any agent can read. Knowledge is portable across platforms.
 
     Returns:
-        JSON: {"status": "ok", "id": "<uuid>"}
+        JSON: {"status": "ok", "id": "<uuid>"}, plus "ignored_conditions": [...]
+        if conditions had keys that do nothing.
 
     If you receive an unstructured error, the failure is in the transport
     or platform layer, not in awareness."""
@@ -474,7 +483,10 @@ async def learn_pattern(
     )
     _srv.store.add(_srv._owner_id(), entry)
     _srv._generate_embedding(entry)
-    return json.dumps({"status": "ok", "id": entry.id})
+    reply: dict[str, Any] = {"status": "ok", "id": entry.id}
+    if ignored := sorted(set(conditions or {}) - set(PATTERN_CONDITIONS)):
+        reply["ignored_conditions"] = ignored
+    return json.dumps(reply)
 
 
 # The tool that updates each type of entry by logical_key, for type_mismatch hints.

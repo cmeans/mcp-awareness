@@ -224,8 +224,8 @@ async def learn_pattern(
     source: str,           # Which system this applies to
     tags: list[str],
     description: str,      # "qBittorrent sometimes stopped for maintenance on Fridays"
-    conditions: dict = None,  # {"day_of_week": "friday"}
-    effect: str = None,    # "suppress qbittorrent_stopped alerts"
+    conditions: dict = None,  # {"alert_id": "qbittorrent_stopped", "day_of_week": "friday"}
+    effect: str = None,    # "qBittorrent is stopped on purpose"
     learned_from: str = "conversation"
 ) -> str:
     """Record an operational pattern learned from conversation.
@@ -336,8 +336,8 @@ All entries in the store share a common envelope:
 ```json
 {
   "description": "qBittorrent sometimes stopped for maintenance on Fridays",
-  "conditions": { "day_of_week": "friday" },
-  "effect": "suppress qbittorrent_stopped alerts",
+  "conditions": { "alert_id": "qbittorrent_stopped", "day_of_week": "friday" },
+  "effect": "qBittorrent is stopped on purpose",
   "learned_from": "conversation"
 }
 ```

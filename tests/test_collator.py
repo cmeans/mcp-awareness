@@ -17,11 +17,13 @@
 """Tests for collation logic: suppression evaluation, pattern matching, briefing generation."""
 
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
 from mcp_awareness.collator import (
+    PATTERN_CONDITIONS,
     compose_mention,
     compose_summary,
     generate_briefing,
@@ -301,6 +303,9 @@ class TestMatchesPattern:
             ("Expect (high) CPU, briefly, during scrubs.", True),  # punctuation
             ("cpu-usage above normal limits", True),  # hyphens split words
             ("the for a", False),  # only stop words
+            ("threshold crossed nightly, cpu_pct", True),  # alert_type and metric
+            ("high\u2013cpu load all night", True),  # en dash
+            ("high\u2014cpu load all night", True),  # em dash
             ("", False),
         ],
     )
@@ -309,6 +314,30 @@ class TestMatchesPattern:
             alert_id="a1", alert_type="threshold", metric="cpu_pct", message="High CPU usage"
         )
         assert matches_pattern(alert, [_make_pattern(effect=effect)]) is matches
+
+    @pytest.mark.parametrize(
+        ("effect", "message"),
+        [
+            ("expect high CPU for 10 minutes", "Backup failed 10 minutes ago"),
+            ("usage expected to rise after the backup", "Disk failed to respond after reboot"),
+            ("router drops with loss of signal", "CPU at 95% of limit, with no recovery"),
+            ("high memory for 10 minutes", "High CPU"),  # filler still counts as length
+            ("dropped 443 of 8080 packets", "8080 requests, 443 slow"),  # numbers
+            ("noise on the attic sensor", "Fan on the roof failed"),  # stop words
+        ],
+    )
+    def test_filler_words_hide_nothing(self, effect, message):
+        alert = _make_alert(alert_id="x1", alert_type="structural", metric="", message=message)
+        assert not matches_pattern(alert, [_make_pattern(effect=effect)])
+
+    @pytest.mark.parametrize("conditions", ["CPU above 80%", None, ["cpu_pct"], 3])
+    def test_conditions_that_arent_an_object(self, conditions):
+        """The demo data used to have such a pattern; it mustn't break the briefing."""
+        alert = _make_alert(metric="cpu_pct")
+        for effect, matches in (("", False), ("suppress cpu_pct", True)):
+            pattern = _make_pattern(effect=effect)
+            pattern.data["conditions"] = conditions
+            assert matches_pattern(alert, [pattern]) is matches
 
     def test_shared_words_count_across_fields(self):
         alert = _make_alert(alert_id="scrub", metric="disk_busy", message="Slow")
@@ -847,6 +876,21 @@ class TestGenerateBriefing:
         assert ev["alerts_checked"] == 1
         assert ev["pattern_matched"] == 1
         assert ev["surfaced"] == 0
+
+    def test_demo_data_gives_a_briefing(self, store):
+        """The data seeded into an empty database works, and its pattern can match."""
+        seed = (Path(__file__).parent.parent / "seed-demo.sql").read_text()
+        with store._pool.connection() as conn:
+            conn.execute(seed)
+            row = conn.execute(
+                "UPDATE entries SET owner_id = %s WHERE id LIKE 'demo-%%' RETURNING id",
+                (TEST_OWNER,),
+            ).fetchone()
+        assert row
+        assert generate_briefing(store, TEST_OWNER)["evaluation"]["alerts_checked"] == 1
+        pattern = store.get_patterns(TEST_OWNER, "mcp-awareness")[0]
+        assert set(pattern.data["conditions"]) <= set(PATTERN_CONDITIONS)
+        assert pattern.data["effect"]
 
     def test_evaluation_stale_source_alerts_not_counted(self, store):
         """Alerts from stale sources are not counted in alerts_checked."""

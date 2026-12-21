@@ -37,9 +37,25 @@ _MAX_FIRED_IN_BRIEFING = 10
 # Pattern conditions that name the alert exactly, instead of matching by words.
 _ALERT_FIELDS = ("source", "alert_type", "alert_id", "metric")
 
+# Every condition the collator reads; it ignores any other.
+PATTERN_CONDITIONS = (*_ALERT_FIELDS, "day_of_week", "hour_range")
+
 # Words in a pattern's effect or an alert that say nothing about which alert it is.
 _STOP_WORDS = frozenset(
     ("suppress", "ignore", "skip", "the", "a", "an", "on", "in", "for", "and", "or", "is", "at")
+)
+
+# Words that don't count as shared, but do count towards the length of an effect, so
+# "high memory for 10 minutes" isn't half matched by "high". Numbers are treated alike.
+_FILLER_WORDS = frozenset(
+    (
+        *("to", "of", "with", "from", "by", "as", "be", "been", "are", "was", "were", "has"),
+        *("have", "it", "its", "this", "that", "these", "no", "not", "will", "should", "may"),
+        *("when", "while", "after", "before", "during", "until", "than", "then", "every"),
+        *("expect", "expected", "alert", "alerts"),
+        *("second", "seconds", "minute", "minutes", "min", "hour", "hours", "day", "days"),
+        *("week", "weeks", "month", "months"),
+    )
 )
 
 
@@ -119,7 +135,10 @@ def matches_pattern(alert: Entry, patterns: list[Entry]) -> bool:
     now = datetime.now(UTC)
 
     for p in patterns:
-        conditions = p.data.get("conditions") or {}
+        # Conditions written straight to the database may not be an object.
+        conditions = p.data.get("conditions")
+        if not isinstance(conditions, dict):
+            conditions = {}
         named = {f: conditions[f] for f in _ALERT_FIELDS if conditions.get(f) is not None}
 
         if named:
@@ -163,8 +182,10 @@ def _effect_matches_alert(effect: str, alert_data: dict[str, Any]) -> bool:
         return False
     fields = ("alert_id", "alert_type", "metric", "message")
     alert_words = _words(" ".join(str(alert_data.get(f) or "") for f in fields))
-    shared = len(effect_words & alert_words)
-    return shared >= 2 or shared * 2 >= len(effect_words)
+    shared = sum(
+        1 for w in effect_words & alert_words if w not in _FILLER_WORDS and not w.isdigit()
+    )
+    return shared >= 2 or (shared == 1 and len(effect_words) <= 2)
 
 
 def _conditions_match(conditions: dict[str, Any], now: datetime) -> bool:

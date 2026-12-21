@@ -757,6 +757,70 @@ class TestLearnPatternTool:
         assert patterns[0].data["conditions"] == {}
         assert patterns[0].data["effect"] == ""
 
+    @pytest.mark.anyio
+    async def test_learn_pattern_reports_ignored_conditions(self) -> None:
+        async def learn(conditions: dict[str, Any]) -> dict[str, Any]:
+            reply: dict[str, Any] = json.loads(
+                await server_mod.learn_pattern(
+                    source="nas", tags=[], description="d", conditions=conditions
+                )
+            )
+            return reply
+
+        every_condition = {
+            "source": "nas",
+            "alert_type": "threshold",
+            "alert_id": "a",
+            "metric": "m",
+            "day_of_week": "friday",
+            "hour_range": [2, 6],
+        }
+        assert "ignored_conditions" not in await learn(every_condition)
+        reply = await learn({"level": "warning", "alertid": "a", "metric": "m"})
+        assert reply["status"] == "ok"
+        assert reply["ignored_conditions"] == ["alertid", "level"]
+
+
+class TestAlertMetric:
+    """A metric set by report_alert is one suppressions and patterns can name."""
+
+    async def _report(self, metric: str | None) -> None:
+        await server_mod.report_status(source="nas", tags=[], metrics={}, ttl_sec=3600)
+        await server_mod.report_alert(
+            source="nas",
+            tags=[],
+            alert_id="a1",
+            level="warning",
+            alert_type="threshold",
+            message="Load is up",
+            metric=metric,
+        )
+
+    async def _evaluation(self) -> dict[str, Any]:
+        evaluation: dict[str, Any] = json.loads(await server_mod.get_briefing())["evaluation"]
+        return evaluation
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize(("metric", "hidden"), [("cpu_pct", 1), ("mem_pct", 0), (None, 0)])
+    async def test_pattern_names_the_metric(self, metric: str | None, hidden: int) -> None:
+        await self._report(metric)
+        await server_mod.learn_pattern(
+            source="nas", tags=[], description="d", conditions={"metric": "cpu_pct"}
+        )
+        assert (await self._evaluation())["pattern_matched"] == hidden
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize(("metric", "hidden"), [("cpu_pct", 1), ("mem_pct", 0), (None, 0)])
+    async def test_suppression_names_the_metric(self, metric: str | None, hidden: int) -> None:
+        await self._report(metric)
+        await server_mod.suppress_alert(source="nas", metric="cpu_pct")
+        assert (await self._evaluation())["suppressed"] == hidden
+
+    @pytest.mark.anyio
+    async def test_metric_is_left_out_when_not_given(self) -> None:
+        await self._report(None)
+        assert "metric" not in _store().get_active_alerts(TEST_OWNER, "nas")[0].data
+
 
 class TestInputValidation:
     @pytest.mark.anyio

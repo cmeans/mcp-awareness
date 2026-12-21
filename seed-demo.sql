@@ -119,7 +119,7 @@ VALUES (
   'mcp-awareness',
   NOW(), NOW(),
   '["demo", "pattern"]',
-  '{"description": "Example pattern: scheduled backups cause CPU spikes", "conditions": "CPU usage above 80% between 02:00-04:00", "effects": "Normal behavior — nightly backup job runs during this window. Do not alert.", "learned_from": "demo-seed"}',
+  '{"description": "Example pattern: scheduled backups cause CPU spikes", "conditions": {"metric": "cpu_pct", "hour_range": [2, 4]}, "effect": "Normal behavior — nightly backup job runs during this window. Do not alert.", "learned_from": "demo-seed"}',
   'backup-cpu-pattern'
 );
 
