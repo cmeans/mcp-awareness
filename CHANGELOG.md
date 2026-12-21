@@ -40,6 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The wheel and Docker image build again** with hatchling 1.30 and later. ([#432](https://github.com/cmeans/mcp-awareness/pull/432))
 
 ### Security
+- **OAuth signing keys are trusted for less time.** The server refreshes the provider's keys every 5 minutes instead of every hour, and after 24 hours without a successful refresh it stops using the keys it has and answers 503 until a refresh succeeds. A token's key id is now escaped in error and log messages. ([#509](https://github.com/cmeans/mcp-awareness/pull/509))
 - **The Docker image no longer includes pip**, whose bundled packages had known vulnerabilities. To add packages to an image built on this one, use `uv pip install --system`. ([#432](https://github.com/cmeans/mcp-awareness/pull/432))
 
 ### Maintenance

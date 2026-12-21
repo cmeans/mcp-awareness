@@ -1344,6 +1344,193 @@ class TestJwksFetchFailure:
             validator.validate(_kid_token("k1", expired=True))
 
 
+def _age_past_max(validator: OAuthTokenValidator) -> None:
+    """Make the cached key set older than JWKS_MAX_STALENESS now, without waiting."""
+    import mcp_awareness.oauth as oauth_mod
+
+    keys = validator._signing_keys
+    assert keys._fetched_at is not None
+    keys._fetched_at -= oauth_mod.JWKS_MAX_STALENESS + 1
+
+
+class TestJwksKeyLifetime:
+    """How long cached signing keys are trusted (#501)."""
+
+    def _make_validator(self, server: _JwksServer) -> OAuthTokenValidator:
+        return OAuthTokenValidator(issuer=TEST_ISSUER, audience=TEST_AUDIENCE, jwks_uri=server.uri)
+
+    def test_default_cache_ttl_is_five_minutes(self, jwks_server: _JwksServer) -> None:
+        assert self._make_validator(jwks_server)._signing_keys._ttl == 300
+
+    def test_max_staleness_is_a_day(self) -> None:
+        import mcp_awareness.oauth as oauth_mod
+
+        assert oauth_mod.JWKS_MAX_STALENESS == 24 * 3600
+
+    def test_keys_past_max_age_are_refused_when_refresh_fails(
+        self, jwks_server: _JwksServer, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        import logging
+
+        validator = self._make_validator(jwks_server)
+        jwks_server.replies = [_jwks("k1"), 503, "drop"]
+        token = _kid_token("k1")
+        assert validator.validate(token)["owner_id"] == TEST_OWNER
+        _age_past_max(validator)
+        with caplog.at_level(logging.WARNING, logger="mcp_awareness.oauth"):
+            for _ in range(2):
+                with pytest.raises(jwt.PyJWKClientConnectionError):
+                    validator.validate(token)
+        keys = validator._signing_keys
+        assert keys._keys == {}
+        assert keys._fetched_at is None
+        assert jwks_server.calls == 3
+        assert any("too old" in r.getMessage() for r in caplog.records)
+        assert not any("using the cached keys" in r.message for r in caplog.records)
+
+    def test_keys_past_max_age_are_refused_during_backoff(
+        self, jwks_server: _JwksServer, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A recent failed refresh doesn't keep keys past their maximum age in use."""
+        import mcp_awareness.oauth as oauth_mod
+
+        monkeypatch.setattr(oauth_mod, "JWKS_FAILURE_BACKOFF", 60)
+        validator = self._make_validator(jwks_server)
+        jwks_server.replies = [_jwks("k1"), 503]
+        token = _kid_token("k1")
+        validator.validate(token)
+        _expire(validator)
+        assert validator.validate(token)["owner_id"] == TEST_OWNER  # stale, still in use
+        _wait_idle(validator)  # the background refresh fails: backing off now
+        _age_past_max(validator)
+        with pytest.raises(jwt.PyJWKClientConnectionError, match="failed recently"):
+            validator.validate(token)
+        assert jwks_server.calls == 2
+
+    @pytest.mark.anyio
+    async def test_keys_past_max_age_get_503(self, jwks_server: _JwksServer) -> None:
+        validator = self._make_validator(jwks_server)
+        jwks_server.replies = [_jwks("k1"), 503]
+        token = _kid_token("k1")
+        validator.validate(token)
+        _age_past_max(validator)
+        sent: list[dict[str, Any]] = []
+
+        async def inner_app(scope: Any, receive: Any, send: Any) -> None:
+            raise AssertionError("the request shouldn't get through")
+
+        async def receive() -> dict[str, Any]:
+            return {"type": "http.request", "body": b""}
+
+        async def send(msg: dict[str, Any]) -> None:
+            sent.append(msg)
+
+        app = AuthMiddleware(
+            inner_app,
+            jwt_secret="",
+            oauth_validator=validator,
+            resource_metadata_url="/.well-known/oauth-protected-resource",
+        )
+        scope = {
+            "type": "http",
+            "path": "/mcp",
+            "method": "POST",
+            "headers": [(b"authorization", f"Bearer {token}".encode())],
+        }
+        await app(scope, receive, send)
+        start = next(m for m in sent if m["type"] == "http.response.start")
+        assert start["status"] == 503
+        assert b"retry-after" in dict(start.get("headers", []))
+
+    def test_fetch_after_max_age_restores_service(self, jwks_server: _JwksServer) -> None:
+        validator = self._make_validator(jwks_server)
+        jwks_server.replies = [_jwks("k1"), 503, _jwks("k1")]
+        token = _kid_token("k1")
+        validator.validate(token)
+        _age_past_max(validator)
+        with pytest.raises(jwt.PyJWKClientConnectionError):
+            validator.validate(token)
+        assert validator.validate(token)["owner_id"] == TEST_OWNER
+        assert jwks_server.calls == 3
+        # Fresh again: the next request uses the cache without a fetch.
+        assert validator.validate(token)["owner_id"] == TEST_OWNER
+        assert jwks_server.calls == 3
+
+    def test_keys_under_max_age_are_still_used_when_refresh_fails(
+        self, jwks_server: _JwksServer
+    ) -> None:
+        import mcp_awareness.oauth as oauth_mod
+
+        validator = self._make_validator(jwks_server)
+        jwks_server.replies = [_jwks("k1"), 503]
+        token = _kid_token("k1")
+        validator.validate(token)
+        keys = validator._signing_keys
+        assert keys._fetched_at is not None
+        keys._fetched_at -= oauth_mod.JWKS_MAX_STALENESS - 60
+        assert validator.validate(token)["owner_id"] == TEST_OWNER
+        _wait_idle(validator)
+        assert validator.validate(token)["owner_id"] == TEST_OWNER
+
+    @pytest.mark.parametrize("step", ["moments-ago", "not-found", "missing-in-cooldown"])
+    def test_kid_is_escaped_in_error_messages(
+        self, jwks_server: _JwksServer, monkeypatch: pytest.MonkeyPatch, step: str
+    ) -> None:
+        """A newline in the token's kid can't start a new line in the logged message."""
+        import mcp_awareness.oauth as oauth_mod
+
+        kid = "evil\nERROR forged log line"
+        validator = self._make_validator(jwks_server)
+        jwks_server.replies = [_jwks("k1"), _jwks("k1")]
+        if step == "moments-ago":
+            monkeypatch.setattr(oauth_mod, "JWKS_REFRESH_COOLDOWN", 60)
+            validator.validate(_kid_token("k1"))
+        elif step == "missing-in-cooldown":
+            monkeypatch.setattr(oauth_mod, "JWKS_REFRESH_COOLDOWN", 60)
+            with pytest.raises(jwt.PyJWKClientError):
+                validator.validate(_kid_token(kid))  # fetches, doesn't find it
+        with pytest.raises(jwt.PyJWKClientError) as excinfo:
+            validator.validate(_kid_token(kid))
+        message = str(excinfo.value)
+        assert "\n" not in message
+        assert repr(kid) in message
+        if step == "moments-ago":
+            assert isinstance(excinfo.value, jwt.PyJWKClientConnectionError)
+        else:
+            assert not isinstance(excinfo.value, jwt.PyJWKClientConnectionError)
+
+    def test_kid_is_escaped_after_waiting_on_a_fetch(
+        self, jwks_server: _JwksServer, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The message for a kid a fetch someone else started didn't find is escaped too."""
+        import mcp_awareness.oauth as oauth_mod
+
+        monkeypatch.setattr(oauth_mod, "JWKS_REFRESH_COOLDOWN", 60)
+        kid = "b\nERROR forged"
+        validator = self._make_validator(jwks_server)
+        keys = validator._signing_keys
+        jwks_server.replies = [("slow", _jwks("k1"))]  # answered after 0.2 s
+        errors: list[BaseException] = []
+
+        def check_a() -> None:
+            try:
+                validator.validate(_kid_token("a"))
+            except BaseException as exc:  # recorded for the assert below
+                errors.append(exc)
+
+        first = threading.Thread(target=check_a)
+        first.start()
+        _wait_fetching(validator)
+        assert keys._fetching
+        with pytest.raises(jwt.PyJWKClientError) as excinfo:
+            validator.validate(_kid_token(kid))  # waits on the fetch "a" started
+        first.join(5)
+        assert len(errors) == 1
+        assert "\n" not in str(excinfo.value)
+        assert repr(kid) in str(excinfo.value)
+        assert jwks_server.calls == 1
+
+
 class TestJwksOutageResponse:
     async def _status_and_headers(
         self, error: Exception | None, token: str = "some-token", jwt_secret: str = ""
