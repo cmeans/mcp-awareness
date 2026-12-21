@@ -1618,11 +1618,12 @@ async def _embed_query(provider: EmbeddingProvider, query: str) -> _QueryEmbeddi
     future = asyncio.get_running_loop().run_in_executor(
         _query_pool, _embed_query_blocking, provider, query, abandoned
     )
+    failure: Exception
     try:
         return _QueryEmbedding(await asyncio.wait_for(future, QUERY_EMBEDDING_TIMEOUT))
     except ConnectionError:
-        pass
-    except TimeoutError:
+        failure = _srv._ProviderBroken("unavailable")
+    except TimeoutError as exc:
         abandoned.set()
         logger.warning(
             "Query embedding took more than %d s; searching by words only",
@@ -1630,8 +1631,10 @@ async def _embed_query(provider: EmbeddingProvider, query: str) -> _QueryEmbeddi
         )
         if not retry_at:
             return _QueryEmbedding(None, timed_out=True)
+        failure = exc
     with _srv._index_lock:
         _srv._query_retry_at = time.monotonic() + QUERY_EMBEDDING_RETRY
+    _srv._health_failed("embeddings", failure)
     logger.warning(
         "Embedding model %s is unavailable; searching by words only, trying it again in %d s",
         provider.model_name,
