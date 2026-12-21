@@ -360,6 +360,22 @@ class TestMatchesPattern:
         conditions = {"alert_id": "a1", "hour_range": None, "day_of_week": None}
         assert matches_pattern(_make_alert(), [_make_pattern(conditions=conditions)])
 
+    @pytest.mark.parametrize(
+        ("hours", "hour", "matches"),
+        [
+            ([22, 6], 22, True),
+            ([22, 6], 5, True),
+            ([22, 6], 6, False),
+            ([2, 6], 2, True),
+            ([2, 6], 6, False),
+        ],
+    )
+    def test_hour_range_ends_before_its_last_hour(self, hours, hour, matches):
+        with patch("mcp_awareness.collator.datetime") as mock_dt:
+            mock_dt.now.return_value = datetime(2026, 3, 19, hour, 0, tzinfo=UTC)
+            pattern = _make_pattern(conditions={"hour_range": hours})
+            assert matches_pattern(_make_alert(), [pattern]) is matches
+
     def test_whole_day_hour_range(self):
         assert matches_pattern(_make_alert(), [_make_pattern(conditions={"hour_range": [0, 24]})])
 
