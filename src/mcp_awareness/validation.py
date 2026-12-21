@@ -106,6 +106,14 @@ class SchemaInUseError(Exception):
         super().__init__(f"Cannot delete schema: {total_count} record(s) still reference it")
 
 
+class SchemaDeletedError(Exception):
+    """Raised when a record's schema was deleted after its content was validated.
+
+    Callers at the MCP boundary translate this into a structured
+    schema_not_found error response.
+    """
+
+
 class SchemaRefMismatchError(Exception):
     """Raised when an upsert would move a record to a different schema family.
 
@@ -139,18 +147,3 @@ class EntryTypeMismatchError(Exception):
         super().__init__(
             f"Entry {entry_id} is a {entry_type}; an upsert can't change it to a {requested_type}"
         )
-
-
-class _RefCounter(Protocol):
-    """Minimal protocol for assert_schema_deletable's store dependency."""
-
-    def count_records_referencing(
-        self, owner_id: str, schema_logical_key: str
-    ) -> tuple[int, list[str]]: ...
-
-
-def assert_schema_deletable(store: _RefCounter, owner_id: str, schema_logical_key: str) -> None:
-    """Raise SchemaInUseError if any non-deleted records reference this schema."""
-    count, ids = store.count_records_referencing(owner_id, schema_logical_key)
-    if count > 0:
-        raise SchemaInUseError(total_count=count, referencing_records=ids)

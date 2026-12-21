@@ -297,6 +297,28 @@ class TestRLSSystemSchemaFallback:
         assert found is not None
         assert found.id == schema_entry.id
         assert found.data["family"] == "schema:shared-thing"
+
+        # She can save a record against it, which checks that it's still live.
+        record = Entry(
+            id=make_id(),
+            type=EntryType.RECORD,
+            source="alice-source",
+            tags=[],
+            created=now_utc(),
+            expires=None,
+            data={
+                "schema_ref": "schema:shared-thing",
+                "schema_version": "1.0.0",
+                "content": {},
+                "description": "r",
+            },
+            logical_key="shared-record",
+        )
+        _, created = rls_store.upsert_by_logical_key(
+            "alice", "alice-source", "shared-record", record, schema_id=found.id
+        )
+        assert created
+        rls_store.soft_delete_by_id("alice", record.id)
         assert rls_store.get_stats("alice")["schemas"] == [
             {"family": "schema:shared-thing", "version": "1.0.0", "record_count": 0}
         ]

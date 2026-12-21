@@ -44,7 +44,13 @@ from psycopg_pool import ConnectionPool
 from .language import SIMPLE
 from .schema import Entry, EntryType, ensure_dt, ensure_dt_optional, make_id, now_utc, to_iso
 from .store import SearchHit, SearchResults
-from .validation import EntryTypeMismatchError, SchemaRefMismatchError
+from .validation import (
+    EntryTypeMismatchError,
+    SchemaDeletedError,
+    SchemaInUseError,
+    SchemaRefMismatchError,
+    compose_schema_logical_key,
+)
 
 # Default owner for backward compatibility — used as column DEFAULT in DDL
 # so inserts without explicit owner_id still work.
@@ -71,6 +77,14 @@ TRASH_RETENTION_DAYS = 30
 
 # Fewest rows each branch of hybrid_search keeps before fusing them
 _MIN_BRANCH_LIMIT = 50
+
+
+def _schema_lock_key(schema_logical_key: str) -> int:
+    """Advisory lock key for a schema version, the same in every process.
+
+    Without the owner, since a record can use a shared _system schema.
+    """
+    return int(hashlib.sha256(f"schema:{schema_logical_key}".encode()).hexdigest(), 16) % (2**63)
 
 
 class PostgresStore:
@@ -708,17 +722,36 @@ class PostgresStore:
         return entry
 
     def upsert_by_logical_key(
-        self, owner_id: str, source: str, logical_key: str, entry: Entry
+        self,
+        owner_id: str,
+        source: str,
+        logical_key: str,
+        entry: Entry,
+        schema_id: str | None = None,
     ) -> tuple[Entry, bool]:
         """Upsert by source + logical_key. Returns (entry, created).
 
         Uses a single connection for the entire operation: INSERT attempt,
         existing-row fetch, and conditional update all share one connection
         and transaction to avoid pool contention under concurrency.
+
+        With schema_id, a record is written only if that schema is still live,
+        and the schema can't be deleted until the write is done.
         """
         entry.language = self.validate_regconfig(entry.language)
         with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             self._set_rls_context(cur, owner_id)
+            if schema_id is not None:
+                # Shared: records can be written side by side, but not during a delete.
+                schema_key = compose_schema_logical_key(
+                    entry.data["schema_ref"], entry.data["schema_version"]
+                )
+                cur.execute(
+                    "SELECT pg_advisory_xact_lock_shared(%s)", (_schema_lock_key(schema_key),)
+                )
+                cur.execute(_load_sql("schema_is_live"), (schema_id,))
+                if cur.fetchone() is None:
+                    raise SchemaDeletedError(schema_key)
             # Attempt insert; on conflict, return inserted=false
             cur.execute(
                 _load_sql("upsert_by_logical_key"),
@@ -851,16 +884,30 @@ class PostgresStore:
 
     def soft_delete_by_id(self, owner_id: str, entry_id: str) -> bool:
         """Soft-delete a single entry. Returns True if an entry was trashed."""
-        now = datetime.now(UTC)
-        trash_expires = now + timedelta(days=TRASH_RETENTION_DAYS)
         with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             self._set_rls_context(cur, owner_id)
-            cur.execute(
-                _load_sql("soft_delete_by_id"),
-                (now, trash_expires, owner_id, entry_id),
-            )
-            affected = cur.rowcount
-        return affected > 0
+            return self._trash_one(cur, owner_id, entry_id)
+
+    def soft_delete_schema(self, owner_id: str, entry_id: str, schema_logical_key: str) -> bool:
+        """Soft-delete a schema, or raise SchemaInUseError if live records use it.
+
+        Waits for records being written against the schema, so the count
+        includes them; see upsert_by_logical_key.
+        """
+        with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+            self._set_rls_context(cur, owner_id)
+            cur.execute("SELECT pg_advisory_xact_lock(%s)", (_schema_lock_key(schema_logical_key),))
+            count, ids = self._count_records(cur, owner_id, schema_logical_key)
+            if count:
+                raise SchemaInUseError(total_count=count, referencing_records=ids)
+            return self._trash_one(cur, owner_id, entry_id)
+
+    @staticmethod
+    def _trash_one(cur: psycopg.Cursor[dict[str, Any]], owner_id: str, entry_id: str) -> bool:
+        now = datetime.now(UTC)
+        trash_expires = now + timedelta(days=TRASH_RETENTION_DAYS)
+        cur.execute(_load_sql("soft_delete_by_id"), (now, trash_expires, owner_id, entry_id))
+        return cur.rowcount > 0
 
     def soft_delete_by_tags(self, owner_id: str, tags: list[str]) -> int:
         """Soft-delete all entries matching ALL given tags (AND logic).
@@ -1566,7 +1613,16 @@ class PostgresStore:
     def count_records_referencing(
         self, owner_id: str, schema_logical_key: str
     ) -> tuple[int, list[str]]:
-        """Count and sample-id records referencing a schema version.
+        """Count and sample-id records referencing a schema version."""
+        with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+            self._set_rls_context(cur, owner_id)
+            return self._count_records(cur, owner_id, schema_logical_key)
+
+    @staticmethod
+    def _count_records(
+        cur: psycopg.Cursor[dict[str, Any]], owner_id: str, schema_logical_key: str
+    ) -> tuple[int, list[str]]:
+        """Count records referencing a schema version, with the first few ids.
 
         Splits schema_logical_key on the last ':' to obtain schema_ref and version.
         schema_ref may itself contain ':' (e.g. "schema:edge-manifest:1.0.0").
@@ -1581,16 +1637,13 @@ class PostgresStore:
         assert sep == ":", f"schema_logical_key must contain ':': {schema_logical_key!r}"
         assert ref, f"schema_logical_key has empty ref component: {schema_logical_key!r}"
         assert version, f"schema_logical_key has empty version component: {schema_logical_key!r}"
-        with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
-            self._set_rls_context(cur, owner_id)
-            cur.execute(_load_sql("count_records_referencing"), (owner_id, ref, version))
-            count_row = cur.fetchone()
-            count = int(count_row["cnt"]) if count_row else 0
-            if count == 0:
-                return (0, [])
-            cur.execute(_load_sql("list_records_referencing_ids"), (owner_id, ref, version))
-            ids = [str(r["id"]) for r in cur.fetchall()]
-        return (count, ids)
+        cur.execute(_load_sql("count_records_referencing"), (owner_id, ref, version))
+        count_row = cur.fetchone()
+        count = int(count_row["cnt"]) if count_row else 0
+        if count == 0:
+            return (0, [])
+        cur.execute(_load_sql("list_records_referencing_ids"), (owner_id, ref, version))
+        return (count, [str(r["id"]) for r in cur.fetchall()])
 
     # ------------------------------------------------------------------
     # User operations (for OAuth auto-provisioning)

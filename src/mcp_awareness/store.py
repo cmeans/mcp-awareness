@@ -175,7 +175,12 @@ class Store(Protocol):
         ...
 
     def upsert_by_logical_key(
-        self, owner_id: str, source: str, logical_key: str, entry: Entry
+        self,
+        owner_id: str,
+        source: str,
+        logical_key: str,
+        entry: Entry,
+        schema_id: str | None = None,
     ) -> tuple[Entry, bool]:
         """Upsert by source + logical_key. Returns (entry, created).
 
@@ -184,6 +189,9 @@ class Store(Protocol):
         schema_version is replaced like any other changed field; a different
         schema_ref raises SchemaRefMismatchError. An existing entry of another
         type raises EntryTypeMismatchError.
+
+        schema_id: for a record, the schema entry its content was validated
+        against. Raises SchemaDeletedError if it has been deleted since.
         """
         ...
 
@@ -193,6 +201,14 @@ class Store(Protocol):
 
     def get_tags(self, owner_id: str) -> list[dict[str, Any]]:
         """Get all tags in use with usage counts."""
+        ...
+
+    def soft_delete_schema(self, owner_id: str, entry_id: str, schema_logical_key: str) -> bool:
+        """Soft-delete a schema that no record uses. Returns True if it was trashed.
+
+        Raises SchemaInUseError if any live record references it. A record can't
+        be written against the schema while this runs.
+        """
         ...
 
     def soft_delete_by_id(self, owner_id: str, entry_id: str) -> bool:

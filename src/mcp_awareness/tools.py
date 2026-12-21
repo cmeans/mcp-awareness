@@ -742,6 +742,7 @@ async def create_record(
     If you receive an unstructured error, the failure is in the transport
     or platform layer, not in awareness."""
     from mcp_awareness.validation import (
+        SchemaDeletedError,
         SchemaRefMismatchError,
         resolve_schema,
         validate_record_content,
@@ -817,7 +818,16 @@ async def create_record(
 
     try:
         saved, created = _srv.store.upsert_by_logical_key(
-            _srv._owner_id(), source, logical_key, entry
+            _srv._owner_id(), source, logical_key, entry, schema_id=resolved.id
+        )
+    except SchemaDeletedError:
+        _error_response(
+            "schema_not_found",
+            f"Schema {schema_ref}:{schema_version} was deleted while the record was being saved",
+            retryable=False,
+            schema_ref=schema_ref,
+            schema_version=schema_version,
+            searched_owners=[_srv._owner_id(), "_system"],
         )
     except SchemaRefMismatchError as e:
         _error_response(
@@ -1160,7 +1170,7 @@ async def delete_entry(
     error, the failure is in the transport or platform layer, not in awareness."""
     if entry_id:
         from mcp_awareness.schema import EntryType
-        from mcp_awareness.validation import SchemaInUseError, assert_schema_deletable
+        from mcp_awareness.validation import SchemaInUseError
 
         _candidate = _srv.store.get_entry_by_id(_srv._owner_id(), entry_id)
         if (
@@ -1169,7 +1179,7 @@ async def delete_entry(
             and _candidate.logical_key is not None
         ):
             try:
-                assert_schema_deletable(_srv.store, _srv._owner_id(), _candidate.logical_key)
+                _srv.store.soft_delete_schema(_srv._owner_id(), entry_id, _candidate.logical_key)
             except SchemaInUseError as e:
                 _error_response(
                     "schema_in_use",
@@ -1179,7 +1189,8 @@ async def delete_entry(
                     referencing_records=e.referencing_records,
                     total_count=e.total_count,
                 )
-        _srv.store.soft_delete_by_id(_srv._owner_id(), entry_id)
+        else:
+            _srv.store.soft_delete_by_id(_srv._owner_id(), entry_id)
         return json.dumps(
             {
                 "status": "acknowledged",
@@ -1189,7 +1200,7 @@ async def delete_entry(
             }
         )
     if tags:
-        # NOTE: bulk-delete by tags does NOT currently consult assert_schema_deletable;
+        # NOTE: bulk-delete by tags does NOT check whether a schema is in use;
         # a schema referenced by live records can be soft-deleted here, unlike the
         # single-id path above. Tracked as a follow-up — see issue #288.
         if not confirm:
@@ -1221,8 +1232,8 @@ async def delete_entry(
             retryable=False,
         )
     et = _parse_entry_type(entry_type)
-    # NOTE: bulk-delete by source (± entry_type) does NOT consult
-    # assert_schema_deletable; schemas referenced by live records can still be
+    # NOTE: bulk-delete by source (± entry_type) does NOT check
+    # whether a schema is in use; schemas referenced by live records can still be
     # soft-deleted here, unlike the single-id path above. Tracked by issue #288.
     if not confirm:
         entries = _srv.store.get_entries(_srv._owner_id(), entry_type=et, source=source)

@@ -22,7 +22,9 @@ _owner_id / store accessors (both monkeypatched for tests).
 
 from __future__ import annotations
 
+import asyncio
 import json
+import threading
 from typing import Any, cast
 
 import pytest
@@ -1336,3 +1338,104 @@ async def test_get_knowledge_returns_structured_data_only_when_asked(configured_
     assert await types() == {"note", "pattern", "context", "preference"}
     for entry_type in EntryType:
         assert await types(entry_type=entry_type.value) == {entry_type.value}
+
+
+# ------------------------------------------------------------------
+# Deleting a schema while a record is written against it (#465)
+# ------------------------------------------------------------------
+
+
+async def _register_thing() -> str:
+    from mcp_awareness.tools import register_schema
+
+    created = await register_schema(
+        source="test",
+        tags=[],
+        description="s",
+        family="schema:thing",
+        version="1.0.0",
+        schema={"type": "object"},
+    )
+    return json.loads(created)["id"]
+
+
+async def _create_thing() -> str:
+    from mcp_awareness.tools import create_record
+
+    return await create_record(
+        source="test",
+        tags=[],
+        description="r",
+        logical_key="r1",
+        schema_ref="schema:thing",
+        schema_version="1.0.0",
+        content={},
+    )
+
+
+@pytest.mark.anyio
+async def test_record_is_refused_if_its_schema_was_just_deleted(configured_server, monkeypatch):
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    store = configured_server.store
+    schema_id = await _register_thing()
+
+    def delete_after_validating(schema_body, content):
+        assert store.soft_delete_schema(TEST_OWNER, schema_id, "schema:thing:1.0.0")
+        return []
+
+    monkeypatch.setattr("mcp_awareness.validation.validate_record_content", delete_after_validating)
+    with pytest.raises(ToolError) as excinfo:
+        await _create_thing()
+    assert json.loads(str(excinfo.value))["error"]["code"] == "schema_not_found"
+    assert store.get_entries(TEST_OWNER, entry_type=EntryType.RECORD) == []
+
+
+@pytest.mark.anyio
+async def test_schema_delete_waits_for_a_record_being_saved(configured_server, monkeypatch):
+    """The delete starts once the record's schema check has passed, and is refused."""
+    from mcp_awareness import postgres_store
+    from mcp_awareness.validation import SchemaInUseError
+
+    store = configured_server.store
+    schema_id = await _register_thing()
+    outcome: list[object] = []
+
+    def delete() -> None:
+        try:
+            outcome.append(store.soft_delete_schema(TEST_OWNER, schema_id, "schema:thing:1.0.0"))
+        except SchemaInUseError as exc:
+            outcome.append(exc)
+
+    deleting = threading.Thread(target=delete)
+    load_sql = postgres_store._load_sql
+
+    def load_and_delete(name: str) -> str:
+        if name == "upsert_by_logical_key":  # the record's insert, after its schema check
+            deleting.start()
+            deleting.join(timeout=1)
+            assert deleting.is_alive(), "the delete didn't wait for the record"
+        return load_sql(name)
+
+    monkeypatch.setattr(postgres_store, "_load_sql", load_and_delete)
+    await _create_thing()
+    deleting.join(timeout=10)
+    assert [type(o) for o in outcome] == [SchemaInUseError]
+    assert store.find_schema(TEST_OWNER, "schema:thing:1.0.0") is not None
+
+
+@pytest.mark.anyio
+async def test_records_are_saved_side_by_side(configured_server, monkeypatch):
+    """Two records of one schema don't wait for each other."""
+    store = configured_server.store
+    await _register_thing()
+    with store._pool.connection() as conn, conn.transaction():
+        from mcp_awareness.postgres_store import _schema_lock_key
+
+        conn.execute(
+            "SELECT pg_advisory_xact_lock_shared(%s)", (_schema_lock_key("schema:thing:1.0.0"),)
+        )
+        saving = threading.Thread(target=lambda: asyncio.run(_create_thing()))
+        saving.start()
+        saving.join(timeout=10)
+        assert not saving.is_alive()
