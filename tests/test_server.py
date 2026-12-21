@@ -1963,6 +1963,20 @@ class TestErrorDetail:
         assert exc_info.value.code == code
 
     @pytest.mark.anyio
+    async def test_prompt_value_error_without_cause_passes_through(self) -> None:
+        """A ValueError the SDK raises without a cause is left as it is."""
+        from unittest.mock import patch
+
+        from mcp.server.mcpserver import MCPServer
+
+        m = self._server()
+        with (
+            patch.object(MCPServer, "get_prompt", side_effect=ValueError("bare")),
+            pytest.raises(ValueError, match=r"^bare$"),
+        ):
+            await m.get_prompt("anything")
+
+    @pytest.mark.anyio
     async def test_prompt_crash_is_logged_with_traceback(self, caplog) -> None:
         from mcp import Client, MCPError
 
