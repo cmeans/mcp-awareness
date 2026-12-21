@@ -31,6 +31,7 @@ from types import SimpleNamespace
 from typing import Any, ClassVar
 
 import psycopg
+import psycopg_pool
 import pytest
 from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
@@ -39,7 +40,7 @@ from psycopg import sql as psql
 
 from mcp_awareness import server as server_mod
 from mcp_awareness import tools as tools_mod
-from mcp_awareness.embeddings import OllamaEmbedding
+from mcp_awareness.embeddings import NullEmbedding, OllamaEmbedding
 from mcp_awareness.helpers import parse_min_similarity
 from mcp_awareness.language import SIMPLE
 from mcp_awareness.postgres_store import PostgresStore
@@ -6044,3 +6045,441 @@ class TestWriteResponseShapes:
             f"{sorted(stale)}. Remove from ECHO_EXEMPTIONS and from "
             f"_invoke_with_sentinels."
         )
+
+
+class TestServerHealth:
+    """The server reports failures of what it depends on into Awareness (#484)."""
+
+    @pytest.fixture
+    def provider(self, monkeypatch: pytest.MonkeyPatch) -> _FakeProvider:
+        provider = _FakeProvider()
+        # A test above reloads the server module, which can leave another default owner.
+        monkeypatch.setattr(server_mod, "DEFAULT_OWNER", TEST_OWNER)
+        monkeypatch.setattr(server_mod, "_embedding_provider", provider)
+        monkeypatch.setattr(server_mod._embedding_pool, "submit", lambda fn, *args: fn(*args))
+        # No index check starts on its own thread; the tests that need one run it.
+        monkeypatch.setattr(server_mod, "_CATCH_UP_RETRY", float("inf"))
+        # conftest turns the writes off for other tests; here they run right away.
+        monkeypatch.setattr(server_mod._health_pool, "submit", lambda fn, *args: fn(*args))
+        return provider
+
+    @pytest.fixture
+    def writes(self, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+        """What the health report writes, in order: alert ids, and "status"."""
+        s = _store()
+        written: list[str] = []
+        upsert_alert, upsert_status = s.upsert_alert, s.upsert_status
+
+        def alert(owner: str, source: str, tags: list[str], alert_id: str, data: Any) -> Entry:
+            written.append(alert_id)
+            return upsert_alert(owner, source, tags, alert_id, data)
+
+        def status(owner: str, source: str, tags: list[str], data: Any) -> Entry:
+            written.append("status")
+            return upsert_status(owner, source, tags, data)
+
+        monkeypatch.setattr(s, "upsert_alert", alert)
+        monkeypatch.setattr(s, "upsert_status", status)
+        return written
+
+    @staticmethod
+    async def _save(description: str = "d") -> None:
+        await server_mod.remember(source="s", tags=["t"], description=description, learned_from="t")
+
+    @staticmethod
+    def _alerts(owner: str = TEST_OWNER) -> list[Entry]:
+        return _store().get_active_alerts(owner, source=server_mod.HEALTH_SOURCE)
+
+    @staticmethod
+    def _rows(owner: str = TEST_OWNER) -> list[Entry]:
+        return _store().get_entries(owner, source=server_mod.HEALTH_SOURCE)
+
+    @staticmethod
+    def _status(owner: str = TEST_OWNER) -> dict[str, Any]:
+        status = _store().get_latest_status(owner, server_mod.HEALTH_SOURCE)
+        assert status is not None
+        return status.data
+
+    @pytest.mark.anyio
+    async def test_outage_raises_one_alert(self, provider, writes) -> None:
+        provider.up = False
+        await self._save()
+        [alert] = self._alerts()
+        assert alert.data["alert_id"] == "embedding-provider"
+        assert alert.data["level"] == "warning"
+        assert alert.tags == ["awareness-server", "health"]
+        assert alert.data["message"].startswith(
+            "Embeddings with mock are failing (the provider is unavailable)."
+        )
+        assert "'it will be retried'" in alert.data["message"]
+        assert self._status()["metrics"] == {"embeddings": "failing"}
+        assert "ttl_sec" not in self._status()  # an idle server isn't stale
+        briefing = json.loads(await server_mod.get_briefing())
+        assert briefing["attention_needed"]
+        assert briefing["sources"][server_mod.HEALTH_SOURCE]["status"] == "warning"
+
+    @pytest.mark.anyio
+    async def test_repeated_failures_write_nothing(self, provider, writes) -> None:
+        provider.up = False
+        for i in range(5):
+            await self._save(f"n{i}")
+        server_mod._query_retry_at = 0.0  # let a search find the outage too
+        await server_mod.search(query="q")
+        assert writes == ["embedding-provider", "status"]
+        assert len(self._rows()) == 2
+
+    @pytest.mark.anyio
+    async def test_recovery_resolves_the_alert(self, provider, writes) -> None:
+        provider.up = False
+        await self._save()
+        provider.up = True
+        await self._save()
+        assert self._alerts() == []
+        [alert] = [e for e in self._rows() if e.type == EntryType.ALERT]
+        assert alert.data["resolved"] is True
+        assert self._status()["metrics"] == {"embeddings": "ok"}
+        assert writes == ["embedding-provider", "status", "embedding-provider", "status"]
+        await self._save()
+        await server_mod.search(query="q")
+        assert len(writes) == 4  # working is news only once
+
+    @pytest.mark.anyio
+    async def test_search_finds_an_outage(self, provider, writes) -> None:
+        provider.up = False
+        await server_mod.search(query="q")
+        [alert] = self._alerts()
+        assert "the provider is unavailable" in alert.data["message"]
+
+    @pytest.mark.anyio
+    async def test_first_success_ends_an_earlier_process_alert(self, provider, writes) -> None:
+        data = {"alert_id": "embedding-provider", "level": "warning", "alert_type": "structural",
+                "message": "m", "resolved": False}  # fmt: skip
+        _store().upsert_alert(TEST_OWNER, server_mod.HEALTH_SOURCE, [], "embedding-provider", data)
+        writes.clear()
+        await self._save()
+        assert self._alerts() == []
+        assert writes == ["embedding-provider", "status"]
+
+    @pytest.mark.anyio
+    async def test_first_success_without_an_alert_writes_only_the_status(
+        self, provider, writes
+    ) -> None:
+        await self._save()
+        assert writes == ["status"]
+        assert self._status()["metrics"] == {"embeddings": "ok"}
+
+    @pytest.mark.anyio
+    async def test_failing_write_goes_no_further(
+        self, provider, writes, monkeypatch, caplog
+    ) -> None:
+        """It's tried again at the next failure or success a minute or more later, not at
+        every one."""
+        clock = [1000.0]
+        monkeypatch.setattr(server_mod, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+        s = _store()
+        upsert_alert = s.upsert_alert
+
+        def boom(*args: Any) -> Any:
+            raise psycopg.OperationalError("db down")
+
+        monkeypatch.setattr(s, "upsert_alert", boom)
+        provider.up = False
+        await self._save()
+        page = json.loads(await server_mod.search(query="q"))
+        assert "degraded" in page
+        await self._save()
+        assert caplog.text.count("own health couldn't be recorded") == 1  # no retry per request
+        monkeypatch.setattr(s, "upsert_alert", upsert_alert)
+        clock[0] += server_mod._HEALTH_RETRY - 1
+        await self._save()
+        assert self._alerts() == []
+        clock[0] += 1
+        await self._save()
+        [alert] = self._alerts()
+        assert alert.data["alert_id"] == "embedding-provider"
+        await self._save()
+        assert writes == ["embedding-provider", "status"]
+
+    @pytest.mark.anyio
+    async def test_failed_resolve_is_tried_again(self, provider, writes, monkeypatch) -> None:
+        clock = [1000.0]
+        monkeypatch.setattr(server_mod, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+        provider.up = False
+        await self._save()
+        provider.up = True
+        s = _store()
+        get_active = s.get_active_alerts
+
+        def boom(*args: Any, **kwargs: Any) -> Any:
+            raise psycopg.OperationalError("db down")
+
+        monkeypatch.setattr(s, "get_active_alerts", boom)
+        await self._save()
+        monkeypatch.setattr(s, "get_active_alerts", get_active)
+        await self._save()
+        assert len(self._alerts()) == 1  # within the retry wait
+        clock[0] += server_mod._HEALTH_RETRY
+        await self._save()
+        assert self._alerts() == []
+
+    @pytest.mark.anyio
+    async def test_reraised_when_another_process_resolves_it(
+        self, provider, writes, monkeypatch
+    ) -> None:
+        """Process B finds embeddings working while process A's still fail."""
+        clock = [1000.0]
+        monkeypatch.setattr(server_mod, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+        names = ("_health", "_index_failing", "_health_unwritten", "_health_reassert_at")
+        a = {n: getattr(server_mod, n) for n in names}
+        provider.up = False
+        await self._save()  # A raises the alert
+        for n in names:
+            monkeypatch.setattr(server_mod, n, type(a[n])())
+        monkeypatch.setattr(server_mod, "_health_seed", None)
+        provider.up = True
+        await self._save()  # B resolves it
+        assert self._alerts() == []
+        for n in names:
+            monkeypatch.setattr(server_mod, n, a[n])
+        provider.up = False
+        writes.clear()
+        clock[0] += server_mod._HEALTH_STATUS_INTERVAL - 1
+        await self._save()  # A, within the interval: nothing
+        assert writes == []
+        clock[0] += 1
+        await self._save()  # A raises it again
+        assert [x.data["alert_id"] for x in self._alerts()] == ["embedding-provider"]
+        assert self._status()["metrics"]["embeddings"] == "failing"
+        assert writes == ["embedding-provider", "status"]
+
+    def test_exit_hook_cancels_queued_writes(self, monkeypatch) -> None:
+        """The exit hook shuts the pool down and cancels writes not yet started."""
+        import concurrent.futures
+
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        gate = threading.Event()
+        pool.submit(gate.wait, 10)
+        queued = pool.submit(lambda: None)
+        monkeypatch.setattr(server_mod, "_health_pool", pool)
+        server_mod._drop_queued_health_writes()
+        gate.set()
+        assert queued.cancelled()
+        pool.shutdown()
+
+    def test_shutdown_drops_the_write(self, provider, monkeypatch) -> None:
+        def closed(*args: Any) -> Any:
+            raise RuntimeError("cannot schedule new futures after shutdown")
+
+        monkeypatch.setattr(server_mod._health_pool, "submit", closed)
+        server_mod._health_failed("embeddings", RuntimeError("x"))  # doesn't raise
+        assert server_mod._health["embeddings"]["state"] == "failing"
+
+    @pytest.mark.anyio
+    async def test_goes_to_the_default_owner(self, provider, writes, monkeypatch) -> None:
+        operator, caller = "health-operator", "health-caller"
+        monkeypatch.setattr(server_mod, "DEFAULT_OWNER", operator)
+        token = server_mod._owner_ctx.set(caller)
+        try:
+            provider.up = False
+            await self._save()
+            assert [a.data["alert_id"] for a in self._alerts(operator)] == ["embedding-provider"]
+            assert self._rows(caller) == []
+        finally:
+            server_mod._owner_ctx.reset(token)
+            _store().clear(operator)
+            _store().clear(caller)
+
+    @pytest.mark.anyio
+    async def test_writes_are_not_embedded(self, provider, writes, monkeypatch) -> None:
+        """Embedding them could fail, and report the failure again."""
+        provider.up = False
+        submitted: list[Any] = []
+        monkeypatch.setattr(server_mod._embedding_pool, "submit", lambda *a: submitted.append(a))
+        server_mod._health_failed("embeddings", RuntimeError("x"))
+        assert writes == ["embedding-provider", "status"]
+        assert submitted == []
+
+    def test_index_check_failure_and_recovery(self, provider, writes, monkeypatch) -> None:
+        clock = [1000.0]
+        monkeypatch.setattr(server_mod, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+        # Embeddings already work, so embedding what the check writes is no news.
+        server_mod._health["embeddings"] = {"state": "ok", "since": "earlier"}
+        s = _store()
+        find = s.get_entries_without_embeddings
+
+        def boom(*args: Any, **kwargs: Any) -> Any:
+            raise psycopg.OperationalError("secret-host refused")
+
+        monkeypatch.setattr(s, "get_entries_without_embeddings", boom)
+        server_mod._run_catch_up(TEST_OWNER)
+        [alert] = self._alerts()
+        assert alert.data["alert_id"] == "search-index-check"
+        assert "(OperationalError)" in alert.data["message"]
+        assert "secret-host" not in json.dumps(alert.data)
+        server_mod._run_catch_up(TEST_OWNER)
+        assert writes == ["search-index-check", "status"]
+
+        monkeypatch.setattr(s, "get_entries_without_embeddings", find)
+        server_mod._run_catch_up(TEST_OWNER)
+        assert self._alerts() == []
+        assert self._status()["metrics"]["index_check"] == "ok"
+        checked = self._status()["metrics"]["last_index_check"]
+        assert writes[2:] == ["search-index-check", "status"]
+
+        server_mod._run_catch_up(TEST_OWNER)  # within the interval: nothing new to say
+        assert len(writes) == 4
+        clock[0] += server_mod._HEALTH_STATUS_INTERVAL
+        server_mod._run_catch_up(TEST_OWNER)
+        assert writes[4:] == ["status"]
+        assert self._status()["metrics"]["last_index_check"] >= checked
+
+    def test_provider_failing_in_the_check_is_the_embeddings_alert(self, provider, writes) -> None:
+        provider.up = False
+        _store().add(
+            TEST_OWNER,
+            Entry(id=make_id(), type=EntryType.NOTE, source="s", tags=[], created=now_utc(),
+                  expires=None, data={"description": "d"}),
+        )  # fmt: skip
+        server_mod._run_catch_up(TEST_OWNER)
+        assert [a.data["alert_id"] for a in self._alerts()] == ["embedding-provider"]
+
+    def test_failure_reason_has_no_exception_text(self) -> None:
+        reason = server_mod._failure_reason
+        broken = server_mod._ProviderBroken
+        try:
+            try:
+                raise urllib.error.URLError("host.internal:11434 refused")
+            except urllib.error.URLError as exc:
+                raise broken("URLError: host.internal:11434 refused") from exc
+        except broken as wrapped:
+            assert reason(wrapped) == "URLError"
+        try:
+            try:
+                raise psycopg.OperationalError("db.internal")
+            except psycopg.OperationalError as exc:
+                raise broken(f"{server_mod._SAVING_FAILS}: OperationalError: db.internal") from exc
+        except broken as wrapped:
+            assert reason(wrapped) == "the database won't save embeddings: OperationalError"
+        assert reason(broken("mock is unavailable")) == "the provider is unavailable"
+        assert reason(TimeoutError("slow")) == "TimeoutError"
+
+    @pytest.mark.parametrize("fails_first", [True, False])
+    def test_writes_keep_the_order_of_the_changes(
+        self, provider, writes, monkeypatch, fails_first
+    ) -> None:
+        """A change's write is queued before that of a change after it on another thread."""
+        queued: list[tuple[Any, ...]] = []
+        first, release = threading.Event(), threading.Event()
+
+        def gated_submit(fn: Any, *args: Any) -> None:
+            if not first.is_set():
+                first.set()
+                assert release.wait(timeout=10)
+            queued.append((fn, *args))
+
+        monkeypatch.setattr(server_mod._health_pool, "submit", gated_submit)
+        fail = (server_mod._health_failed, ("embeddings", RuntimeError("x")))
+        work = (server_mod._health_ok, ("embeddings",))
+        if not fails_first:
+            server_mod._health["embeddings"] = {"state": "failing", "since": "t", "error": "E"}
+        changes = [fail, work] if fails_first else [work, fail]
+        earlier, later = (threading.Thread(target=fn, args=args) for fn, args in changes)
+        earlier.start()
+        assert first.wait(timeout=10)
+        later.start()
+        later.join(timeout=0.3)  # it waits for the earlier change's write to be queued
+        release.set()
+        earlier.join(timeout=10)
+        later.join(timeout=10)
+        for fn, *args in queued:
+            fn(*args)
+        expected = [] if fails_first else ["embedding-provider"]
+        assert [a.data["alert_id"] for a in self._alerts()] == expected
+        assert self._status()["metrics"] == {"embeddings": "ok" if fails_first else "failing"}
+
+    def test_embeddings_turned_off_end_earlier_alerts(self, provider, writes, monkeypatch) -> None:
+        for alert_id in ("embedding-provider", "search-index-check"):
+            data = {"alert_id": alert_id, "level": "warning", "alert_type": "structural",
+                    "message": "m", "resolved": False}  # fmt: skip
+            _store().upsert_alert(TEST_OWNER, server_mod.HEALTH_SOURCE, [], alert_id, data)
+        monkeypatch.setattr(server_mod, "_embedding_provider", NullEmbedding())
+        server_mod._health_startup()
+        assert self._alerts() == []
+        assert self._status()["metrics"] == {"embeddings": "disabled", "index_check": "disabled"}
+
+    def test_embeddings_turned_on_write_nothing_at_startup(self, provider, writes) -> None:
+        server_mod._health_startup()
+        assert writes == []
+
+    def test_main_checks_health_at_startup(self, monkeypatch) -> None:
+        started: list[bool] = []
+        monkeypatch.setattr(server_mod, "_sync_custom_prompts", lambda **_: None)
+        monkeypatch.setattr(server_mod, "_health_startup", lambda: started.append(True))
+        monkeypatch.setattr(server_mod, "_run", lambda: None)
+        server_mod.main()
+        assert started == [True]
+
+    def test_database_errors_in_an_embed_are_not_an_embeddings_outage(
+        self, provider, writes, monkeypatch, caplog
+    ) -> None:
+        def timeout(*args: Any) -> Any:
+            raise psycopg_pool.PoolTimeout("couldn't get a connection")
+
+        monkeypatch.setattr(_store(), "get_entry_by_id", timeout)
+        server_mod._do_embed(TEST_OWNER, "any")
+        assert "it will be retried (couldn't get a connection)" in caplog.text
+        assert writes == []
+        assert "embeddings" not in server_mod._health
+
+    def test_index_check_alert_ends_when_every_owner_passes(
+        self, provider, writes, monkeypatch
+    ) -> None:
+        server_mod._health["embeddings"] = {"state": "ok", "since": "earlier"}
+        s = _store()
+        find = s.get_entries_without_embeddings
+
+        def fails_for_a(owner: str, *args: Any, **kwargs: Any) -> Any:
+            if owner == "owner-a":
+                raise psycopg.OperationalError("db down")
+            return find(owner, *args, **kwargs)
+
+        monkeypatch.setattr(s, "get_entries_without_embeddings", fails_for_a)
+        server_mod._run_catch_up("owner-a")
+        server_mod._run_catch_up("owner-b")
+        assert [a.data["alert_id"] for a in self._alerts()] == ["search-index-check"]
+        monkeypatch.setattr(s, "get_entries_without_embeddings", find)
+        server_mod._run_catch_up("owner-a")
+        assert self._alerts() == []
+
+    @pytest.mark.anyio
+    async def test_search_timing_out_after_an_outage(self, provider, writes, monkeypatch) -> None:
+        release = threading.Event()
+
+        def slow_embed(texts: list[str]) -> list[list[float]]:
+            release.wait(timeout=30)
+            return [[1.0] + [0.0] * 767 for _ in texts]
+
+        monkeypatch.setattr(provider, "embed", slow_embed)
+        monkeypatch.setattr(tools_mod, "QUERY_EMBEDDING_TIMEOUT", 0.2)
+        server_mod._health["embeddings"] = {"state": "ok", "since": "earlier"}
+        server_mod._query_retry_at = 1.0  # an outage is under way, and its wait is over
+        try:
+            await server_mod.search(query="q")
+        finally:
+            release.set()
+        [alert] = self._alerts()
+        assert "(TimeoutError)" in alert.data["message"]
+
+    def test_status_keeps_what_an_earlier_process_reported(self, provider, writes) -> None:
+        earlier = {
+            "metrics": {"embeddings": "ok", "index_check": "failing", "last_index_check": "t0"},
+            "inventory": {"index_check": {"state": "failing", "since": "t0", "error": "E"}},
+        }
+        _store().upsert_status(TEST_OWNER, server_mod.HEALTH_SOURCE, [], earlier)
+        server_mod._health_failed("embeddings", RuntimeError("x"))
+        status = self._status()
+        assert status["metrics"] == {
+            "embeddings": "failing", "index_check": "failing", "last_index_check": "t0"
+        }  # fmt: skip
+        assert status["inventory"]["index_check"]["error"] == "E"
+        assert status["inventory"]["embeddings"]["error"] == "RuntimeError"
