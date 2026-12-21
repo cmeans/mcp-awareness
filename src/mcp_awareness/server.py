@@ -277,27 +277,41 @@ _SAVING_FAILS = "saving embeddings fails"
 # the same outage, but an alert is keyed by its alert_id, so they update one alert.
 # The writes run on their own thread, never on a request's, and don't embed what
 # they write (the index check embeds it later), so a failing provider can't make
-# them fail and report again.
+# them fail and report again. They're queued while _health_lock is held, and the
+# pool has one worker, so they're written in the order the changes happened.
 HEALTH_SOURCE = "awareness-server"
 _HEALTH_TAGS = ["awareness-server", "health"]
+_LOG_HINT = (
+    "The server log has the details, in WARNING lines containing 'it will be retried' "
+    "or 'searching by words only'."
+)
 _HEALTH_ALERTS = {
     "embeddings": (
         "embedding-provider",
-        "Embeddings are failing ({}). New and changed entries are saved, but searches "
-        "match them by words only until it works again.",
+        "Embeddings with {model} are failing ({error}). New and changed entries are saved, "
+        "but searches match them by words only until it works again. " + _LOG_HINT,
     ),
     "index_check": (
         "search-index-check",
-        "The search index check is failing ({}). Entries saved without an embedding "
-        "stay that way until it works again.",
+        "The search index check is failing ({error}). Entries saved without an embedding "
+        "stay that way until it works again. " + _LOG_HINT,
     ),
 }
 # A status written for an index check, rather than a change of state, waits this long.
 _HEALTH_STATUS_INTERVAL = 300.0
+# After a write fails, that component isn't written again for this long.
+_HEALTH_RETRY = 60.0
 _health_lock = threading.Lock()
-_health: dict[str, dict[str, str]] = {}  # component -> state, since, error
+_health: dict[str, dict[str, str]] = {}  # component -> state, since, error, model
 _health_checked: dict[str, str] = {}  # "last_index_check" -> ISO time
 _health_status_due = 0.0  # time.monotonic() after which a check writes the status
+_index_failing: set[str] = set()  # owners whose last index check failed
+# component -> time.monotonic() after which a write that failed is tried again.
+# The writer takes only this lock, never _health_lock.
+_health_retry_lock = threading.Lock()
+_health_unwritten: dict[str, float] = {}
+# The status this process found when it first wrote one; only the writer uses it.
+_health_seed: dict[str, Any] | None = None
 _health_pool = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="health")
 
 
@@ -305,18 +319,11 @@ def _failure_reason(exc: BaseException) -> str:
     """Say what failed without the exception's text, which can name hosts or users."""
     if isinstance(exc, _ProviderBroken):
         if str(exc).startswith(_SAVING_FAILS):
-            return f"{_SAVING_FAILS}: {type(exc.__cause__).__name__}"
+            return f"the database won't save embeddings: {type(exc.__cause__).__name__}"
         if exc.__cause__ is None:
             return "the provider is unavailable"
         exc = exc.__cause__
     return type(exc).__name__
-
-
-def _submit_health(component: str | None, snapshot: dict[str, Any]) -> None:
-    try:
-        _health_pool.submit(_write_health, component, snapshot)
-    except RuntimeError:  # shutting down
-        logger.debug("The server's health wasn't recorded", exc_info=True)
 
 
 def _health_snapshot() -> dict[str, Any]:
@@ -328,49 +335,103 @@ def _health_snapshot() -> dict[str, Any]:
     return {"metrics": metrics, "inventory": {c: dict(s) for c, s in _health.items()}}
 
 
-def _health_failed(component: str, exc: BaseException) -> None:
+def _health_submit(components: tuple[str, ...], news: bool) -> None:
+    """Queue a write of `components`' alerts and the status, if one is due.
+
+    Call with _health_lock held, so that writes queue in the order of the changes.
+    `news` is whether something changed. A component whose last write failed is
+    written again only after _HEALTH_RETRY, whether or not anything changed.
+    """
+    now = time.monotonic()
+    with _health_retry_lock:
+        retry = [c for c in components if c in _health_unwritten]
+        if any(now < _health_unwritten[c] for c in retry):
+            return
+        for c in retry:
+            del _health_unwritten[c]
+    if not news and not retry:
+        return
+    try:
+        _health_pool.submit(_write_health, components, _health_snapshot())
+    except RuntimeError:  # shutting down
+        logger.debug("The server's health wasn't recorded", exc_info=True)
+
+
+def _health_failed(component: str, exc: BaseException, owner_id: str = "") -> None:
     """Note that a component fails. Writes only if it worked, or wasn't known, before."""
     with _health_lock:
-        if _health.get(component, {}).get("state") == "failing":
-            return
-        _health[component] = {
-            "state": "failing",
-            "since": to_iso(now_utc()),
-            "error": _failure_reason(exc),
-        }
-        snapshot = _health_snapshot()
-    _submit_health(component, snapshot)
+        if component == "index_check":
+            _index_failing.add(owner_id)
+        news = _health.get(component, {}).get("state") != "failing"
+        if news:
+            state = {"state": "failing", "since": to_iso(now_utc()), "error": _failure_reason(exc)}
+            if component == "embeddings":
+                state["model"] = _get_embedding_provider().model_name
+            _health[component] = state
+        _health_submit((component,), news)
 
 
-def _health_ok(component: str, checked: bool = False) -> None:
+def _health_ok(component: str, checked: bool = False, owner_id: str = "") -> None:
     """Note that a component works. Cheap unless that's news; never blocks.
 
-    `checked` records an index check, and writes the status if it's due.
+    `checked` records an owner's index check, and writes the status if it's due. The
+    check's alert ends only once no owner's check is failing.
     """
     global _health_status_due
     with _health_lock:
-        news = _health.get(component, {}).get("state") != "ok"
         if checked:
+            _index_failing.discard(owner_id)
             _health_checked["last_index_check"] = to_iso(now_utc())
+        news = _health.get(component, {}).get("state") != "ok" and not (
+            component == "index_check" and _index_failing
+        )
         due = checked and time.monotonic() >= _health_status_due
         # Every write is a new status entry for the index check to embed, so writing
         # on every embed that works would keep the check going forever.
-        if not news and not due:
+        if not news and not due and component not in _health_unwritten:
             return
         if news:
             _health[component] = {"state": "ok", "since": to_iso(now_utc())}
-        _health_status_due = time.monotonic() + _HEALTH_STATUS_INTERVAL
-        snapshot = _health_snapshot()
-    _submit_health(component if news else None, snapshot)
+        if news or due:
+            _health_status_due = time.monotonic() + _HEALTH_STATUS_INTERVAL
+        # A status that's only due leaves the alerts alone.
+        retrying = component in _health_unwritten
+        _health_submit((component,) if news or retrying else (), news or due)
 
 
-def _write_health(component: str | None, snapshot: dict[str, Any]) -> None:
-    """Raise or resolve a component's alert, then write the status. Runs in _health_pool.
+def _health_startup() -> None:
+    """With embeddings turned off, nothing will end an earlier outage's alerts: end them."""
+    if _get_embedding_provider().model_name:
+        return
+    with _health_lock:
+        for component in _HEALTH_ALERTS:
+            _health[component] = {"state": "disabled", "since": to_iso(now_utc())}
+        _health_submit(tuple(_HEALTH_ALERTS), True)
 
-    Its own failures are logged and go no further.
+
+def _seeded(snapshot: dict[str, Any]) -> dict[str, Any]:
+    """Add what an earlier process last reported about components this one hasn't seen."""
+    global _health_seed
+    if _health_seed is None:
+        earlier = store.get_latest_status(DEFAULT_OWNER, HEALTH_SOURCE)
+        _health_seed = earlier.data if earlier else {}
+    for key in ("metrics", "inventory"):
+        old = _health_seed.get(key)
+        if isinstance(old, dict):
+            snapshot[key] = {**old, **snapshot[key]}
+    return snapshot
+
+
+def _write_health(components: tuple[str, ...], snapshot: dict[str, Any]) -> None:
+    """Raise or resolve components' alerts, then write the status. Runs in _health_pool.
+
+    Never takes _health_lock: tests run it inline, while that lock is held. Its own
+    failures are logged and go no further, and the components are written again
+    at their next change after _HEALTH_RETRY.
     """
     try:
-        if component is not None:
+        active: list[Entry] | None = None
+        for component in components:
             state = snapshot["inventory"][component]
             alert_id, message = _HEALTH_ALERTS[component]
             if state["state"] == "failing":
@@ -378,31 +439,39 @@ def _write_health(component: str | None, snapshot: dict[str, Any]) -> None:
                     "alert_id": alert_id,
                     "level": "warning",
                     "alert_type": "structural",
-                    "message": message.format(state["error"]),
+                    "message": message.format(error=state["error"], model=state.get("model")),
                     "resolved": False,
                     "details": {"component": component, **state},
                 }
                 store.upsert_alert(DEFAULT_OWNER, HEALTH_SOURCE, _HEALTH_TAGS, alert_id, data)
-            else:
-                # Also ends an alert left open by an earlier process.
+                continue
+            # Also ends an alert left open by an earlier process.
+            if active is None:
                 active = store.get_active_alerts(DEFAULT_OWNER, source=HEALTH_SOURCE)
-                if any(a.data.get("alert_id") == alert_id for a in active):
-                    store.upsert_alert(
-                        DEFAULT_OWNER,
-                        HEALTH_SOURCE,
-                        _HEALTH_TAGS,
-                        alert_id,
-                        {"resolved": True, "details": {"component": component, **state}},
-                    )
-        store.upsert_status(DEFAULT_OWNER, HEALTH_SOURCE, _HEALTH_TAGS, snapshot)
+            if any(a.data.get("alert_id") == alert_id for a in active):
+                store.upsert_alert(
+                    DEFAULT_OWNER,
+                    HEALTH_SOURCE,
+                    _HEALTH_TAGS,
+                    alert_id,
+                    {"resolved": True, "details": {"component": component, **state}},
+                )
+        store.upsert_status(DEFAULT_OWNER, HEALTH_SOURCE, _HEALTH_TAGS, _seeded(snapshot))
     except Exception:
         logger.warning("The server's own health couldn't be recorded", exc_info=True)
+        retry_at = time.monotonic() + _HEALTH_RETRY
+        with _health_retry_lock:
+            for component in components:
+                _health_unwritten[component] = retry_at
 
 
 def _embedding_outage(
-    owner_id: str, what: str, exc: Exception, component: str = "embeddings"
+    owner_id: str, what: str, exc: Exception, component: str | None = "embeddings"
 ) -> None:
-    """Log the start of an outage, once, and have the owner's entries checked soon."""
+    """Log the start of an outage, once, and have the owner's entries checked soon.
+
+    `component` is the one whose alert this raises, if any.
+    """
     global _embedding_down
     with _index_lock:
         level = logging.DEBUG if _embedding_down else logging.WARNING
@@ -411,7 +480,8 @@ def _embedding_outage(
         _next_catch_up[owner_id] = min(_next_catch_up.get(owner_id, soon), soon)
     traceback = None if isinstance(exc, _ProviderBroken) else exc  # the message says it all
     logger.log(level, "%s; it will be retried (%s)", what, exc, exc_info=traceback)
-    _health_failed(component, exc)
+    if component is not None:
+        _health_failed(component, exc, owner_id)
 
 
 def _embedding_recovered() -> None:
@@ -546,7 +616,10 @@ def _do_embed(owner_id: str, entry_id: str) -> None:
         _embedding_worked(owner_id)
     except Exception as exc:
         what = f"Entry {entry_id} was saved without an up-to-date embedding"
-        _embedding_outage(owner_id, what, exc)
+        # Only the provider failing is an embeddings outage. Another error, such as the
+        # database's, is logged, and the index check reports it if it lasts.
+        component = "embeddings" if isinstance(exc, _ProviderBroken) else None
+        _embedding_outage(owner_id, what, exc, component)
 
 
 def _generate_embedding(entry: Entry) -> None:
@@ -576,7 +649,7 @@ def _catch_up(owner_id: str) -> None:
             len(handled) - len(failed),
             len(failed),
         )
-    _health_ok("index_check", checked=True)
+    _health_ok("index_check", checked=True, owner_id=owner_id)
 
 
 def _run_catch_up(owner_id: str) -> None:
@@ -892,6 +965,7 @@ def _health_response() -> dict[str, Any]:
 def main() -> None:
     # Sync custom prompts from the store at server start (not at import time)
     _sync_custom_prompts(force=True)
+    _health_startup()
     try:
         _run()
     except KeyboardInterrupt:
