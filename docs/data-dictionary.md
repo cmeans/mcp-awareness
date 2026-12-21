@@ -106,8 +106,8 @@ Written by agents via `learn_pattern`. Use ONLY for knowledge with conditions an
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `description` | string | Yes | Human-readable description of the operational pattern. |
-| `conditions` | object | No | When this pattern applies. Temporal conditions: `{"day_of_week": "friday"}`, `{"hour_range": [2, 6]}`. Default: `{}`. |
-| `effect` | string | No | What this pattern implies for alerting (e.g., `"suppress qbittorrent_stopped"`). Used by the collator for pattern-based suppression. Default: `""`. |
+| `conditions` | object | No | Which alerts this pattern covers, and when. Alert fields: any of `source`, `alert_type`, `alert_id` and `metric`; each one named must equal the alert's. Time (UTC): `{"day_of_week": "friday"}`, `{"hour_range": [2, 6]}`. All must hold. Default: `{}`. |
+| `effect` | string | No | What this pattern implies for alerting (e.g., `"suppress qbittorrent_stopped"`). When `conditions` names no alert field, the collator matches alerts by its words: an alert must share two of them, or at least half. Default: `""`. |
 | `learned_from` | string | No | Platform that recorded this (e.g., `"claude-code"`, `"claude-ai"`). Default: `"conversation"`. |
 
 ### `note` — General-purpose knowledge

@@ -23,6 +23,8 @@ briefing is pre-filtered. Raw data remains available via drill-down resources.
 
 from __future__ import annotations
 
+import re
+import string
 from datetime import UTC, datetime
 from typing import Any
 
@@ -31,6 +33,14 @@ from .store import Store
 
 _URGENCY_RANK = {"low": 0, "normal": 1, "high": 2}
 _MAX_FIRED_IN_BRIEFING = 10
+
+# Pattern conditions that name the alert exactly, instead of matching by words.
+_ALERT_FIELDS = ("source", "alert_type", "alert_id", "metric")
+
+# Words in a pattern's effect or an alert that say nothing about which alert it is.
+_STOP_WORDS = frozenset(
+    ("suppress", "ignore", "skip", "the", "a", "an", "on", "in", "for", "and", "or", "is", "at")
+)
 
 
 def _suppression_tags_match(s_tags: list[str], alert: Entry) -> bool:
@@ -101,19 +111,21 @@ def is_suppressed(alert: Entry, suppressions: list[Entry]) -> bool:
 def matches_pattern(alert: Entry, patterns: list[Entry]) -> bool:
     """Check if an alert matches a learned pattern (expected anomaly).
 
-    Evaluates pattern conditions (day_of_week, hour_range) and checks if
-    the pattern's effect is relevant to the alert via keyword matching.
+    A pattern whose conditions name alert fields (source, alert_type, alert_id, metric)
+    matches only an alert equal to it in every one of them; its effect is then just
+    text. Any other pattern matches by the words of its effect. Either way, the time
+    conditions (day_of_week, hour_range) must hold too.
     """
     now = datetime.now(UTC)
-    alert_data = alert.data
 
     for p in patterns:
-        p_data = p.data
-        conditions = p_data.get("conditions", {})
-        effect = p_data.get("effect", "")
+        conditions = p.data.get("conditions") or {}
+        named = {f: conditions[f] for f in _ALERT_FIELDS if conditions.get(f) is not None}
 
-        # Check if the pattern's effect is relevant to this alert
-        if not _effect_matches_alert(effect, alert_data):
+        if named:
+            if not _fields_match(named, alert):
+                continue
+        elif not _effect_matches_alert(p.data.get("effect", ""), alert.data):
             continue
 
         # Evaluate conditions — all must match
@@ -125,49 +137,38 @@ def matches_pattern(alert: Entry, patterns: list[Entry]) -> bool:
     return False
 
 
+def _fields_match(named: dict[str, Any], alert: Entry) -> bool:
+    """Check that an alert has exactly the value a pattern names for each field."""
+    return all(
+        (alert.source if field == "source" else alert.data.get(field)) == value
+        for field, value in named.items()
+    )
+
+
+def _words(text: str) -> set[str]:
+    """The words of a text that can tell alerts apart: lowercase, no punctuation around
+    them, split at hyphens and dashes but not at underscores (cpu_pct is one word)."""
+    parts = re.split(r"[\s\-\u2013\u2014]+", text.lower())
+    return {w for part in parts if (w := part.strip(string.punctuation))} - _STOP_WORDS
+
+
 def _effect_matches_alert(effect: str, alert_data: dict[str, Any]) -> bool:
-    """Check if a pattern's effect string is relevant to an alert.
+    """Check if a pattern's effect string is relevant to an alert, by shared words.
 
-    Uses word-overlap matching: splits both the effect and alert fields into
-    words and checks for significant overlap (ignoring common stop words).
+    One word in common isn't enough: a false match hides a real alert. The alert has to
+    share two of the effect's words, or at least half of them.
     """
-    if not effect:
+    effect_words = _words(effect)
+    if not effect_words:
         return False
-    stop_words = {
-        "suppress",
-        "ignore",
-        "skip",
-        "the",
-        "a",
-        "an",
-        "on",
-        "in",
-        "for",
-        "and",
-        "or",
-        "is",
-        "at",
-    }
-    effect_words = set(effect.lower().replace("—", " ").replace("-", " ").split()) - stop_words
-
-    tokens = [
-        alert_data.get("alert_id", ""),
-        alert_data.get("alert_type", ""),
-        alert_data.get("metric", ""),
-        alert_data.get("message", ""),
-    ]
-    for token in tokens:
-        if not token:
-            continue
-        token_words = set(token.lower().replace("—", " ").replace("-", " ").split()) - stop_words
-        # Match if any effect word appears in the token or vice versa
-        if effect_words & token_words:
-            return True
-    return False
+    fields = ("alert_id", "alert_type", "metric", "message")
+    alert_words = _words(" ".join(str(alert_data.get(f) or "") for f in fields))
+    shared = len(effect_words & alert_words)
+    return shared >= 2 or shared * 2 >= len(effect_words)
 
 
 def _conditions_match(conditions: dict[str, Any], now: datetime) -> bool:
-    """Evaluate all conditions against current time. Empty conditions = always match."""
+    """Evaluate the time conditions against current time. None = always match."""
     if not conditions:
         return True
     for key, value in conditions.items():

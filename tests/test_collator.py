@@ -19,6 +19,8 @@
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
+import pytest
+
 from mcp_awareness.collator import (
     compose_mention,
     compose_summary,
@@ -287,6 +289,88 @@ class TestMatchesPattern:
         alert = _make_alert(message="qBittorrent stopped — should always be running")
         pattern = _make_pattern(effect="suppress qbittorrent stopped")
         assert matches_pattern(alert, [pattern])
+
+    @pytest.mark.parametrize(
+        ("effect", "matches"),
+        [
+            ("high memory during nightly backup", False),  # 1 of 5 words
+            ("high memory backup", False),  # 1 of 3
+            ("high memory", True),  # 1 of 2, half
+            ("CPU", True),  # its only word
+            ("high load during nightly backup, cpu", True),  # 2 of 6
+            ("Expect (high) CPU, briefly, during scrubs.", True),  # punctuation
+            ("cpu-usage above normal limits", True),  # hyphens split words
+            ("the for a", False),  # only stop words
+            ("", False),
+        ],
+    )
+    def test_effect_word_threshold(self, effect, matches):
+        alert = _make_alert(
+            alert_id="a1", alert_type="threshold", metric="cpu_pct", message="High CPU usage"
+        )
+        assert matches_pattern(alert, [_make_pattern(effect=effect)]) is matches
+
+    def test_shared_words_count_across_fields(self):
+        alert = _make_alert(alert_id="scrub", metric="disk_busy", message="Slow")
+        pattern = _make_pattern(effect="monthly scrub makes disk_busy climb")
+        assert matches_pattern(alert, [pattern])
+
+    @pytest.mark.parametrize(
+        ("conditions", "matches"),
+        [
+            ({"source": "nas"}, True),
+            ({"alert_type": "threshold"}, True),
+            ({"alert_id": "cpu-1"}, True),
+            ({"metric": "cpu_pct"}, True),
+            (
+                {
+                    "source": "nas",
+                    "alert_type": "threshold",
+                    "alert_id": "cpu-1",
+                    "metric": "cpu_pct",
+                },
+                True,
+            ),
+            ({"source": "router"}, False),
+            ({"alert_type": "structural"}, False),
+            ({"alert_id": "cpu"}, False),  # no partial match
+            ({"metric": "CPU_PCT"}, False),  # nor another case
+            ({"alert_id": "cpu-1", "metric": "mem_pct"}, False),  # every one must match
+            ({"metric": ["cpu_pct"]}, False),
+        ],
+    )
+    def test_named_fields_match_exactly(self, conditions, matches):
+        alert = _make_alert(
+            source="nas", alert_id="cpu-1", alert_type="threshold", metric="cpu_pct"
+        )
+        # Words alone would say the opposite in every case.
+        effect = "unrelated words entirely" if matches else "suppress cpu_pct"
+        pattern = _make_pattern(effect=effect, conditions=conditions)
+        assert matches_pattern(alert, [pattern]) is matches
+
+    def test_named_field_the_alert_lacks(self):
+        alert = _make_alert(metric="cpu_pct")
+        del alert.data["metric"]
+        pattern = _make_pattern(effect="", conditions={"metric": "cpu_pct"})
+        assert not matches_pattern(alert, [pattern])
+
+    def test_null_field_counts_as_not_named(self):
+        alert = _make_alert(metric="cpu_pct")
+        conditions = {"metric": None, "alert_id": None}
+        assert matches_pattern(
+            alert, [_make_pattern(effect="suppress cpu_pct", conditions=conditions)]
+        )
+        assert not matches_pattern(
+            alert, [_make_pattern(effect="suppress disk_pct", conditions=conditions)]
+        )
+
+    def test_named_fields_and_time_must_both_hold(self):
+        alert = _make_alert(metric="cpu_pct")
+        pattern = _make_pattern(effect="", conditions={"metric": "cpu_pct", "hour_range": [2, 6]})
+        for hour, matches in ((3, True), (12, False)):
+            with patch("mcp_awareness.collator.datetime") as mock_dt:
+                mock_dt.now.return_value = datetime(2026, 3, 19, hour, 0, tzinfo=UTC)
+                assert matches_pattern(alert, [pattern]) is matches
 
 
 # ---------------------------------------------------------------------------

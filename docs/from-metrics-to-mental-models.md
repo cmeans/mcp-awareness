@@ -407,7 +407,7 @@ User: "Stop bugging me about disk I/O for an hour"
 
 1. Agent alerts: "qBittorrent isn't running"
 2. User: "yeah, I stopped it for maintenance"
-3. Agent calls `learn_pattern(source="synology-nas", description="qBittorrent sometimes stopped for maintenance on Fridays", conditions={"day_of_week": "friday"}, effect="suppress qbittorrent_stopped")`
+3. Agent calls `learn_pattern(source="synology-nas", description="qBittorrent sometimes stopped for maintenance on Fridays", conditions={"alert_id": "qbittorrent_stopped", "day_of_week": "friday"}, effect="qBittorrent is stopped on purpose")`
 4. Pattern is now in the store — any agent, any platform, reads it
 5. Future Fridays: any agent sees qBittorrent stopped + reads the pattern + doesn't alert
 

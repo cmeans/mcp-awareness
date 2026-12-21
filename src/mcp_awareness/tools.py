@@ -433,8 +433,16 @@ async def learn_pattern(
     """Record an if/then operational rule that the alert collator uses for matching.
     Use ONLY when there is a clear condition -> effect relationship:
     e.g., 'When qBittorrent restarts on Fridays, expect high CPU for 10 minutes'.
-    The conditions and effect fields drive automatic alert suppression and pattern
-    matching — they are not just metadata.
+    The conditions and effect fields decide which alerts the briefing leaves out as
+    expected — they are not just metadata, and a pattern that matches too much hides
+    real alerts.
+    conditions: name the alert it's about with any of "source", "alert_type",
+    "alert_id" and "metric"; every one named must equal the alert's exactly. Limit when
+    it applies with "day_of_week" ("friday") and "hour_range" ([2, 6], UTC). Example:
+    {"alert_id": "qbittorrent_stopped", "day_of_week": "friday"}.
+    effect: what to expect. If conditions names no alert field, the pattern matches
+    alerts by effect's words instead: an alert must share two of them, or half.
+    Prefer naming the fields.
     NOT for general facts, project notes, or personal knowledge — use remember for those.
     Quick test: does it have a "when X happens, expect Y"? -> learn_pattern. Otherwise -> remember.
     Any agent can write; any agent can read. Knowledge is portable across platforms.

@@ -120,7 +120,7 @@ src/mcp_awareness/
 - Notes support optional content payload with MIME content_type; JSON content auto-serialized if Pydantic deserializes before str validator
 - update_entry works on note/pattern/context/preference/intention/record entries (record content re-validated against its schema); status/alert/suppression/schema can't be updated. Changes tracked in changelog array, including fields the entry didn't have before
 - Suppressions use expiry timestamps + escalation override (critical breaks through warning-level suppression)
-- Pattern matching uses word-overlap between effect string and alert fields (hyphens/dashes normalized); hour ranges handle overnight wraparound
+- A pattern whose conditions name alert fields (source, alert_type, alert_id, metric) matches only alerts equal in all of them; otherwise it matches by word overlap between its effect and the alert (two shared words, or half the effect's; hyphens/dashes normalized); hour ranges handle overnight wraparound
 - Soft delete: `delete_entry` moves to trash (30-day retention), `restore_entry` recovers, `get_deleted` lists trash. Bulk deletes require `confirm=True` (dry-run by default). Auto-purged by existing `_cleanup_expired`.
 - Entry relationships: optional `related_ids` list in data field, traversed by `get_related` (bidirectional via JSONB containment)
 - Resource descriptions carry behavioral hints — duplicate guidance in both server instructions and docstrings
