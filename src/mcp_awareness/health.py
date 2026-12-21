@@ -91,14 +91,31 @@ class Probe:
         self._waiting: dict[asyncio.AbstractEventLoop, asyncio.Future[bool]] = {}
         self._result: bool | None = None
         self._result_at = 0.0
+        # What the log last said: True ok, False failing, None nothing yet.
+        self._logged: bool | None = None
+
+    def _note(self, ok: bool, why: str = "") -> None:
+        """Log a change of state: one line when the check starts failing, one when it
+        works again, whatever the number of requests. Call with the lock held."""
+        if ok and self._logged is False:
+            logger.info("Health check: %s is working again", self.name)
+        elif not ok and self._logged is not False:
+            logger.warning("Health check: %s is failing (%s)", self.name, why)
+        self._logged = ok
 
     def _run(self, future: concurrent.futures.Future[bool]) -> None:
         ok = False
+        why = "the check found it unavailable"
         try:
             ok = bool(self._check())
-        except Exception:
-            # Logged here, not in the reply: the text can name hosts or users.
+        except Exception as exc:
+            # Logged, never in the reply. The class only at WARNING: the text can name
+            # hosts or users.
+            why = type(exc).__name__
             logger.debug("Health check of %s failed", self.name, exc_info=True)
+        except BaseException as exc:
+            why = type(exc).__name__
+            raise
         finally:
             # Even on a BaseException the run ends as failing, so the next request
             # can start another instead of waiting for this one forever. An abandoned
@@ -107,6 +124,7 @@ class Probe:
                 if future is self._running:
                     self._result = ok
                     self._result_at = time.monotonic()
+                    self._note(ok, why)
             future.set_result(ok)
 
     def _start_run(self, now: float) -> concurrent.futures.Future[bool]:
@@ -139,7 +157,11 @@ class Probe:
             elif now - self._started_at > abandon_after and (
                 self._abandoned is None or self._abandoned.done()
             ):
-                logger.debug("Health check of %s is stuck; starting another", self.name)
+                logger.warning(
+                    "Health check: %s has been stuck for more than %g s; starting another",
+                    self.name,
+                    abandon_after,
+                )
                 self._abandoned = running
                 running = self._start_run(now)
             if result is not None and age < self._max_stale:
@@ -152,6 +174,8 @@ class Probe:
         done, _ = await asyncio.wait({waiting}, timeout=timeout)
         if not done:
             logger.debug("Health check of %s took longer than %.1f s", self.name, timeout)
+            with self._lock:
+                self._note(False, f"took longer than {timeout:g} s")
             return False
         return waiting.result()
 

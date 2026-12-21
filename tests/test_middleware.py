@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
+import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -821,6 +823,100 @@ class TestAuthMiddleware:
         assert status == 200
         assert seen == [False]
         assert validator.validate.called
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize(
+        ("path", "expected"),
+        [
+            ("/health", 200),
+            ("/livez", 200),
+            ("/secret/health", 200),
+            ("/favicon.ico", 200),
+            ("/icons/awareness-64.svg", 200),
+            ("/.well-known/oauth-protected-resource", 200),
+            ("/mcp", 401),
+        ],
+    )
+    async def test_undecodable_authorization_header(self, path: str, expected: int) -> None:
+        """Bytes that aren't UTF-8 in Authorization are a bad token, never a 500."""
+        app = AuthMiddleware(_dummy_app, _JWT_SECRET, mount_path="/secret")
+        scope = {
+            "type": "http",
+            "path": path,
+            "method": "GET",
+            "headers": [(b"authorization", b"Bearer \xff\xfe")],
+        }
+        status, _body = await _collect_response(app, scope)
+        assert status == expected
+
+    @pytest.mark.anyio
+    async def test_mount_health_token_check_touches_no_user_data(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A valid token on /<mount>/health marks the request without a user lookup,
+        the userinfo endpoint or auto-provisioning."""
+        from mcp_awareness.middleware import is_authenticated
+
+        def forbidden(*args: Any, **kwargs: Any) -> Any:
+            raise AssertionError("the health path looked up the user")
+
+        monkeypatch.setattr(AuthMiddleware, "_resolve_user", forbidden)
+        validator = MagicMock()
+        validator.validate.return_value = {"owner_id": "alice"}
+        validator.fetch_userinfo.side_effect = forbidden
+        seen: list[bool] = []
+
+        async def app_(scope: dict[str, Any], receive: Any, send: Any) -> None:
+            seen.append(is_authenticated(scope))
+            await _dummy_app(scope, receive, send)
+
+        app = AuthMiddleware(
+            app_, _JWT_SECRET, oauth_validator=validator, auto_provision=True, mount_path="/secret"
+        )
+        rs256 = "eyJhbGciOiJSUzI1NiJ9.e30.c2ln"  # header {"alg": "RS256"}
+        for token in (rs256, self._make_token()):
+            scope = {
+                "type": "http",
+                "path": "/secret/health",
+                "method": "GET",
+                "headers": [(b"authorization", f"Bearer {token}".encode())],
+            }
+            status, _body = await _collect_response(app, scope)
+            assert status == 200
+        assert seen == [True, True]
+        validator.validate.assert_called_once_with(rs256)
+
+    @pytest.mark.anyio
+    async def test_mount_health_with_a_hung_token_check_answers_in_time(self) -> None:
+        """An OAuth check that hangs is given up after HEALTH_TIMEOUT; still 200."""
+        from mcp_awareness.health import HEALTH_TIMEOUT
+        from mcp_awareness.middleware import is_authenticated
+
+        release = threading.Event()
+        validator = MagicMock()
+        validator.validate.side_effect = lambda _token: release.wait(30)
+        seen: list[bool] = []
+
+        async def app_(scope: dict[str, Any], receive: Any, send: Any) -> None:
+            seen.append(is_authenticated(scope))
+            await _dummy_app(scope, receive, send)
+
+        app = AuthMiddleware(app_, _JWT_SECRET, oauth_validator=validator, mount_path="/secret")
+        scope = {
+            "type": "http",
+            "path": "/secret/health",
+            "method": "GET",
+            "headers": [(b"authorization", b"Bearer eyJhbGciOiJSUzI1NiJ9.e30.c2ln")],
+        }
+        try:
+            started = time.monotonic()
+            status, _body = await _collect_response(app, scope)
+            elapsed = time.monotonic() - started
+        finally:
+            release.set()
+        assert status == 200
+        assert seen == [False]
+        assert elapsed < HEALTH_TIMEOUT + 1.0
 
     @pytest.mark.anyio
     async def test_health_paths_under_mount_path_skip_auth(self) -> None:

@@ -382,26 +382,44 @@ def _health_failed(component: str, exc: BaseException, owner_id: str = "") -> No
         if component == "index_check":
             _index_failing.add(owner_id)
         now = time.monotonic()
-        news = _health.get(component, {}).get("state") != "failing"
+        current = _health.get(component, {})
+        news = current.get("state") != "failing"
+        reason = _failure_reason(exc)
+        # Failing for another reason (the provider came back but saving fails): the
+        # state says so, keeping when the outage began. A new dict, so a check that
+        # read the old one (_embeddings_available) can tell it changed.
+        changed = not news and current.get("error") != reason
         again = not news and now >= _health_reassert_at.get(component, 0.0)
         if news:
-            state = {"state": "failing", "since": to_iso(now_utc()), "error": _failure_reason(exc)}
+            state = {"state": "failing", "since": to_iso(now_utc()), "error": reason}
             if component == "embeddings":
                 state["model"] = _get_embedding_provider().model_name
             _health[component] = state
+        elif changed:
+            _health[component] = {**current, "error": reason}
         if news or again:
             _health_reassert_at[component] = now + _HEALTH_STATUS_INTERVAL
-        _health_submit((component,), news or again)
+        _health_submit((component,), news or again or changed)
 
 
-def _health_ok(component: str, checked: bool = False, owner_id: str = "") -> None:
+def _health_ok(
+    component: str,
+    checked: bool = False,
+    owner_id: str = "",
+    expected: dict[str, str] | None = None,
+) -> bool:
     """Note that a component works. Cheap unless that's news; never blocks.
 
     `checked` records an owner's index check, and writes the status if it's due. The
     check's alert ends only once no owner's check is failing.
+
+    With `expected`, only if the component's state is still that one (compare-and-set):
+    returns False, changing nothing, if a failure was recorded since it was read.
     """
     global _health_status_due
     with _health_lock:
+        if expected is not None and _health.get(component) is not expected:
+            return False
         if checked:
             _index_failing.discard(owner_id)
             _health_checked["last_index_check"] = to_iso(now_utc())
@@ -412,7 +430,7 @@ def _health_ok(component: str, checked: bool = False, owner_id: str = "") -> Non
         # Every write is a new status entry for the index check to embed, so writing
         # on every embed that works would keep the check going forever.
         if not news and not due and component not in _health_unwritten:
-            return
+            return True
         if news:
             _health[component] = {"state": "ok", "since": to_iso(now_utc())}
         if news or due:
@@ -420,6 +438,7 @@ def _health_ok(component: str, checked: bool = False, owner_id: str = "") -> Non
         # A status that's only due leaves the alerts alone.
         retrying = component in _health_unwritten
         _health_submit((component,) if news or retrying else (), news or due)
+    return True
 
 
 def _health_startup() -> None:
@@ -507,14 +526,20 @@ def _embedding_outage(
         _health_failed(component, exc, owner_id)
 
 
-def _embedding_recovered() -> None:
+def _embedding_recovered(expected: dict[str, str] | None = None) -> bool:
+    """Note that embeddings work again. With `expected`, only if the health state is
+    still that one (see _health_ok); returns whether the recovery was recorded."""
     global _embedding_down, _query_retry_at
+    if expected is not None and not _health_ok("embeddings", expected=expected):
+        return False
     with _index_lock:
         was_down, _embedding_down = _embedding_down, False
         _query_retry_at = 0.0
     if was_down:
         logger.info("Embeddings are working again")
-    _health_ok("embeddings")
+    if expected is None:
+        _health_ok("embeddings")
+    return True
 
 
 def _embedding_worked(owner_id: str) -> None:
@@ -988,10 +1013,16 @@ def _embeddings_available() -> bool:
     provider = _get_embedding_provider()
     if not provider.is_available():
         return False
-    state = _health.get("embeddings", {})
-    if state.get("state") == "failing" and not state.get("error", "").startswith(_SAVE_REFUSED):
+    state = _health.get("embeddings")
+    if (
+        state is not None
+        and state.get("state") == "failing"
+        and not state.get("error", "").startswith(_SAVE_REFUSED)
+    ):
         _embed_text(provider, "test")  # raises while it still fails
-        _embedding_recovered()
+        # Recover only from the outage read above: one recorded during the embed
+        # (saving fails, say) isn't the embed's to end.
+        return _embedding_recovered(expected=state)
     return True
 
 

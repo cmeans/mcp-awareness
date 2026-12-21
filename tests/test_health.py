@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import socket
 import threading
 import time
@@ -281,6 +282,54 @@ class TestProbe:
         assert asyncio.run(probe.ok(2.0)) is True
         assert hang.calls == 1
 
+    @pytest.mark.anyio
+    async def test_logs_one_line_per_outage(self, caplog: pytest.LogCaptureFixture) -> None:
+        """WARNING when it starts failing, with the class only; INFO when it's back."""
+        results: list[Any] = [
+            RuntimeError("db at secret-host.internal"),
+            RuntimeError("again"),
+            False,
+            True,
+            True,
+            ValueError("x"),
+        ]
+
+        def check() -> bool:
+            r = results.pop(0)
+            if isinstance(r, Exception):
+                raise r
+            return bool(r)
+
+        probe = Probe("database", check, ttl=0.0, max_stale=0.0)
+        with caplog.at_level(logging.INFO, logger="mcp_awareness.health"):
+            for _ in range(6):
+                await probe.ok(1.0)
+        lines = [(r.levelname, r.getMessage()) for r in caplog.records]
+        assert lines == [
+            ("WARNING", "Health check: database is failing (RuntimeError)"),
+            ("INFO", "Health check: database is working again"),
+            ("WARNING", "Health check: database is failing (ValueError)"),
+        ]
+        assert "secret-host" not in caplog.text
+
+    @pytest.mark.anyio
+    async def test_logs_timeout_and_stuck(self, caplog: pytest.LogCaptureFixture) -> None:
+        hang = _Hang()
+        probe = Probe("database", hang, ttl=0.0, abandon_after=0.05)
+        try:
+            with caplog.at_level(logging.INFO, logger="mcp_awareness.health"):
+                await probe.ok(0.01)
+                await probe.ok(0.01)  # still failing: no second line
+                time.sleep(0.08)
+                await probe.ok(0.01)  # abandoned
+        finally:
+            hang.release.set()
+        warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+        assert warnings == [
+            "Health check: database is failing (took longer than 0.01 s)",
+            "Health check: database has been stuck for more than 0.05 s; starting another",
+        ]
+
     def test_max_stale_defaults_to_twice_ttl(self) -> None:
         assert Probe("c", lambda: True, ttl=30.0)._max_stale == 60.0
 
@@ -523,9 +572,11 @@ class TestServerHealth:
         monkeypatch.setattr(server, "_embedding_provider", provider)
         monkeypatch.setitem(server._health, "embeddings", {"state": "failing", "error": "X"})
 
-        def recover() -> None:
+        def recover(expected: Any = None) -> bool:
+            assert expected is server._health["embeddings"]  # the state read before the embed
             recovered.append(1)
             server._health["embeddings"] = {"state": "ok"}
+            return True
 
         monkeypatch.setattr(server, "_embedding_recovered", recover)
         code, body = await server._health_check()
@@ -579,6 +630,65 @@ class TestServerHealth:
         code, body = await server._health_check()
         assert (code, body["status"]) == (200, "ok")
         assert provider.embedded == []
+
+    @pytest.mark.anyio
+    async def test_saving_outage_after_provider_outage_isnt_ended(
+        self,
+        server: Any,
+        live_store: Any,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """Provider down, then back but saving fails: the embed can't end that outage."""
+        monkeypatch.setattr(server, "_embedding_provider", _Provider())
+        monkeypatch.setattr(server, "_embedding_down", False)
+        server._embedding_outage("o", "embedding failed", server._ProviderBroken("refused"))
+        since = server._health["embeddings"]["since"]
+        try:
+            raise server._ProviderBroken(f"{server._SAVING_FAILS}: X") from RuntimeError("x")
+        except server._ProviderBroken as exc:
+            server._embedding_outage("o", "saving failed", exc)
+        state = server._health["embeddings"]
+        assert state["error"].startswith(server._SAVE_REFUSED)
+        assert state["since"] == since  # the same outage
+        with caplog.at_level(logging.INFO):
+            code, body = await server._health_check()
+        assert (code, body["status"]) == (200, "degraded")
+        assert server._health["embeddings"]["state"] == "failing"
+        assert server._embedding_down is True
+        assert "working again" not in caplog.text
+
+    @pytest.mark.anyio
+    async def test_failure_during_the_recovery_embed_stands(
+        self, server: Any, live_store: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A failure recorded while the probe embeds isn't overwritten by its success."""
+
+        class _Racing(_Provider):
+            def embed(self, texts: list[str]) -> list[list[float]]:
+                exc = server._ProviderBroken(f"{server._SAVING_FAILS}: X")
+                exc.__cause__ = RuntimeError("x")
+                server._health_failed("embeddings", exc)  # saving fails meanwhile
+                return super().embed(texts)
+
+        monkeypatch.setattr(server, "_embedding_provider", _Racing())
+        monkeypatch.setattr(server, "_embedding_down", True)
+        monkeypatch.setitem(
+            server._health, "embeddings", {"state": "failing", "since": "t", "error": "X"}
+        )
+        code, body = await server._health_check()
+        assert (code, body["status"]) == (200, "degraded")
+        state = server._health["embeddings"]
+        assert state["state"] == "failing"
+        assert state["error"].startswith(server._SAVE_REFUSED)
+        assert server._embedding_down is True
+
+    def test_same_failure_again_keeps_the_state(self, server: Any) -> None:
+        exc = server._ProviderBroken("refused")
+        server._health_failed("embeddings", exc)
+        first = server._health["embeddings"]
+        server._health_failed("embeddings", server._ProviderBroken("refused again"))
+        assert server._health["embeddings"] is first
 
     @pytest.mark.anyio
     async def test_closed_pool_is_503(self, server: Any, live_store: PostgresStore) -> None:
@@ -784,3 +894,24 @@ class TestProxyStatsExposure:
         status, body, _ = await _get(app, "/s3cret/health", _token())
         assert status == 503
         assert "oauth_proxy" in body
+
+    @pytest.mark.anyio
+    async def test_token_with_hung_database_answers_in_time(
+        self, server: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A signed-in poll with the database hung gets its 503 within the limit."""
+        hung = _HungStore()
+        monkeypatch.setattr(server, "store", hung)
+        monkeypatch.setattr(
+            server, "_oauth_proxy", type("P", (), {"health_stats": lambda self: {}})()
+        )
+        app = _built_app(monkeypatch, "/s3cret", True)
+        try:
+            started = time.monotonic()
+            status, body, _ = await _get(app, "/s3cret/health", _token())
+            elapsed = time.monotonic() - started
+        finally:
+            hung.hang.release.set()
+        assert status == 503
+        assert "oauth_proxy" in body
+        assert elapsed < server.HEALTH_TIMEOUT + 1.0

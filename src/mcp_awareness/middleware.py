@@ -29,6 +29,8 @@ from typing import Any
 from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from .health import HEALTH_TIMEOUT
+
 logger = logging.getLogger(__name__)
 
 # Cap on the number of owner_id keys tracked in AuthMiddleware._owner_inflight.
@@ -298,7 +300,8 @@ class AuthMiddleware:
 
         path = scope.get("path", "")
         headers = dict(scope.get("headers", []))
-        auth_header = headers.get(b"authorization", b"").decode()
+        # latin-1 decodes any bytes: a malformed header is refused below, not a 500.
+        auth_header = headers.get(b"authorization", b"").decode("latin-1")
         # RFC 7235: auth scheme is case-insensitive
         has_bearer = auth_header.lower().startswith("bearer ")
         token = auth_header[7:]  # Strip "Bearer " (or "bearer ", etc.)
@@ -306,14 +309,9 @@ class AuthMiddleware:
         # /health is public, but a token it accepts marks the request, so the reply
         # can include what only signed-in callers see. Never refused for the token.
         if path in self._health_paths:
-            if has_bearer:
-                try:
-                    owner_id, _error = await self._authenticate(token)
-                except _SigningKeysUnavailable:
-                    owner_id = None
-                if owner_id is not None:
-                    scope = dict(scope)
-                    scope["state"] = {**scope.get("state", {}), _AUTHENTICATED: True}
+            if has_bearer and await self._token_valid(token):
+                scope = dict(scope)
+                scope["state"] = {**scope.get("state", {}), _AUTHENTICATED: True}
             await self.app(scope, receive, send)
             return
 
@@ -379,6 +377,25 @@ class AuthMiddleware:
                     self._owner_inflight.pop(owner_id, None)
                 else:
                     self._owner_inflight[owner_id] = new_count
+
+    async def _token_valid(self, token: str) -> bool:
+        """Whether a token is valid, for /<mount>/health: no user lookup, no writes.
+
+        Unlike _authenticate it never touches the store or the provider's userinfo
+        (accepting a token never depended on them), and an OAuth check is given up
+        after HEALTH_TIMEOUT, so a hung database or provider can't hold up /health.
+        """
+        if self._try_self_signed(token)[0] is not None:
+            return True
+        if self.oauth_validator is None or _is_self_signed_token(token):
+            return False
+        validate = self.oauth_validator.validate  # type: ignore[attr-defined]
+        try:
+            await asyncio.wait_for(asyncio.to_thread(validate, token), HEALTH_TIMEOUT)
+        except Exception:
+            logger.debug("Token sent to /health not accepted", exc_info=True)
+            return False
+        return True
 
     async def _authenticate(self, token: str) -> tuple[str | None, str | None]:
         """Validate a token: (owner_id, None) if accepted, else (None, error or None).
