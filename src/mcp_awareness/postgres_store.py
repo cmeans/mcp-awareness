@@ -819,17 +819,23 @@ class PostgresStore:
             return (old, False)
 
     def get_stats(self, owner_id: str) -> dict[str, Any]:
-        """Get entry counts by type, list of sources, and total count."""
+        """Get entry counts by type, sources, total count, and schemas with record counts."""
         with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             self._set_rls_context(cur, owner_id)
             cur.execute(_load_sql("get_stats_counts"), (owner_id,))
             counts = {row["type"]: row["cnt"] for row in cur.fetchall()}
             cur.execute(_load_sql("get_stats_sources"), (owner_id,))
             sources = [row["source"] for row in cur.fetchall()]
+            cur.execute(_load_sql("get_stats_schemas"), (owner_id, owner_id))
+            schemas = [
+                {"family": row["family"], "version": row["version"], "record_count": row["cnt"]}
+                for row in cur.fetchall()
+            ]
         return {
             "entries": {t.value: counts.get(t.value, 0) for t in EntryType},
             "sources": sources,
             "total": sum(counts.values()),
+            "schemas": schemas,
         }
 
     def get_tags(self, owner_id: str) -> list[dict[str, Any]]:

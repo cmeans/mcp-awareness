@@ -33,4 +33,6 @@ registration — to evolve a shape, register a new version, move each record to
 it by calling `create_record` on the same logical_key with the new
 `schema_version`, and soft-delete the old one (only allowed when no records
 still reference it). Built-in shared
-schemas live in the `_system` namespace, seeded by the operator.
+schemas live in the `_system` namespace, seeded by the operator. To find
+structured data, call get_stats: it lists each schema with its number of
+records. get_knowledge returns records only with entry_type='record'.
