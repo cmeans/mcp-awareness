@@ -18,7 +18,7 @@ import json
 
 import psycopg
 import pytest
-from mcp.server.fastmcp.exceptions import ToolError
+from mcp.server.mcpserver.exceptions import ToolError
 
 from mcp_awareness.helpers import (
     DEFAULT_QUERY_LIMIT,
@@ -228,7 +228,7 @@ class TestErrorResponseExtras:
 
     def test_extras_appear_in_payload(self):
         """Extra keyword arguments must be present in the raised ToolError JSON."""
-        from mcp.server.fastmcp.exceptions import ToolError
+        from mcp.server.mcpserver.exceptions import ToolError
 
         with pytest.raises(ToolError) as excinfo:
             _error_response(
@@ -248,7 +248,7 @@ class TestErrorResponseExtras:
 
     def test_extras_do_not_override_fixed_fields(self):
         """Extras cannot clobber the mandatory fixed fields."""
-        from mcp.server.fastmcp.exceptions import ToolError
+        from mcp.server.mcpserver.exceptions import ToolError
 
         with pytest.raises(ToolError) as excinfo:
             _error_response(
@@ -265,7 +265,7 @@ class TestErrorResponseExtras:
 
     def test_no_extras_still_works(self):
         """Calling without extras should behave as before."""
-        from mcp.server.fastmcp.exceptions import ToolError
+        from mcp.server.mcpserver.exceptions import ToolError
 
         with pytest.raises(ToolError) as excinfo:
             _error_response("plain_error", "Plain message", retryable=False)

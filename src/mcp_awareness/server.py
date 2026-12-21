@@ -14,7 +14,7 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""FastMCP server — resources + tools for the awareness service.
+"""MCP server — resources + tools for the awareness service.
 
 Transport is selected via the AWARENESS_TRANSPORT environment variable:
   - "stdio" (default): stdin/stdout, for direct MCP client integration
@@ -35,12 +35,24 @@ import pathlib
 import re
 import threading
 import time
-from datetime import datetime, timezone
+from collections.abc import Iterable
+from datetime import UTC, datetime
 from typing import Any, Literal
 
-from mcp.server.fastmcp import FastMCP
-from mcp.types import Icon
+from mcp import MCPError
+from mcp.server.lowlevel.helper_types import ReadResourceContents
+from mcp.server.mcpserver import Context, MCPServer
+from mcp.server.mcpserver.exceptions import UnexpectedResourceError, UnexpectedToolError
+from mcp.types import (
+    INTERNAL_ERROR,
+    INVALID_PARAMS,
+    CallToolResult,
+    GetPromptResult,
+    Icon,
+    InputRequiredResult,
+)
 
+from . import __version__
 from .embeddings import (
     EmbeddingProvider,
     compose_embedding_text,
@@ -446,8 +458,135 @@ def _log_reads(entries: list[Any], tool_name: str) -> None:
         logger.debug("Read logging failed for %s", tool_name, exc_info=True)
 
 
+# One worker keeps tool-call rows in order and off the request path.
+_tool_call_pool = concurrent.futures.ThreadPoolExecutor(
+    max_workers=1, thread_name_prefix="tool-calls"
+)
+# Rows waiting to be written. Past the limit (a database outage, say) new rows
+# are dropped, so the queue can't grow without bound or hold up shutdown.
+_TOOL_CALL_QUEUE_LIMIT = 1000
+_tool_calls_queued = 0
+_tool_calls_lock = threading.Lock()
+
+
+def _drop_queued_tool_calls() -> None:
+    """At exit, drop rows still waiting instead of writing them one by one."""
+    _tool_call_pool.shutdown(wait=False, cancel_futures=True)
+
+
+# concurrent.futures joins its pools' workers, draining their queues, from a
+# threading atexit hook, which runs before ``atexit``. Those hooks run in reverse
+# order of registration, so this one, registered later, runs before that drain.
+threading._register_atexit(_drop_queued_tool_calls)  # type: ignore[attr-defined]
+
+
+def _queue_tool_call(owner_id: str, tool: str, mode: str | None) -> None:
+    """Queue one tool-call row for the pool, or drop it if the queue is full."""
+    global _tool_calls_queued
+    with _tool_calls_lock:
+        if _tool_calls_queued >= _TOOL_CALL_QUEUE_LIMIT:
+            logger.debug("Tool-call queue full; not recording a call to %s", tool)
+            return
+        _tool_calls_queued += 1
+    try:
+        _tool_call_pool.submit(_write_tool_call, owner_id, tool, mode)
+    except Exception:
+        _tool_call_written()
+        raise
+
+
+def _tool_call_written() -> None:
+    global _tool_calls_queued
+    with _tool_calls_lock:
+        _tool_calls_queued -= 1
+
+
+def _write_tool_call(owner_id: str, tool: str, mode: str | None) -> None:
+    """Save one tool-call row. Runs in the tool-call pool; never raises."""
+    try:
+        store.log_tool_call(owner_id, tool, mode)
+    except Exception:
+        logger.debug("Tool-call logging failed for %s", tool, exc_info=True)
+    finally:
+        _tool_call_written()
+
+
+def _with_cause(message: str, exc: BaseException) -> str:
+    """``message: <the original error>``, the text mcp 1.x gave clients for a failure."""
+    cause = exc.__cause__
+    return message if cause is None else f"{message}: {cause}"
+
+
+class _AwarenessMCP(MCPServer):
+    """MCPServer that counts every tool call (#473) and keeps errors' detail.
+
+    Each call to a registered tool queues one ``tool_calls`` row on a background
+    thread: the tool, the owner and, for tools with a ``mode`` parameter,
+    ``list`` or ``full``. Queuing it never fails or delays the call.
+
+    For an unexpected exception in a tool, resource or prompt, mcp 2 tells the
+    client only which one failed. Clients get the exception's message too, as
+    they did with mcp 1.x. Tool and resource errors stay of the same type, so
+    the SDK still logs them with their traceback; prompt errors become
+    ``MCPError`` (see ``get_prompt``) and are logged here.
+    """
+
+    async def call_tool(
+        self, name: str, arguments: dict[str, Any], context: Context[Any, Any] | None = None
+    ) -> CallToolResult | InputRequiredResult:
+        self._record_tool_call(name, arguments)
+        try:
+            return await super().call_tool(name, arguments, context)
+        except UnexpectedToolError as exc:
+            raise UnexpectedToolError(_with_cause(str(exc), exc)) from exc.__cause__
+
+    async def read_resource(
+        self, uri: Any, context: Context[Any, Any] | None = None
+    ) -> Iterable[ReadResourceContents] | InputRequiredResult:
+        try:
+            return await super().read_resource(uri, context)
+        except UnexpectedResourceError as exc:
+            raise UnexpectedResourceError(_with_cause(str(exc), exc)) from exc.__cause__
+
+    async def get_prompt(
+        self,
+        name: str,
+        arguments: dict[str, Any] | None = None,
+        context: Context[Any, Any] | None = None,
+    ) -> GetPromptResult | InputRequiredResult:
+        try:
+            return await super().get_prompt(name, arguments, context)
+        except ValueError as exc:
+            # Raised as MCPError, the only error mcp 2 passes to clients of both
+            # protocol versions: a plain one reaches 2026-07-28 clients as just
+            # "Internal server error".
+            inner = exc.__cause__
+            if inner is None:
+                raise
+            if inner.__cause__ is None:
+                # An unknown prompt or missing arguments: the request's fault.
+                raise MCPError(INVALID_PARAMS, str(exc)) from exc
+            # A prompt that raised reaches here as ValueError("Error rendering prompt
+            # <name>"), caused by one with that text, caused by the original error.
+            # MCPError isn't logged as a crash, so log it here, with its traceback.
+            logger.error("Error getting prompt %s", name, exc_info=inner.__cause__)
+            raise MCPError(INTERNAL_ERROR, _with_cause(str(inner), inner)) from inner.__cause__
+
+    def _record_tool_call(self, name: str, arguments: dict[str, Any]) -> None:
+        try:
+            tool = self._tool_manager.get_tool(name)
+            if tool is None:  # MCPServer reports the unknown tool
+                return
+            mode: str | None = None
+            if "mode" in tool.parameters.get("properties", {}):
+                mode = "list" if arguments.get("mode") == "list" else "full"
+            _queue_tool_call(_owner_id(), name, mode)
+        except Exception:
+            logger.debug("Tool-call logging failed for %s", name, exc_info=True)
+
+
 # ---------------------------------------------------------------------------
-# FastMCP instance
+# MCP server instance
 # ---------------------------------------------------------------------------
 
 _INSTRUCTIONS_PATH = pathlib.Path(__file__).parent / "instructions.md"
@@ -455,54 +594,49 @@ _INSTRUCTIONS = _INSTRUCTIONS_PATH.read_text(encoding="utf-8").strip()
 
 _PUBLIC_URL = os.environ.get("AWARENESS_PUBLIC_URL", "")
 
-mcp = FastMCP(
+mcp = _AwarenessMCP(
     name="mcp-awareness",
-    host=HOST,
-    port=PORT,
+    version=__version__,
     instructions=_INSTRUCTIONS,
     website_url="https://mcpawareness.com",
-    # Icon theme field is in the MCP spec (2025-11-25) but not yet typed
-    # in the Python SDK's Icon model.  additionalProperties passes it at
-    # runtime; type: ignore silences mypy until the SDK catches up.
     icons=[
-        Icon(  # type: ignore[call-arg]
+        Icon(
             src=f"{_PUBLIC_URL}/icons/awareness-32.svg",
-            mimeType="image/svg+xml",
+            mime_type="image/svg+xml",
             sizes=["32x32"],
             theme="light",
         ),
-        Icon(  # type: ignore[call-arg]
+        Icon(
             src=f"{_PUBLIC_URL}/icons/awareness-32-dark.svg",
-            mimeType="image/svg+xml",
+            mime_type="image/svg+xml",
             sizes=["32x32"],
             theme="dark",
         ),
-        Icon(  # type: ignore[call-arg]
+        Icon(
             src=f"{_PUBLIC_URL}/icons/awareness-64.svg",
-            mimeType="image/svg+xml",
+            mime_type="image/svg+xml",
             sizes=["64x64"],
             theme="light",
         ),
-        Icon(  # type: ignore[call-arg]
+        Icon(
             src=f"{_PUBLIC_URL}/icons/awareness-64-dark.svg",
-            mimeType="image/svg+xml",
+            mime_type="image/svg+xml",
             sizes=["64x64"],
             theme="dark",
         ),
-        Icon(  # type: ignore[call-arg]
+        Icon(
             src=f"{_PUBLIC_URL}/icons/awareness-200.svg",
-            mimeType="image/svg+xml",
+            mime_type="image/svg+xml",
             sizes=["200x200"],
             theme="light",
         ),
-        Icon(  # type: ignore[call-arg]
+        Icon(
             src=f"{_PUBLIC_URL}/icons/awareness-200-dark.svg",
-            mimeType="image/svg+xml",
+            mime_type="image/svg+xml",
             sizes=["200x200"],
             theme="dark",
         ),
     ],
-    stateless_http=STATELESS_HTTP,
 )
 
 # ---------------------------------------------------------------------------
@@ -517,10 +651,10 @@ _last_prompt_sync: float = 0.0
 
 
 def _sync_custom_prompts(*, force: bool = False) -> None:
-    """Sync user-defined prompts from the store into the FastMCP registry.
+    """Sync user-defined prompts from the store into the MCPServer registry.
 
     Uses DEFAULT_OWNER (not the request-scoped owner) because this syncs
-    prompt *names* into FastMCP's global registry — it controls which
+    prompt *names* into MCPServer's global registry — it controls which
     prompts appear in the list, not their content.  Prompt content is
     per-user: each prompt handler queries the store with the request-scoped
     owner_id (e.g., agent_instructions returns the calling user's entries).
@@ -540,13 +674,13 @@ def _sync_custom_prompts(*, force: bool = False) -> None:
     if not force and (now - _last_prompt_sync) < _PROMPT_SYNC_INTERVAL:
         return
 
-    from mcp.server.fastmcp.prompts import Prompt
-    from mcp.server.fastmcp.prompts.base import PromptArgument
+    from mcp.server.mcpserver.prompts import Prompt
+    from mcp.server.mcpserver.prompts.base import PromptArgument
 
     entries = store.get_entries(DEFAULT_OWNER, source="custom-prompt")
     _last_prompt_sync = time.monotonic()
-    # Access _prompts dict for deletion only — no public remove API exists in FastMCP.
-    # add_prompt() is used for insertion (public API).
+    # The prompt manager's dict is used directly: MCPServer.add_prompt() keeps an
+    # existing prompt of the same name, and this needs to replace changed ones.
     prompts_dict = mcp._prompt_manager._prompts
     to_remove = [name for name in prompts_dict if name.startswith("user/")]
     for name in to_remove:
@@ -593,12 +727,17 @@ def _sync_custom_prompts(*, force: bool = False) -> None:
 # This avoids triggering a DB connection when the module is imported for testing.
 
 
+def _streamable_http_app() -> Any:
+    """The MCP endpoint at /mcp, as a Starlette app that runs its own session manager."""
+    return mcp.streamable_http_app(stateless_http=STATELESS_HTTP, host=HOST)
+
+
 def _health_response() -> dict[str, Any]:
     """Build the health check response payload."""
     result: dict[str, Any] = {
         "status": "ok",
         "uptime_sec": round(time.monotonic() - _start_time, 1),
-        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "timestamp": datetime.now(UTC).isoformat(),
         "transport": TRANSPORT,
     }
     if _oauth_proxy is not None:
@@ -748,7 +887,7 @@ def _run() -> None:
             WellKnownMiddleware,
         )
 
-        inner_app = mcp.streamable_http_app()
+        inner_app = _streamable_http_app()
         inner_app = _wrap_with_session_registry(inner_app)
         logged_app: _ASGIApp = McpRequestLogger(inner_app)
         app: _ASGIApp = SecretPathMiddleware(logged_app, MOUNT_PATH, _health_response)
@@ -781,7 +920,7 @@ def _run() -> None:
 
         from mcp_awareness.middleware import HealthMiddleware, McpRequestLogger
 
-        inner_app = mcp.streamable_http_app()
+        inner_app = _streamable_http_app()
         inner_app = _wrap_with_session_registry(inner_app)
         mcp_logged: Any = McpRequestLogger(inner_app)
         health_app: Any = HealthMiddleware(mcp_logged, _health_response)

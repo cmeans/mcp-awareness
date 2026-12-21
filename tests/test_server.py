@@ -14,7 +14,7 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""Tests for the FastMCP server handlers (resources + tools)."""
+"""Tests for the MCP server handlers (resources + tools)."""
 
 from __future__ import annotations
 
@@ -26,13 +26,15 @@ import threading
 import time
 import urllib.error
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, ClassVar
 
 import psycopg
 import pytest
-from mcp.server.fastmcp.exceptions import ToolError
-from mcp.server.fastmcp.tools import Tool
+from mcp.server.mcpserver import Context
+from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.tools import Tool
 from psycopg import sql as psql
 
 from mcp_awareness import server as server_mod
@@ -41,7 +43,7 @@ from mcp_awareness.embeddings import OllamaEmbedding
 from mcp_awareness.helpers import parse_min_similarity
 from mcp_awareness.language import SIMPLE
 from mcp_awareness.postgres_store import PostgresStore
-from mcp_awareness.schema import Entry, EntryType, make_id, now_utc
+from mcp_awareness.schema import Entry, EntryType, make_id, now_utc, to_iso
 from mcp_awareness.store import Store
 
 
@@ -128,9 +130,66 @@ class TestStatelessHTTPMode:
         result = server_mod._wrap_with_session_registry(sentinel)
         assert result is sentinel
 
-    def test_stateless_flag_passed_to_fastmcp(self) -> None:
-        """STATELESS_HTTP is wired to the FastMCP settings."""
-        assert hasattr(server_mod.mcp.settings, "stateless_http")
+    @pytest.mark.parametrize("stateless", [True, False])
+    def test_stateless_flag_passed_to_streamable_http_app(
+        self, monkeypatch: pytest.MonkeyPatch, stateless: bool
+    ) -> None:
+        """STATELESS_HTTP and HOST reach the app's session manager."""
+        monkeypatch.setattr(server_mod, "STATELESS_HTTP", stateless)
+        monkeypatch.setattr(server_mod, "HOST", "0.0.0.0")
+        app = server_mod._streamable_http_app()
+        manager = server_mod.mcp.session_manager
+        assert manager.stateless is stateless
+        # A host other than localhost leaves DNS-rebinding protection off, as in mcp 1.x.
+        assert manager.security_settings is None
+        assert [route.path for route in app.routes] == ["/mcp"]
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize("stateless", [True, False])
+    async def test_stateless_mode_over_http(
+        self, monkeypatch: pytest.MonkeyPatch, stateless: bool
+    ) -> None:
+        """A 2025-era client without Mcp-Session-Id is answered, and no session is kept.
+
+        In stateful mode the same request is refused, so this fails if the
+        stateless setting stops reaching the app.
+        """
+        import httpx2
+
+        monkeypatch.setattr(server_mod, "STATELESS_HTTP", stateless)
+        monkeypatch.setattr(server_mod, "HOST", "0.0.0.0")
+        app = server_mod._streamable_http_app()
+        manager = server_mod.mcp.session_manager
+        headers = {
+            "Accept": "application/json, text/event-stream",
+            "MCP-Protocol-Version": "2025-11-25",
+        }
+        initialize = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": {"name": "test", "version": "0"},
+            },
+        }
+        listing = {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}
+        async with manager.run():
+            transport = httpx2.ASGITransport(app=app)
+            async with httpx2.AsyncClient(transport=transport, base_url="http://test") as client:
+                init = await client.post("/mcp", json=initialize, headers=headers)
+                tools = await client.post("/mcp", json=listing, headers=headers)
+                assert init.status_code == 200
+                if stateless:
+                    assert "mcp-session-id" not in init.headers
+                    assert tools.status_code == 200
+                    assert '"tools"' in tools.text
+                    assert manager._server_instances == {}
+                else:
+                    assert init.headers["mcp-session-id"]
+                    assert tools.status_code == 400  # no session ID
+                    assert len(manager._server_instances) == 1
 
 
 class TestSQLCompositionSafety:
@@ -1469,6 +1528,45 @@ class TestUpdateEntryTool:
             assert stored.data["changelog"][-1]["changed"] == {field: None}
 
     @pytest.mark.anyio
+    async def test_content_rejected_on_preference_and_intention(self) -> None:
+        """content on a preference or intention is refused, nothing is written (#503)."""
+        await server_mod.set_preference(key="alert_verbosity", value="one_sentence")
+        pref_id = json.loads(await server_mod.get_knowledge(entry_type="preference"))["entries"][0][
+            "id"
+        ]
+        intention_id = json.loads(
+            await server_mod.remind(goal="Pick up milk", source="personal", tags=[])
+        )["id"]
+        cases = [
+            (pref_id, "set_preference", "value", "one_sentence"),
+            (intention_id, "update_intention", "goal", "Pick up milk"),
+        ]
+        for entry_id, tool, field, original in cases:
+            before = _store().get_entry_by_id(TEST_OWNER, entry_id)
+            assert before is not None
+            with pytest.raises(ToolError) as exc_info:
+                await server_mod.update_entry(
+                    entry_id=entry_id, content="changed", description="also changed"
+                )
+            error = _parse_tool_error(exc_info)["error"]
+            assert error["code"] == "invalid_parameter"
+            assert error["param"] == "content"
+            assert tool in error["suggestion"]
+            after = _store().get_entry_by_id(TEST_OWNER, entry_id)
+            assert after is not None
+            assert after.data == before.data
+            assert after.data[field] == original
+            assert "content" not in after.data
+            assert after.updated == before.updated
+
+    def test_instructions_name_tools_for_preference_value_and_intention_goal(self) -> None:
+        """The server instructions point at set_preference and update_intention (#503)."""
+        flat = " ".join(server_mod._INSTRUCTIONS.split())
+        assert "a preference's value with set_preference" in flat
+        assert "an intention's goal can't be changed" in flat
+        assert "update_intention" in flat
+
+    @pytest.mark.anyio
     async def test_preference_list_mode_shows_key_value_scope(self) -> None:
         """get_knowledge(mode='list') says what a preference is (#456)."""
         await server_mod.set_preference(key="alert_verbosity", value="one_sentence")
@@ -1713,6 +1811,373 @@ class TestGetStatsTool:
         assert data["entries"]["pattern"] == 1
         assert data["entries"]["context"] == 1
         assert set(data["sources"]) == {"personal", "nas"}
+
+    @pytest.mark.anyio
+    async def test_get_stats_counts_tool_calls(self) -> None:
+        """tool_calls counts the last 30 days by default, list and full separately (#473)."""
+        _store().log_tool_call(TEST_OWNER, "get_knowledge", "list")
+        _store().log_tool_call(TEST_OWNER, "get_knowledge", "full")
+        _store().log_tool_call(TEST_OWNER, "get_stats", None)
+        _store().log_tool_call("stats-other-owner", "get_tags", None)
+        try:
+            data = json.loads(await server_mod.get_stats())
+        finally:
+            _store().clear("stats-other-owner")
+        since = datetime.fromisoformat(data["tool_calls"]["since"])
+        assert abs((now_utc() - since).days - 30) <= 1
+        assert data["tool_calls"]["tools"] == {
+            "get_knowledge": {"list": 1, "full": 1, "other": 0},
+            "get_stats": {"list": 0, "full": 0, "other": 1},
+        }
+
+    @pytest.mark.anyio
+    async def test_get_stats_since(self) -> None:
+        """since moves the start of the tool-call count."""
+        _store().log_tool_call(TEST_OWNER, "get_stats", None)
+        later = to_iso(now_utc() + timedelta(minutes=1))
+        data = json.loads(await server_mod.get_stats(since=later))
+        assert data["tool_calls"] == {"since": later, "tools": {}}
+
+    @pytest.mark.anyio
+    async def test_get_stats_rejects_bad_since(self) -> None:
+        with pytest.raises(ToolError) as exc_info:
+            await server_mod.get_stats(since="not a date")
+        assert _parse_tool_error(exc_info)["error"]["param"] == "since"
+
+
+class TestServerIdentity:
+    """What a client learns about the server when it connects (#492)."""
+
+    @pytest.mark.anyio
+    async def test_server_reports_its_own_version_and_icons(self) -> None:
+        from mcp import Client
+
+        from mcp_awareness import __version__
+
+        async with Client(server_mod.mcp, mode="legacy") as client:
+            info = client.server_info
+        assert info.name == "mcp-awareness"
+        assert info.version == __version__
+        assert info.website_url == "https://mcpawareness.com"
+        assert info.icons is not None and len(info.icons) == 6
+        assert {i.mime_type for i in info.icons} == {"image/svg+xml"}
+
+
+class TestErrorDetail:
+    """Clients see each failure's message, as they did with mcp 1.x (#492).
+
+    mcp 2 tells a client only which tool, resource or prompt failed when it raises
+    something unexpected. These pin the text clients get for every kind of failure.
+    """
+
+    @staticmethod
+    def _server() -> Any:
+        m = server_mod._AwarenessMCP(name="error-test")
+
+        @m.tool()
+        async def crash() -> str:
+            raise RuntimeError("boom")
+
+        @m.tool()
+        async def db_down() -> str:
+            raise psycopg.OperationalError("connection to server failed: Connection refused")
+
+        @m.tool()
+        async def refuse() -> str:
+            raise ToolError(json.dumps({"status": "error", "error": {"code": "invalid_parameter"}}))
+
+        @m.tool()
+        async def count(n: int) -> str:
+            return str(n)
+
+        @m.resource("res://crash")
+        async def crash_resource() -> str:
+            raise RuntimeError("boom")
+
+        @m.resource("res://t/{name}")
+        async def crash_template(name: str) -> str:
+            raise RuntimeError(f"no {name}")
+
+        @m.prompt(name="crash_prompt")
+        async def crash_prompt() -> str:
+            raise RuntimeError("boom")
+
+        @m.prompt(name="needs_arg")
+        async def needs_arg(topic: str) -> str:
+            return topic
+
+        return m
+
+    @staticmethod
+    async def _call(name: str, args: dict[str, Any]) -> tuple[bool, str]:
+        from mcp import Client
+
+        async with Client(TestErrorDetail._server(), mode="legacy") as client:
+            result = await client.call_tool(name, args)
+        return result.is_error, result.content[0].text
+
+    @pytest.mark.anyio
+    async def test_unexpected_tool_error_keeps_message(self, caplog) -> None:
+        caplog.set_level("ERROR")
+        assert await self._call("crash", {}) == (True, "Error executing tool crash: boom")
+        # Still reported as a crash: logged at ERROR with the original traceback.
+        record = next(r for r in caplog.records if "unexpected exception" in r.getMessage())
+        assert record.levelname == "ERROR"
+        assert isinstance(record.exc_info[1].__cause__, RuntimeError)
+
+    @pytest.mark.anyio
+    async def test_database_error_keeps_message(self) -> None:
+        assert await self._call("db_down", {}) == (
+            True,
+            "Error executing tool db_down: connection to server failed: Connection refused",
+        )
+
+    @pytest.mark.anyio
+    async def test_tool_error_payload_unchanged(self) -> None:
+        is_error, text = await self._call("refuse", {})
+        assert is_error
+        prefix = "Error executing tool refuse: "
+        assert text.startswith(prefix)
+        assert json.loads(text[len(prefix) :])["error"]["code"] == "invalid_parameter"
+
+    @pytest.mark.anyio
+    async def test_validation_error(self) -> None:
+        is_error, text = await self._call("count", {"n": "abc"})
+        assert is_error
+        assert text.startswith("Error executing tool count: 1 validation error for countArguments")
+
+    @pytest.mark.anyio
+    async def test_unknown_tool(self) -> None:
+        assert await self._call("nope", {}) == (True, "Unknown tool: nope")
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize(
+        ("uri", "message"),
+        [
+            ("res://crash", "Error reading resource res://crash: boom"),
+            ("res://t/x", "Error creating resource from template res://t/x: no x"),
+        ],
+    )
+    @pytest.mark.parametrize("mode", ["legacy", "auto"])
+    async def test_resource_error_keeps_message(self, uri: str, message: str, mode: str) -> None:
+        from mcp import Client, MCPError
+
+        async with Client(self._server(), mode=mode) as client:  # type: ignore[arg-type]
+            with pytest.raises(MCPError) as exc_info:
+                await client.read_resource(uri)
+        assert exc_info.value.message == message
+        assert exc_info.value.code == -32603
+        assert exc_info.value.data == {"uri": uri}
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize("mode", ["legacy", "auto"])
+    async def test_unknown_resource(self, mode: str) -> None:
+        from mcp import Client, MCPError
+
+        async with Client(self._server(), mode=mode) as client:  # type: ignore[arg-type]
+            with pytest.raises(MCPError) as exc_info:
+                await client.read_resource("res://nope")
+        assert exc_info.value.code == -32602
+        assert exc_info.value.data == {"uri": "res://nope"}
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize(
+        ("name", "args", "message", "code"),
+        [
+            ("crash_prompt", {}, "Error rendering prompt crash_prompt: boom", -32603),
+            ("needs_arg", {}, "Missing required arguments: {'topic'}", -32602),
+            ("nope", {}, "Unknown prompt: nope", -32602),
+        ],
+    )
+    @pytest.mark.parametrize("mode", ["legacy", "auto"])
+    async def test_prompt_error_keeps_message(
+        self, name: str, args: dict[str, str], message: str, code: int, mode: str
+    ) -> None:
+        from mcp import Client, MCPError
+
+        async with Client(self._server(), mode=mode) as client:  # type: ignore[arg-type]
+            with pytest.raises(MCPError) as exc_info:
+                await client.get_prompt(name, args)
+        assert exc_info.value.message == message
+        assert exc_info.value.code == code
+
+    @pytest.mark.anyio
+    async def test_prompt_value_error_without_cause_passes_through(self) -> None:
+        """A ValueError the SDK raises without a cause is left as it is."""
+        from unittest.mock import patch
+
+        from mcp.server.mcpserver import MCPServer
+
+        m = self._server()
+        with (
+            patch.object(MCPServer, "get_prompt", side_effect=ValueError("bare")),
+            pytest.raises(ValueError, match=r"^bare$"),
+        ):
+            await m.get_prompt("anything")
+
+    @pytest.mark.anyio
+    async def test_prompt_crash_is_logged_with_traceback(self, caplog) -> None:
+        from mcp import Client, MCPError
+
+        caplog.set_level("ERROR")
+        async with Client(self._server(), mode="auto") as client:
+            with pytest.raises(MCPError):
+                await client.get_prompt("crash_prompt", {})
+        record = next(r for r in caplog.records if "crash_prompt" in r.getMessage())
+        assert record.levelname == "ERROR"
+        assert record.exc_info is not None and isinstance(record.exc_info[1], RuntimeError)
+
+
+class TestToolCallLogging:
+    """Every tool call through MCP queues one tool_calls row (#473)."""
+
+    @staticmethod
+    def _server() -> Any:
+        m = server_mod._AwarenessMCP(name="tool-call-test")
+
+        @m.tool()
+        async def listing(mode: str | None = None) -> str:
+            return "listed"
+
+        @m.tool()
+        async def plain() -> str:
+            return "plain"
+
+        return m
+
+    @staticmethod
+    def _counts(owner_id: str = TEST_OWNER) -> dict[str, dict[str, int]]:
+        server_mod._tool_call_pool.submit(lambda: None).result(timeout=10)
+        return _store().get_tool_call_counts(owner_id, now_utc() - timedelta(days=1))
+
+    def test_server_counts_calls(self) -> None:
+        assert isinstance(server_mod.mcp, server_mod._AwarenessMCP)
+
+    def test_real_mode_tools_expose_mode(self) -> None:
+        """Mode is read from the tool's parameters, which include it for list-mode tools."""
+        assert "mode" in Tool.from_function(server_mod.get_knowledge).parameters["properties"]
+        assert "mode" not in Tool.from_function(server_mod.get_stats).parameters["properties"]
+
+    @pytest.mark.anyio
+    async def test_mode_and_no_mode_calls_are_recorded(self) -> None:
+        m = self._server()
+        await m.call_tool("listing", {"mode": "list"})
+        await m.call_tool("listing", {"mode": "full"})
+        await m.call_tool("listing", {})
+        await m.call_tool("plain", {})
+        assert self._counts() == {
+            "listing": {"list": 1, "full": 2, "other": 0},
+            "plain": {"list": 0, "full": 0, "other": 1},
+        }
+
+    @pytest.mark.anyio
+    async def test_calls_are_recorded_for_the_callers_owner(self) -> None:
+        token = server_mod._owner_ctx.set("tool-call-alice")
+        try:
+            await self._server().call_tool("plain", {})
+        finally:
+            server_mod._owner_ctx.reset(token)
+        try:
+            assert self._counts("tool-call-alice") == {"plain": {"list": 0, "full": 0, "other": 1}}
+            assert self._counts() == {}
+        finally:
+            _store().clear("tool-call-alice")
+
+    @pytest.mark.anyio
+    async def test_unknown_tool_is_not_recorded(self) -> None:
+        with pytest.raises(ToolError):
+            await self._server().call_tool("missing", {})
+        assert self._counts() == {}
+
+    @pytest.mark.anyio
+    async def test_failing_write_does_not_fail_the_call(self, monkeypatch) -> None:
+        def boom(*args: Any, **kwargs: Any) -> None:
+            raise RuntimeError("db down")
+
+        monkeypatch.setattr(_store(), "log_tool_call", boom)
+        result = await self._server().call_tool("plain", {})
+        assert "plain" in str(result)
+        server_mod._tool_call_pool.submit(lambda: None).result(timeout=10)
+
+    @pytest.mark.anyio
+    async def test_failing_queue_does_not_fail_the_call(self, monkeypatch) -> None:
+        def boom(*args: Any, **kwargs: Any) -> None:
+            raise RuntimeError("pool shut down")
+
+        monkeypatch.setattr(server_mod._tool_call_pool, "submit", boom)
+        result = await self._server().call_tool("listing", {"mode": "list"})
+        assert "listed" in str(result)
+        assert server_mod._tool_calls_queued == 0
+
+    @pytest.mark.anyio
+    async def test_full_queue_drops_the_row(self, monkeypatch) -> None:
+        """Past the queue limit a call isn't recorded, but still runs."""
+        m = self._server()
+        monkeypatch.setattr(server_mod, "_TOOL_CALL_QUEUE_LIMIT", 0)
+        assert "plain" in str(await m.call_tool("plain", {}))
+        assert self._counts() == {}
+        monkeypatch.setattr(server_mod, "_TOOL_CALL_QUEUE_LIMIT", 1000)
+        await m.call_tool("plain", {})
+        assert self._counts() == {"plain": {"list": 0, "full": 0, "other": 1}}
+        assert server_mod._tool_calls_queued == 0
+
+    def test_exit_hook_cancels_queued_rows(self, monkeypatch) -> None:
+        """The exit hook shuts the pool down and cancels rows not yet started."""
+        import concurrent.futures
+
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        gate = threading.Event()
+        pool.submit(gate.wait, 10)
+        queued = pool.submit(lambda: None)
+        monkeypatch.setattr(server_mod, "_tool_call_pool", pool)
+        server_mod._drop_queued_tool_calls()
+        gate.set()
+        assert queued.cancelled()
+        pool.shutdown()
+
+    def test_exit_drops_queued_rows(self) -> None:
+        """With the database down, exit doesn't wait to write each queued row.
+
+        20 rows at a 1-second connection timeout each would take about 20 s.
+        """
+        import subprocess
+        import sys
+        import textwrap
+        import time
+
+        script = textwrap.dedent(
+            """
+            import time
+            from psycopg_pool import ConnectionPool
+            from mcp_awareness import server
+            from mcp_awareness.postgres_store import PostgresStore
+
+            s = PostgresStore.__new__(PostgresStore)
+            s._pool = ConnectionPool("postgresql://nobody@127.0.0.1:1/none", min_size=1)
+            server.store = s
+            for _ in range(20):
+                server._queue_tool_call("o", "get_stats", None)
+            time.sleep(0.2)
+            """
+        )
+        t0 = time.monotonic()
+        subprocess.run([sys.executable, "-c", script], capture_output=True, timeout=60)
+        assert time.monotonic() - t0 < 8
+
+    @pytest.mark.anyio
+    async def test_calls_over_mcp_are_recorded(self) -> None:
+        """A call through a real MCP client session reaches the override."""
+        from mcp import Client
+
+        m = self._server()
+        async with Client(m) as client:
+            result = await client.call_tool("listing", {"mode": "list"})
+            await client.call_tool("plain", {})
+        assert not result.is_error
+        assert self._counts() == {
+            "listing": {"list": 1, "full": 0, "other": 0},
+            "plain": {"list": 0, "full": 0, "other": 1},
+        }
 
 
 class TestGetTagsTool:
@@ -2271,12 +2736,12 @@ class TestListModeAndSince:
 
     @pytest.mark.anyio
     async def test_get_knowledge_since(self) -> None:
-        from datetime import datetime, timedelta, timezone
+        from datetime import datetime, timedelta
 
         from mcp_awareness.schema import Entry, EntryType, make_id
 
         s = _store()
-        old = datetime.now(timezone.utc) - timedelta(hours=2)
+        old = datetime.now(UTC) - timedelta(hours=2)
         s.add(
             TEST_OWNER,
             Entry(
@@ -2296,12 +2761,12 @@ class TestListModeAndSince:
                 type=EntryType.NOTE,
                 source="test",
                 tags=[],
-                created=datetime.now(timezone.utc),
+                created=datetime.now(UTC),
                 expires=None,
                 data={"description": "recent note"},
             ),
         )
-        cutoff = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+        cutoff = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
         result = json.loads(await server_mod.get_knowledge(since=cutoff))["entries"]
         assert len(result) == 1
         assert result[0]["data"]["description"] == "recent note"
@@ -2331,10 +2796,10 @@ class TestListModeAndSince:
 
     @pytest.mark.anyio
     async def test_get_alerts_since(self) -> None:
-        from datetime import datetime, timedelta, timezone
+        from datetime import datetime, timedelta
 
         s = _store()
-        old = datetime.now(timezone.utc) - timedelta(hours=2)
+        old = datetime.now(UTC) - timedelta(hours=2)
         s.upsert_alert(
             TEST_OWNER,
             "nas",
@@ -2360,7 +2825,7 @@ class TestListModeAndSince:
                 "resolved": False,
             },
         )
-        cutoff = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+        cutoff = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
         result = json.loads(await server_mod.get_alerts(since=cutoff))["entries"]
         assert len(result) == 1
         assert result[0]["data"]["alert_id"] == "recent-alert"
@@ -3394,7 +3859,10 @@ class TestSemanticSearchTool:
 
     @pytest.mark.anyio
     async def test_search_zero_turns_the_cutoff_off(self, monkeypatch) -> None:
-        """min_similarity=0 drops nothing, not even an entry without an embedding."""
+        """min_similarity=0 drops nothing, not even an entry without an embedding.
+
+        Checked through the deprecated semantic_search alias too, which must
+        pass min_similarity on to search (#451)."""
         monkeypatch.setattr(server_mod, "_embedding_provider", self._mock_provider())
         monkeypatch.setattr(server_mod, "SEARCH_MIN_SIMILARITY", {"mock": 0.9})
         scored = self._add_scored([0.2])
@@ -3408,9 +3876,10 @@ class TestSemanticSearchTool:
             data={"description": "zzz"},
         )
         _store().add(TEST_OWNER, unscored)
-        page = json.loads(await server_mod.search(query="zzz", min_similarity=0))
-        assert {e["id"] for e in page["entries"]} == {*scored, unscored.id}
-        assert "gate" not in page
+        for search in (server_mod.search, server_mod.semantic_search):
+            page = json.loads(await search(query="zzz", min_similarity=0))
+            assert {e["id"] for e in page["entries"]} == {*scored, unscored.id}
+            assert "gate" not in page
 
     @pytest.mark.anyio
     @pytest.mark.parametrize("value", [-0.1, 1.5, float("nan")])
@@ -3430,7 +3899,8 @@ class TestSemanticSearchTool:
         monkeypatch.setattr(server_mod, "_embedding_provider", self._mock_provider())
         # Not server_mod.mcp.call_tool: tests that reload the server leave it with no tools.
         tool = Tool.from_function(server_mod.search)
-        gate = json.loads(await tool.run({"query": "x", "min_similarity": value}))["gate"]
+        result = await tool.run({"query": "x", "min_similarity": value}, Context())
+        gate = json.loads(result)["gate"]
         assert gate["min_similarity"] == float(value)
 
     @pytest.mark.anyio
@@ -3447,6 +3917,36 @@ class TestSemanticSearchTool:
     @pytest.mark.anyio
     async def test_deprecated_semantic_search_delegates(self, monkeypatch) -> None:
         """The deprecated semantic_search alias delegates to search with all params."""
+        import inspect
+
+        from mcp_awareness import tools as tools_mod
+
+        # Every parameter gets a distinct non-default value, and search must
+        # receive each one unchanged (#451).
+        params = list(inspect.signature(server_mod.semantic_search).parameters)
+        sample: dict[str, Any] = {
+            "query": "q",
+            "source": "src",
+            "tags": ["t1", "t2"],
+            "entry_type": "note",
+            "since": "2026-01-01T00:00:00Z",
+            "until": "2026-02-01T00:00:00Z",
+            "limit": 7,
+            "mode": "list",
+            "language": "french",
+            "min_similarity": 0.42,
+        }
+        assert sorted(sample) == sorted(params), "add new semantic_search params to this test"
+        seen: dict[str, Any] = {}
+
+        async def fake_search(**kwargs: Any) -> str:
+            seen.update(kwargs)
+            return "{}"
+
+        with monkeypatch.context() as m:
+            m.setattr(tools_mod, "search", fake_search)
+            await server_mod.semantic_search(**sample)
+        assert seen == sample
 
         class MockProvider:
             model_name = "mock"
@@ -3728,6 +4228,7 @@ class TestIndexUpkeep:
     @pytest.mark.anyio
     async def test_outage_is_logged_once_and_repaired(self, provider, monkeypatch, caplog) -> None:
         """Entries saved or changed during an outage are embedded afterwards (#447)."""
+        assert server_mod._CATCH_UP_RETRY == 60  # the docs say a minute
         clock = [1000.0]
         monkeypatch.setattr(server_mod, "time", SimpleNamespace(monotonic=lambda: clock[0]))
         self._due()
@@ -3837,6 +4338,22 @@ class TestIndexUpkeep:
             await self._save(d)
         assert self._unindexed() == {"odd"}
         assert not server_mod._embedding_down
+
+    @pytest.mark.anyio
+    async def test_hint_ends_an_outage(self, provider, caplog) -> None:
+        """A hint embedded once the provider is back clears the outage, without any write.
+
+        `search` also clears it after its own embed; `get_knowledge`'s hint
+        relies on the query embedding alone."""
+        provider.up = False
+        await self._save("a")
+        assert server_mod._embedding_down
+        provider.up = True
+        server_mod._query_retry_at = 0.0  # the retry wait is over
+        with caplog.at_level("INFO", logger=server_mod.logger.name):
+            await server_mod.get_knowledge(hint="a", limit=5)
+        assert not server_mod._embedding_down
+        assert "Embeddings are working again" in caplog.text
 
     @pytest.mark.anyio
     async def test_backfill_ends_an_outage(self, provider, caplog) -> None:
@@ -3959,6 +4476,39 @@ class TestIndexUpkeep:
         server_mod._catch_up_running = False
         server_mod._embedding_worked("two")
         assert runs == ["one", "two"]
+
+    def test_check_runs_at_most_hourly(self, provider, monkeypatch) -> None:
+        """Embeds a moment apart start one check, not one each (#470)."""
+        assert server_mod._CATCH_UP_INTERVAL == 3600  # the docs say hourly
+        clock = [1000.0]
+        monkeypatch.setattr(server_mod, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+        runs: list[str] = []
+        monkeypatch.setattr(server_mod, "_catch_up", runs.append)
+        self._due()
+        server_mod._embedding_worked(TEST_OWNER)
+        assert runs == [TEST_OWNER]
+        clock[0] += 1
+        server_mod._embedding_worked(TEST_OWNER)
+        clock[0] += server_mod._CATCH_UP_INTERVAL - 2
+        server_mod._embedding_worked(TEST_OWNER)
+        assert runs == [TEST_OWNER]
+        clock[0] += 1
+        server_mod._embedding_worked(TEST_OWNER)
+        assert runs == [TEST_OWNER, TEST_OWNER]
+
+    @pytest.mark.anyio
+    async def test_check_gets_past_a_page_of_failures(self, provider, monkeypatch) -> None:
+        """More failing entries than a page don't hide the good ones behind them (#470)."""
+        monkeypatch.setattr(server_mod, "_CATCH_UP_PAGE", 2)
+        provider.up = False
+        await self._save("good")  # oldest, so it comes after the failures
+        provider.up = True
+        for i in range(3):
+            await self._save(f"poison {i}")
+        server_mod._embedding_down = False
+        assert self._unindexed() == {"good", "poison 0", "poison 1", "poison 2"}
+        server_mod._run_catch_up(TEST_OWNER)
+        assert self._unindexed() == {"poison 0", "poison 1", "poison 2"}
 
     def test_check_covers_only_the_callers_entries(self, provider) -> None:
         for owner in (TEST_OWNER, "other-owner"):
@@ -4981,7 +5531,7 @@ def test_fallback_user_on_getpass_failure(monkeypatch):
     importlib.reload(server_mod)
     assert server_mod.DEFAULT_OWNER == "system"
     # Restore — reload server, then reload tools so the @mcp.tool() decorators
-    # re-bind to the fresh FastMCP instance. Without this, server_mod.mcp
+    # re-bind to the fresh MCPServer instance. Without this, server_mod.mcp
     # ends up with an empty tool registry and other tests that introspect it
     # (e.g., TestWriteResponseShapes::test_exemption_registry_no_stale_entries)
     # see no registered write tools and fail.
@@ -5227,7 +5777,7 @@ class TestWriteResponseShapes:
 
     # Per-tool exemption registry — the executable spec for what counts as
     # a handle vs payload. Add new write tools here. The completeness tests
-    # below cross-check this against the FastMCP tool registry.
+    # below cross-check this against the MCPServer tool registry.
     ECHO_EXEMPTIONS: ClassVar[dict[str, set[str]]] = {
         "report_status": {"source"},  # upsert key
         "report_alert": {"alert_id"},  # upsert key

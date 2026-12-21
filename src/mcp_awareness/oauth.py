@@ -53,6 +53,10 @@ JWKS_REFRESH_COOLDOWN = 10
 # A kid that a fetch was made for and didn't find gets 401 until the next
 # fetch, not "try again shortly". At most this many are remembered.
 JWKS_MISSING_KIDS_MAX = 1000
+# How long a cached key set is used after the last successful fetch, while
+# refreshes fail. Past this, the keys are dropped: tokens get "keys
+# unavailable" (503) until a fetch succeeds, as when none were ever fetched.
+JWKS_MAX_STALENESS = 24 * 3600
 # "Using the cached keys" warnings are logged at most this often.
 _WARNING_INTERVAL = 60
 
@@ -96,10 +100,11 @@ def _unverified_claims(token: str) -> dict[str, object]:
 class _SigningKeys:
     """The provider's signing keys, cached and refreshed in place.
 
-    The last good key set is never thrown away: a failed or unusable fetch
-    keeps it. One fetch runs at a time. A token whose ``kid`` is cached
-    never waits for a fetch: when the set is stale, it's refreshed in the
-    background. ``PyJWKClientConnectionError`` means the key a token needs
+    A failed or unusable fetch keeps the last good key set, until
+    ``JWKS_MAX_STALENESS`` after it was fetched; then it's dropped, as if
+    none had been fetched. One fetch runs at a time. A token whose ``kid``
+    is cached never waits for a fetch: when the set is stale, it's
+    refreshed in the background. ``PyJWKClientConnectionError`` means the key a token needs
     can't be had right now (nothing cached, the fetch failed, or the ``kid``
     is new and the set was fetched moments ago), so the token may still be
     valid. This doesn't use ``PyJWKClient``, whose caching and locking differ
@@ -140,6 +145,7 @@ class _SigningKeys:
             wait_until = time.monotonic() + JWKS_FETCH_TIMEOUT + 1
             while True:
                 now = time.monotonic()
+                self._drop_if_too_old(now)
                 key = self._keys.get(kid)
                 age = None if self._fetched_at is None else now - self._fetched_at
                 stale = age is None or age >= self._ttl
@@ -155,16 +161,16 @@ class _SigningKeys:
                 if self._generation != seen_generation:
                     # A fetch finished while we waited, and kid isn't in it.
                     self._note_missing(kid)
-                    raise PyJWKClientError(f'Unable to find a signing key that matches: "{kid}"')
+                    raise PyJWKClientError(f"Unable to find a signing key that matches: {kid!r}")
                 if age is not None and age < JWKS_REFRESH_COOLDOWN:
                     if kid in self._missing:
                         # The fetch moments ago was made for this kid and
                         # didn't find it: the token is bad, not early.
                         raise PyJWKClientError(
-                            f'Unable to find a signing key that matches: "{kid}"'
+                            f"Unable to find a signing key that matches: {kid!r}"
                         )
                     raise PyJWKClientConnectionError(
-                        f'Signing key "{kid}" isn\'t in the key set fetched moments ago; '
+                        f"Signing key {kid!r} isn't in the key set fetched moments ago; "
                         "it may be new, so try again shortly"
                     )
                 if self._backing_off(now):
@@ -186,8 +192,21 @@ class _SigningKeys:
             if key is None:
                 self._note_missing(kid)
         if key is None:
-            raise PyJWKClientError(f'Unable to find a signing key that matches: "{kid}"')
+            raise PyJWKClientError(f"Unable to find a signing key that matches: {kid!r}")
         return key
+
+    def _drop_if_too_old(self, now: float) -> None:
+        """Drop the key set once it's past ``JWKS_MAX_STALENESS`` (caller holds the lock)."""
+        if self._fetched_at is None or now - self._fetched_at < JWKS_MAX_STALENESS:
+            return
+        self._keys = {}
+        self._missing = set()
+        self._fetched_at = None
+        logger.warning(
+            "JWKS from %s is too old (no successful fetch in %d s); dropped the cached keys",
+            safe_url_for_log(self.uri),
+            JWKS_MAX_STALENESS,
+        )
 
     def _note_missing(self, kid: str) -> None:
         """Remember that the current key set has no *kid* (caller holds the lock)."""
@@ -388,7 +407,7 @@ class OAuthTokenValidator:
         audience: str = "",
         jwks_uri: str = "",
         user_claim: str = "sub",
-        jwks_cache_ttl: float = 3600,
+        jwks_cache_ttl: float = 300,
     ) -> None:
         self.issuer = issuer.rstrip("/")
         self.audience = audience
@@ -401,7 +420,8 @@ class OAuthTokenValidator:
         else:
             self._jwks_uri, self._userinfo_endpoint = self._discover_oidc_config()
 
-        # Refreshed in place every jwks_cache_ttl seconds, kept if a refresh fails.
+        # Refreshed in place every jwks_cache_ttl seconds, kept if a refresh
+        # fails, until JWKS_MAX_STALENESS after the last successful fetch.
         self._signing_keys = _SigningKeys(self._jwks_uri, ttl=jwks_cache_ttl)
 
     def _discover_oidc_config(self) -> tuple[str, str]:

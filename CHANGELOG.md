@@ -15,11 +15,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **Relevance cutoff for `search`.** Set `AWARENESS_SEARCH_MIN_SIMILARITY` per embedding model, or pass `min_similarity`. It's off by default. It also drops word matches below the cutoff, and entries with no embedding, so run `backfill_embeddings` first; the [language guide](https://github.com/cmeans/mcp-awareness/blob/main/docs/language-guide.md#choosing-a-cutoff) helps you choose a value. ([#442](https://github.com/cmeans/mcp-awareness/pull/442), [#450](https://github.com/cmeans/mcp-awareness/pull/450))
+- **`get_stats` counts how often each tool is called.** A new `tool_calls` section gives per-tool counts for the last 30 days, with `mode='list'` calls and full calls counted separately; pass `since` to count from another time. Calls are kept for 90 days. The server creates the table at startup; run `mcp-awareness-migrate` when upgrading to turn on row-level security for it. `mcp-awareness-user export` and `delete` include a user's tool calls. ([#496](https://github.com/cmeans/mcp-awareness/pull/496))
 - **`search` results include `cosine_similarity`**, the raw closeness in meaning to the query, for entries that have an embedding. `similarity` is unchanged. ([#442](https://github.com/cmeans/mcp-awareness/pull/442))
 
 ### Changed
+- **The server runs on version 2 of the MCP Python SDK.** Clients get the same tools, resources, prompts and error messages, and clients that support MCP's 2026-07-28 protocol can use it; nothing needs changing. The server now reports its own version to clients instead of the MCP SDK's, and a failed resource read or prompt returns a standard JSON-RPC error code instead of `0`. ([#498](https://github.com/cmeans/mcp-awareness/pull/498))
 - **`search` without embeddings returns word matches** and a `degraded` object, instead of an `unavailable` error. `get_knowledge`'s `hint` no longer fails on a malformed Ollama reply. ([#448](https://github.com/cmeans/mcp-awareness/pull/448))
 - **The briefing and intention tools describe how intentions fire**, so agents can tell that a `get_intentions` call right after `get_briefing` isn't needed. ([#405](https://github.com/cmeans/mcp-awareness/pull/405))
+
+### Removed
+- **Python 3.10 is no longer supported**; the server needs Python 3.11 or newer. Python 3.10 reached end of life in October 2026. The Docker image already runs 3.13, so it's unaffected; if you install with pip on 3.10, stay on 0.18.4 or upgrade Python. ([#514](https://github.com/cmeans/mcp-awareness/pull/514))
 
 ### Fixed
 - **Calls with `mode='list'` no longer count as reads.** `get_knowledge`, `get_alerts`, `search` and `get_related` log a read only when they return full entries, so polling in list mode no longer writes a read row per entry. Read rows written by earlier list calls stay, so `get_unread` lists an entry only if nothing has read it in full and it wasn't listed before this upgrade. ([#464](https://github.com/cmeans/mcp-awareness/pull/464))
@@ -29,7 +34,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **New intentions, preferences and unsupported-language alerts can be found by meaning.** For existing ones, run `backfill_embeddings` until `remaining` is 0. ([#455](https://github.com/cmeans/mcp-awareness/pull/455))
 - **List mode says what a preference is.** Preferences now show their `key`, `value` and `scope`, suppressions their `metric`, `suppress_level`, reason and `expires`, and records their `schema_ref` and `schema_version`. ([#469](https://github.com/cmeans/mcp-awareness/pull/469))
 - **`update_entry` saves a field the entry didn't have yet**, such as a description on a preference or intention, or content on a note saved without it. Before, it answered `ok` and changed nothing. ([#469](https://github.com/cmeans/mcp-awareness/pull/469))
+- **`update_entry` refuses `content` on a preference or an intention** with an `invalid_parameter` error, instead of answering `ok` and changing nothing. Use `set_preference` to change a preference's value, and `update_intention` to change an intention's state. ([#512](https://github.com/cmeans/mcp-awareness/pull/512))
 - **`update_entry` lists the types it really takes:** notes, patterns, context, preferences, intentions and records, but not status, alert, suppression or schema entries. ([#469](https://github.com/cmeans/mcp-awareness/pull/469))
+- **`remember` and `create_record` save a field the entry didn't have yet** when they update it by `logical_key`, such as content added to a note saved without it. Before, they answered `updated` and changed nothing. ([#510](https://github.com/cmeans/mcp-awareness/pull/510))
+- **`remember` and `create_record` no longer overwrite an entry of another type.** When the `source` and `logical_key` already belong to an entry of another type, such as `remember` onto a record's key, they now fail with a `type_mismatch` error that names the entry and its type, and leave it unchanged. ([#510](https://github.com/cmeans/mcp-awareness/pull/510))
 - **`create_record` keeps a record's `schema_version` in step with its content.** An upsert that names another version now stores it and records the old one in the `changelog`, so the old schema can be deleted once no record uses it; an upsert can't change `schema_ref`. ([#468](https://github.com/cmeans/mcp-awareness/pull/468))
 - **A slow or stopped Ollama no longer holds up other requests.** `search`, `get_knowledge`'s `hint` and `backfill_embeddings` wait for it on their own threads. A search gives up after 10 seconds and matches by words only; if Ollama is down, searches skip it for 30 seconds. ([#476](https://github.com/cmeans/mcp-awareness/pull/476))
 - **The search index repairs itself.** A background check embeds entries that were missed during an Ollama outage, or left with outdated text by quick edits. It runs after a start or an outage, and hourly, at the next write or search. `backfill_embeddings` now also reports `failed`. ([#447](https://github.com/cmeans/mcp-awareness/issues/447), [#453](https://github.com/cmeans/mcp-awareness/issues/453), [#454](https://github.com/cmeans/mcp-awareness/issues/454))
@@ -38,10 +46,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The wheel and Docker image build again** with hatchling 1.30 and later. ([#432](https://github.com/cmeans/mcp-awareness/pull/432))
 
 ### Security
+- **OAuth signing keys are trusted for less time.** The server refreshes the provider's keys every 5 minutes instead of every hour, and after 24 hours without a successful refresh it stops using the keys it has and answers 503 until a refresh succeeds. A token's key id is now escaped in error and log messages. ([#509](https://github.com/cmeans/mcp-awareness/pull/509))
 - **The Docker image no longer includes pip**, whose bundled packages had known vulnerabilities. To add packages to an image built on this one, use `uv pip install --system`. ([#432](https://github.com/cmeans/mcp-awareness/pull/432))
 
 ### Maintenance
 - Bump docker-compose group: ollama/ollama 0.23.0→0.40.22 (#486)
+- The integration tests pick a free port on the loopback interface instead of all interfaces (CodeQL alert #10), and close each server's database pool before starting the next, which removes an occasional 5-second stall that timed out a request. ([#500](https://github.com/cmeans/mcp-awareness/pull/500))
+- Tests now cover two parts of how the server remembers signing keys a provider doesn't publish, and that a `get_knowledge` hint ends an embedding outage. ([#495](https://github.com/cmeans/mcp-awareness/pull/495))
+- The JWKS cache tests make the cached keys stale directly instead of waiting out a 50 ms cache lifetime, which failed on slow CI runners. ([#494](https://github.com/cmeans/mcp-awareness/pull/494))
+- Refresh `uv.lock` to the newest versions at least 7 days old, so the first deploy that installs from the lockfile doesn't move production back to older versions. anyio was held at 4.14 until the mcp 2 upgrade, because 4.16 made mcp 1.x log a traceback whenever a client closed its session; the upgrade lifts the hold. ([#491](https://github.com/cmeans/mcp-awareness/pull/491))
 - The release checklist now audits the previous release's lockfile and main's for known vulnerabilities, and the Dependabot changelog workflow no longer has a security check that could never fire. ([#467](https://github.com/cmeans/mcp-awareness/pull/467))
 - CONTRIBUTING describes the pip-audit command CI runs, and how to fix a failure. ([#463](https://github.com/cmeans/mcp-awareness/pull/463))
 - Require PyJWT 2.10.1 or later, which `mcp` already requires. ([#480](https://github.com/cmeans/mcp-awareness/pull/480))
@@ -54,6 +67,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI: a pull request can no longer change the label and QA checks that apply to it, and Dependabot's changelog job can't import code from the branch. ([#409](https://github.com/cmeans/mcp-awareness/pull/409), [#432](https://github.com/cmeans/mcp-awareness/pull/432))
 - CI: pull requests no longer get stuck on an outdated CI label, and the README's CI badge shows its status. ([#408](https://github.com/cmeans/mcp-awareness/pull/408), [#410](https://github.com/cmeans/mcp-awareness/pull/410))
 - Tests: the tenant isolation property tests no longer report a false leak, and the `get_sources` one now checks isolation. ([#439](https://github.com/cmeans/mcp-awareness/pull/439))
+- Tests: the two background embedding isolation tests can now fail if isolation is removed. ([#494](https://github.com/cmeans/mcp-awareness/pull/494))
+- Tests: a test now checks that the deprecated `semantic_search` alias passes `min_similarity` on to `search`. ([#494](https://github.com/cmeans/mcp-awareness/pull/494))
+- Tests cover the index check's hourly interval and its count of failed entries, and the deployment guide names the log line that says a check has finished. ([#495](https://github.com/cmeans/mcp-awareness/pull/495))
 
 ## [0.18.4] - 2026-04-27
 

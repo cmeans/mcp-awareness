@@ -23,7 +23,7 @@ import getpass
 import json
 import os
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 # ---------------------------------------------------------------------------
@@ -104,7 +104,7 @@ def token_main() -> None:
 
     # Parse expiry
     duration = _parse_duration(args.expires)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     payload = {
         "sub": args.user,
         "iat": now,
@@ -131,7 +131,7 @@ def _user_add(dsn: str, args: argparse.Namespace) -> None:
     if args.phone:
         phone = _validate_phone(args.phone)
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     with psycopg.connect(dsn) as conn, conn.cursor() as cur:
         cur.execute(
             """
@@ -228,7 +228,7 @@ def _user_set_password(dsn: str, args: argparse.Namespace) -> None:
 
     ph = PasswordHasher(time_cost=3)
     hashed = ph.hash(password)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     with psycopg.connect(dsn) as conn, conn.cursor() as cur:
         cur.execute(
             "UPDATE users SET password_hash = %s, updated = %s WHERE id = %s AND deleted IS NULL",
@@ -301,6 +301,18 @@ def _user_export(dsn: str, args: argparse.Namespace) -> None:
                     a[k] = v.isoformat()
         data["actions"] = actions
 
+        # Tool calls
+        cur.execute(
+            "SELECT * FROM tool_calls WHERE owner_id = %s ORDER BY timestamp",
+            (args.user_id,),
+        )
+        tool_calls = cur.fetchall()
+        for c in tool_calls:
+            for k, v in c.items():
+                if isinstance(v, datetime):
+                    c[k] = v.isoformat()
+        data["tool_calls"] = tool_calls
+
     output = json.dumps(data, indent=2, default=str)
     if args.output == "-":
         print(output)
@@ -328,6 +340,8 @@ def _user_delete(dsn: str, args: argparse.Namespace) -> None:
         reads_deleted = cur.rowcount
         cur.execute("DELETE FROM actions WHERE owner_id = %s", (args.user_id,))
         actions_deleted = cur.rowcount
+        cur.execute("DELETE FROM tool_calls WHERE owner_id = %s", (args.user_id,))
+        tool_calls_deleted = cur.rowcount
         cur.execute("DELETE FROM entries WHERE owner_id = %s", (args.user_id,))
         entries_deleted = cur.rowcount
         cur.execute("DELETE FROM users WHERE id = %s", (args.user_id,))
@@ -338,7 +352,8 @@ def _user_delete(dsn: str, args: argparse.Namespace) -> None:
         sys.exit(1)
     print(
         f"Deleted user '{args.user_id}': "
-        f"{entries_deleted} entries, {reads_deleted} reads, {actions_deleted} actions."
+        f"{entries_deleted} entries, {reads_deleted} reads, {actions_deleted} actions, "
+        f"{tool_calls_deleted} tool calls."
     )
 
 

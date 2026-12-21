@@ -18,7 +18,7 @@
 
 All ``@mcp.tool`` registrations live here.  The module is imported by
 ``server.py`` **after** the ``mcp`` instance is created, so the decorators
-bind to the live FastMCP object.
+bind to the live MCPServer object.
 
 Mutable state (``store``, ``mcp``, ``_generate_embedding``, etc.) is accessed
 via ``_srv.<name>`` so that test monkeypatching on ``server_mod`` is visible
@@ -35,7 +35,7 @@ import math
 import threading
 import time
 from datetime import timedelta
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, NoReturn
 
 from . import server as _srv
 from .collator import generate_briefing
@@ -61,6 +61,7 @@ from .language import (
     resolve_language,
 )
 from .schema import Entry, EntryType, make_id, now_utc, to_iso
+from .validation import EntryTypeMismatchError
 
 logger = logging.getLogger(__name__)
 
@@ -468,6 +469,27 @@ async def learn_pattern(
     return json.dumps({"status": "ok", "id": entry.id})
 
 
+# The tool that updates each type of entry by logical_key, for type_mismatch hints.
+_UPSERT_TOOL_FOR_TYPE = {"note": "remember", "record": "create_record"}
+
+
+def _type_mismatch_error(e: EntryTypeMismatchError, source: str, logical_key: str) -> NoReturn:
+    """Translate an EntryTypeMismatchError into a structured type_mismatch error."""
+    tool = _UPSERT_TOOL_FOR_TYPE.get(e.entry_type)
+    hint = f"use {tool} to update it, or" if tool else "use"
+    _error_response(
+        "type_mismatch",
+        (
+            f"Entry {source}/{logical_key} is a {e.entry_type}, so a {e.requested_type}"
+            f" can't overwrite it; {hint} a different logical_key"
+        ),
+        retryable=False,
+        entry_id=e.entry_id,
+        entry_type=e.entry_type,
+        requested_type=e.requested_type,
+    )
+
+
 @_srv.mcp.tool()
 @_timed
 async def remember(
@@ -491,7 +513,9 @@ async def remember(
     logical_key is an optional identifier for upsert behavior — if a note with the
     same source + logical_key exists, it will be updated in place (with changelog
     tracking) instead of creating a duplicate. Use for living documents like
-    project status notes.
+    project status notes. If that source + logical_key belongs to another type
+    of entry (a record, say), nothing is written and a type_mismatch error
+    names the entry and its type.
 
     Returns:
         JSON: {"status": "ok", "id": "<uuid>"} for normal calls.
@@ -529,9 +553,12 @@ async def remember(
         language=resolved_lang,
     )
     if logical_key:
-        result, created = _srv.store.upsert_by_logical_key(
-            _srv._owner_id(), source, logical_key, entry
-        )
+        try:
+            result, created = _srv.store.upsert_by_logical_key(
+                _srv._owner_id(), source, logical_key, entry
+            )
+        except EntryTypeMismatchError as e:
+            _type_mismatch_error(e, source, logical_key)
         _srv._generate_embedding(result)
         action = "created" if created else "updated"
         return json.dumps({"status": "ok", "id": result.id, "action": action})
@@ -665,7 +692,9 @@ async def create_record(
     — same logical_key means update in place with changelog. An upsert may
     name a different schema_version: the content is validated against it,
     the record stores it, and the changelog keeps the old one. It can't
-    change schema_ref (schema_ref_mismatch error).
+    change schema_ref (schema_ref_mismatch error), and it can't overwrite
+    another type of entry, such as a note, with the same source + logical_key
+    (type_mismatch error).
 
     Returns:
         JSON: {"status": "ok", "id": "<uuid>", "action": "created" | "updated"}
@@ -763,6 +792,8 @@ async def create_record(
             schema_ref=e.schema_ref,
             requested_schema_ref=e.requested_schema_ref,
         )
+    except EntryTypeMismatchError as e:
+        _type_mismatch_error(e, source, logical_key)
     _srv._generate_embedding(saved)
     action = "created" if created else "updated"
     return json.dumps({"status": "ok", "id": saved.id, "action": action})
@@ -782,8 +813,10 @@ async def update_entry(
     """Update an existing entry in place, preserving its ID and creation timestamp.
     Works on note, pattern, context, preference, intention and record entries.
     Record content is re-validated against the record's pinned schema.
-    A preference's value is changed with set_preference, not here. An
-    intention's goal can't be changed; change its state with update_intention.
+    content is for notes, patterns, context and records: a preference's value
+    is changed with set_preference, not here, and an intention's goal can't be
+    changed (change its state with update_intention). Passing content for a
+    preference or an intention returns an invalid_parameter error.
     These can't be updated: status, alert, suppression and schema. Report
     status or an alert again; for a suppression, delete_entry it, then
     suppress_alert again (suppress_alert adds a new one and the old stays
@@ -829,6 +862,27 @@ async def update_entry(
                 "Schemas cannot be updated. Register a new version instead.",
                 retryable=False,
             )
+        if _existing.type == _EntryType.PREFERENCE and content is not None:
+            _error_response(
+                "invalid_parameter",
+                "A preference has no content; its value is in 'value'.",
+                retryable=False,
+                param="content",
+                suggestion=(
+                    "Use set_preference(key, value, scope) to change a preference's value."
+                ),
+            )
+        if _existing.type == _EntryType.INTENTION and content is not None:
+            _error_response(
+                "invalid_parameter",
+                "An intention has no content; its text is its 'goal', which can't be changed.",
+                retryable=False,
+                param="content",
+                suggestion=(
+                    "Use update_intention(entry_id, state) to change an intention's state,"
+                    " or remind to create a new intention with a different goal."
+                ),
+            )
         if _existing.type == _EntryType.RECORD and content is not None:
             _schema_ref = _existing.data["schema_ref"]
             _schema_version = _existing.data["schema_version"]
@@ -869,7 +923,7 @@ async def update_entry(
             updates["content"] = _content_to_validate
     # --- end branching ---
     if content is not None and "content" not in updates:
-        # Non-record types (note/pattern/context/preference/intention) persist
+        # Non-record types (note/pattern/context) persist
         # content as a string; stringify non-string payloads for consistency.
         updates["content"] = content if isinstance(content, str) else json.dumps(content)
     result = _srv.store.update_entry(_srv._owner_id(), entry_id, updates)
@@ -893,12 +947,23 @@ async def update_entry(
 
 @_srv.mcp.tool()
 @_timed
-async def get_stats() -> str:
+async def get_stats(since: str | None = None) -> str:
     """Get summary statistics: entry counts by type, list of sources, total count.
     Call before get_knowledge to decide whether to pull everything or filter.
+    Also returns tool_calls: how often each tool was called, with calls in
+    mode='list' and full calls counted separately ('other' counts tools that
+    have no mode). since: ISO 8601 timestamp to count tool calls from
+    (default: the last 30 days; calls are kept for 90 days).
     This tool always returns structured JSON. If you receive an unstructured
     error, the failure is in the transport or platform layer, not in awareness."""
-    return json.dumps(_srv.store.get_stats(_srv._owner_id()), indent=2)
+    since_dt = _validate_timestamp(since, "since") or now_utc() - timedelta(days=30)
+    owner_id = _srv._owner_id()
+    stats = _srv.store.get_stats(owner_id)
+    stats["tool_calls"] = {
+        "since": to_iso(since_dt),
+        "tools": _srv.store.get_tool_call_counts(owner_id, since_dt),
+    }
+    return json.dumps(stats, indent=2)
 
 
 @_srv.mcp.tool()
@@ -1557,7 +1622,7 @@ async def _embed_query(provider: EmbeddingProvider, query: str) -> _QueryEmbeddi
         return _QueryEmbedding(await asyncio.wait_for(future, QUERY_EMBEDDING_TIMEOUT))
     except ConnectionError:
         pass
-    except asyncio.TimeoutError:
+    except TimeoutError:
         abandoned.set()
         logger.warning(
             "Query embedding took more than %d s; searching by words only",

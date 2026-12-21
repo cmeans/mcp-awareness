@@ -54,7 +54,7 @@ The UNIQUE constraint is on `canonical_email`, not `email`. Users see and use th
 | `deleted` | TIMESTAMPTZ | Yes | Timestamp of soft deletion. `NULL` means active. Non-null means trashed — recoverable for 30 days, then auto-purged. |
 | `tags` | JSONB | No | Array of strings (e.g., `["infra", "nas", "docker"]`). Used for filtering, suppression matching, and knowledge retrieval. Default: `[]`. |
 | `data` | JSONB | No | Object with type-specific fields. Structure depends on `type` — see below. Default: `{}`. |
-| `logical_key` | TEXT | Yes | Optional key for upsert deduplication. Unique within a source. |
+| `logical_key` | TEXT | Yes | Optional key for upsert deduplication. Unique within a source, across types: an upsert onto an entry of another type is rejected with `type_mismatch`. |
 
 ### Indexes
 
@@ -211,7 +211,7 @@ Written by agents via `create_record`. Content in `data.content`; pinned schema 
 - **Soft delete:** `delete_entry` sets the `deleted` timestamp. Entry remains in the database for 30 days, recoverable via `restore_entry`. Bulk deletes require `confirm=True` (dry-run by default).
 - **Auto-purge:** Expired entries (`expires < now`) and old soft-deleted entries are cleaned up by `_cleanup_expired`, which runs on a background thread triggered by write operations, debounced to at most every 10 seconds. Cleanup never blocks the request. **Note:** auto-purge performs a hard `DELETE`. Expired entries bypass the trash entirely.
 - **Staleness:** Status entries with `ttl_sec` are marked stale in the briefing if no update arrives within the TTL window. The entry itself is not deleted.
-- **In-place updates:** `update_entry` changes `description`, `tags`, `source`, `content`, `content_type` and `language` on `note`, `pattern`, `context`, `preference`, `intention` and `record` entries. Record content is re-validated against the pinned schema. `status`, `alert`, `suppression` and `schema` entries can't be updated this way: status and alerts are replaced by reporting them again, and a schema changes only by registering a new version.
+- **In-place updates:** `update_entry` changes `description`, `tags`, `source`, `content`, `content_type` and `language` on `note`, `pattern`, `context`, `preference`, `intention` and `record` entries. Record content is re-validated against the pinned schema. `content` is refused on `preference` and `intention` entries: a preference's `value` is changed with `set_preference`, and an intention's `goal` can't be changed (`update_intention` changes its `state`). `status`, `alert`, `suppression` and `schema` entries can't be updated this way: status and alerts are replaced by reporting them again, and a schema changes only by registering a new version.
 - **Change tracking:** `update_entry` appends previous field values to the `changelog` array in `data`. Use `get_knowledge(include_history="true")` to see changes, or `include_history="only"` to find entries that have been modified.
 - **Hard deletes:** The API only performs soft deletes. Manual SQL `DELETE` statements bypass the trash — that data is gone permanently. Back up regularly.
 - **Read/action cleanup:** The `reads` and `actions` tables use `ON DELETE CASCADE` on `entry_id`. This means read and action records are automatically removed when an entry is **hard deleted** (auto-purge or manual SQL). Soft delete (`delete_entry`) does **not** cascade — reads and actions persist for trashed entries until the 30-day purge.
@@ -260,6 +260,27 @@ Agent-reported records of concrete actions taken because of an entry. Permanent 
 | `idx_actions_entry` | `entry_id` | B-tree | Look up actions for a specific entry |
 | `idx_actions_timestamp` | `timestamp` | B-tree | Time-range queries |
 | `idx_actions_tags_gin` | `tags` | GIN | Fast tag containment queries |
+
+## Table: `tool_calls`
+
+One row per MCP tool call, for every tool. `get_stats` reads it as per-tool counts (`tool_calls` section). Written on a background thread — logging failures never fail or delay the call. Rows older than 90 days are deleted by the background cleanup, for every owner (no `auto_cleanup` opt-in needed).
+
+| Column | Type | Nullable | Description |
+|--------|------|----------|-------------|
+| `id` | BIGSERIAL | No | Auto-incrementing primary key. |
+| `owner_id` | TEXT | No | Owner who made the call. Used for query scoping and RLS. |
+| `tool` | TEXT | No | Tool name (e.g., `"get_knowledge"`). |
+| `mode` | TEXT | Yes | `"list"` or `"full"` for tools with a `mode` parameter (a call without `mode='list'` is `"full"`); `NULL` for tools without one. |
+| `timestamp` | TIMESTAMPTZ | No | When the call was made. Default: `now()`. |
+| `platform` | TEXT | Yes | Which platform made the call. Not filled in yet (`NULL`), like `reads.platform`. |
+
+### Indexes
+
+| Index | Columns | Type | Purpose |
+|-------|---------|------|---------|
+| `idx_tool_calls_owner_timestamp` | `owner_id, timestamp` | B-tree | Per-owner counts over a time range, and retention cleanup |
+
+RLS: enabled and forced, with `owner_isolation` and `owner_insert` policies on `owner_id`, like `reads` and `actions`.
 
 ## Table: `embeddings`
 

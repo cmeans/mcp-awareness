@@ -21,7 +21,9 @@ first if you're unsure how much data exists.
 
 To change an entry in place, use update_entry. It works on notes,
 patterns, context, preferences, intentions and records, but not on
-status, alert, suppression or schema entries.
+status, alert, suppression or schema entries. Change a preference's value
+with set_preference, not update_entry; an intention's goal can't be changed,
+but update_intention changes its state.
 
 When you need typed data contracts for edge providers, tag taxonomies, or any
 shape that should be validated on write: register a schema via `register_schema`

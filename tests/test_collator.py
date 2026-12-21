@@ -16,7 +16,7 @@
 
 """Tests for collation logic: suppression evaluation, pattern matching, briefing generation."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 from mcp_awareness.collator import (
@@ -71,7 +71,7 @@ def _make_suppression(
     hours_remaining=1,
     tags=None,
 ):
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     expires = now + timedelta(hours=hours_remaining)
     return Entry(
         id=make_id(),
@@ -214,7 +214,7 @@ class TestMatchesPattern:
             conditions={"day_of_week": "friday"},
         )
         # Mock to Friday
-        friday = datetime(2026, 3, 20, 12, 0, tzinfo=timezone.utc)  # 2026-03-20 is a Friday
+        friday = datetime(2026, 3, 20, 12, 0, tzinfo=UTC)  # 2026-03-20 is a Friday
         with patch("mcp_awareness.collator.datetime") as mock_dt:
             mock_dt.now.return_value = friday
             mock_dt.side_effect = lambda *a, **k: datetime(*a, **k)
@@ -227,7 +227,7 @@ class TestMatchesPattern:
             conditions={"day_of_week": "friday"},
         )
         # Mock to Monday
-        monday = datetime(2026, 3, 16, 12, 0, tzinfo=timezone.utc)
+        monday = datetime(2026, 3, 16, 12, 0, tzinfo=UTC)
         with patch("mcp_awareness.collator.datetime") as mock_dt:
             mock_dt.now.return_value = monday
             mock_dt.side_effect = lambda *a, **k: datetime(*a, **k)
@@ -239,7 +239,7 @@ class TestMatchesPattern:
             effect="suppress cpu_pct",
             conditions={"hour_range": [9, 17]},
         )
-        noon = datetime(2026, 3, 19, 12, 0, tzinfo=timezone.utc)
+        noon = datetime(2026, 3, 19, 12, 0, tzinfo=UTC)
         with patch("mcp_awareness.collator.datetime") as mock_dt:
             mock_dt.now.return_value = noon
             mock_dt.side_effect = lambda *a, **k: datetime(*a, **k)
@@ -251,7 +251,7 @@ class TestMatchesPattern:
             effect="suppress cpu_pct",
             conditions={"hour_range": [9, 17]},
         )
-        evening = datetime(2026, 3, 19, 20, 0, tzinfo=timezone.utc)
+        evening = datetime(2026, 3, 19, 20, 0, tzinfo=UTC)
         with patch("mcp_awareness.collator.datetime") as mock_dt:
             mock_dt.now.return_value = evening
             mock_dt.side_effect = lambda *a, **k: datetime(*a, **k)
@@ -264,7 +264,7 @@ class TestMatchesPattern:
             effect="suppress cpu_pct",
             conditions={"hour_range": [22, 6]},
         )
-        late_night = datetime(2026, 3, 19, 23, 0, tzinfo=timezone.utc)
+        late_night = datetime(2026, 3, 19, 23, 0, tzinfo=UTC)
         with patch("mcp_awareness.collator.datetime") as mock_dt:
             mock_dt.now.return_value = late_night
             mock_dt.side_effect = lambda *a, **k: datetime(*a, **k)
@@ -277,7 +277,7 @@ class TestMatchesPattern:
             effect="suppress cpu_pct",
             conditions={"hour_range": [22, 6]},
         )
-        noon = datetime(2026, 3, 19, 12, 0, tzinfo=timezone.utc)
+        noon = datetime(2026, 3, 19, 12, 0, tzinfo=UTC)
         with patch("mcp_awareness.collator.datetime") as mock_dt:
             mock_dt.now.return_value = noon
             mock_dt.side_effect = lambda *a, **k: datetime(*a, **k)
@@ -444,7 +444,7 @@ class TestGenerateBriefing:
                 "resolved": False,
             },
         )
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         expires = now + timedelta(hours=1)
         store.add(
             TEST_OWNER,
@@ -483,7 +483,7 @@ class TestGenerateBriefing:
                 "resolved": False,
             },
         )
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         expires = now + timedelta(hours=1)
         store.add(
             TEST_OWNER,
@@ -543,7 +543,7 @@ class TestGenerateBriefing:
         assert briefing["active_alerts"] == 0
 
     def test_stale_source_detection(self, store):
-        old = datetime.now(timezone.utc) - timedelta(seconds=300)
+        old = datetime.now(UTC) - timedelta(seconds=300)
         store.upsert_status(TEST_OWNER, "nas", ["infra"], {"metrics": {}, "ttl_sec": 120})
         with store._pool.connection() as conn, conn.cursor() as cur:
             cur.execute(
@@ -611,7 +611,7 @@ class TestGenerateBriefing:
         assert "suggested_mention" in briefing
 
     def test_suppression_count(self, store):
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         expires = now + timedelta(hours=1)
         for i in range(3):
             store.add(
@@ -766,7 +766,7 @@ class TestGenerateBriefing:
 
     def test_evaluation_stale_source_alerts_not_counted(self, store):
         """Alerts from stale sources are not counted in alerts_checked."""
-        from datetime import datetime, timedelta, timezone
+        from datetime import datetime, timedelta
 
         store.upsert_status(TEST_OWNER, "nas", ["infra"], {"metrics": {}, "ttl_sec": 120})
         store.upsert_alert(
@@ -777,7 +777,7 @@ class TestGenerateBriefing:
             {"alert_id": "a1", "level": "warning", "message": "test", "resolved": False},
         )
         # Backdate to make source stale
-        old = datetime.now(timezone.utc) - timedelta(seconds=300)
+        old = datetime.now(UTC) - timedelta(seconds=300)
         with store._pool.connection() as conn, conn.cursor() as cur:
             cur.execute(
                 "UPDATE entries SET updated = %s, created = %s"
@@ -793,11 +793,11 @@ class TestGenerateBriefing:
 
     def test_evaluation_counts_stale(self, store):
         """Evaluation tracks stale sources."""
-        from datetime import datetime, timedelta, timezone
+        from datetime import datetime, timedelta
 
         store.upsert_status(TEST_OWNER, "nas", ["infra"], {"metrics": {}, "ttl_sec": 120})
         # Backdate to make it stale
-        old = datetime.now(timezone.utc) - timedelta(seconds=300)
+        old = datetime.now(UTC) - timedelta(seconds=300)
         with store._pool.connection() as conn, conn.cursor() as cur:
             cur.execute(
                 "UPDATE entries SET updated = %s, created = %s"

@@ -93,8 +93,13 @@ from mcp_awareness.postgres_store import PostgresStore
 from mcp_awareness.schema import Entry, EntryType, make_id, now_utc
 
 RLS_TEST_ROLE = "rls_test_role"
-_RLS_TABLES = ("entries", "reads", "actions", "embeddings")
-_RLS_SEQUENCES = ("reads_id_seq", "actions_id_seq", "embeddings_id_seq")
+_RLS_TABLES = ("entries", "reads", "actions", "embeddings", "tool_calls")
+_RLS_SEQUENCES = (
+    "reads_id_seq",
+    "actions_id_seq",
+    "embeddings_id_seq",
+    "tool_calls_id_seq",
+)
 
 
 def _provision_rls_role(conn: psycopg.Connection) -> None:
@@ -167,6 +172,7 @@ def rls_store(pg_dsn: str, monkeypatch: pytest.MonkeyPatch) -> Any:
         cur.execute("DELETE FROM actions")
         cur.execute("DELETE FROM embeddings")
         cur.execute("DELETE FROM entries")
+        cur.execute("DELETE FROM tool_calls")
 
 
 # ---- Hypothesis strategies ------------------------------------------------

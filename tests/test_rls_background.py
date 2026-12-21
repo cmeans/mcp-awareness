@@ -46,7 +46,7 @@ wrong turns at once, which is the real R2 invariant.
 1. **Background daemon paths.** ``PostgresStore._do_cleanup`` (10 s-debounced
    daemon thread) and ``server._embedding_pool`` (2-worker
    ``ThreadPoolExecutor``) both check out connections from the same pool as
-   the request path but run outside the FastMCP request lifecycle. Tests
+   the request path but run outside the MCPServer request lifecycle. Tests
    exercise both the synchronous call paths and the real threaded paths
    (spawned daemon thread; ``ThreadPoolExecutor.submit``).
 
@@ -100,8 +100,13 @@ from mcp_awareness.postgres_store import PostgresStore
 from mcp_awareness.schema import Entry, EntryType, make_id, now_utc
 
 RLS_TEST_ROLE = "rls_test_role"
-_RLS_TABLES = ("entries", "reads", "actions", "embeddings")
-_RLS_SEQUENCES = ("reads_id_seq", "actions_id_seq", "embeddings_id_seq")
+_RLS_TABLES = ("entries", "reads", "actions", "embeddings", "tool_calls")
+_RLS_SEQUENCES = (
+    "reads_id_seq",
+    "actions_id_seq",
+    "embeddings_id_seq",
+    "tool_calls_id_seq",
+)
 
 
 def _provision_rls_role(conn: psycopg.Connection) -> None:
@@ -174,6 +179,7 @@ def rls_store(pg_dsn: str, monkeypatch: pytest.MonkeyPatch) -> Any:
         cur.execute("DELETE FROM actions")
         cur.execute("DELETE FROM embeddings")
         cur.execute("DELETE FROM entries")
+        cur.execute("DELETE FROM tool_calls")
 
 
 def _expired_entry(description: str) -> Entry:
@@ -284,6 +290,42 @@ class TestRLSBackgroundCleanup:
         assert len(rls_store.get_entries("bob", tags=["r2-cleanup"])) == 1
 
 
+class TestRLSBackgroundToolCallCleanup:
+    """The tool-call retention cleanup (#473) deletes per owner under RLS."""
+
+    def test_tool_call_cleanup_deletes_old_rows_for_each_owner(
+        self, rls_store: PostgresStore
+    ) -> None:
+        """Rows older than 90 days go for every owner (no opt-in needed); newer stay."""
+        for owner in ("alice", "bob"):
+            rls_store.log_tool_call(owner, "get_stats", None)
+        with psycopg.connect(rls_store.dsn, autocommit=True) as conn, conn.cursor() as cur:
+            cur.execute("UPDATE tool_calls SET timestamp = timestamp - interval '91 days'")
+        for owner in ("alice", "bob"):
+            rls_store.log_tool_call(owner, "get_tags", None)
+
+        rls_store._do_cleanup()
+
+        long_ago = now_utc() - timedelta(days=365)
+        for owner in ("alice", "bob"):
+            assert rls_store.get_tool_call_counts(owner, long_ago) == {
+                "get_tags": {"list": 0, "full": 0, "other": 1}
+            }
+
+
+def _bare_entry(source: str) -> Entry:
+    """Build a NOTE entry that will have no embedding."""
+    return Entry(
+        id=make_id(),
+        type=EntryType.NOTE,
+        source=source,
+        tags=[source],
+        created=now_utc(),
+        expires=None,
+        data={"description": "alice not embedded"},
+    )
+
+
 class TestRLSBackgroundEmbedding:
     """Embedding pool path (``upsert_embedding``) respects tenant isolation.
 
@@ -293,8 +335,9 @@ class TestRLSBackgroundEmbedding:
     """
 
     def test_upsert_embedding_respects_owner_isolation(self, rls_store: PostgresStore) -> None:
-        """An embedding upserted for alice is invisible to bob (embeddings
-        table has its own ``owner_isolation`` RLS policy)."""
+        """After an embedding is upserted for alice, bob never sees alice's
+        entries in the missing-embedding query, while alice still sees her
+        own entry that has no embedding."""
         alice_entry = Entry(
             id=make_id(),
             type=EntryType.NOTE,
@@ -305,6 +348,10 @@ class TestRLSBackgroundEmbedding:
             data={"description": "alice embedded"},
         )
         rls_store.add("alice", alice_entry)
+        # An entry of alice's with no embedding: the query below lists it, so
+        # only owner isolation keeps it from bob (#438).
+        alice_bare = _bare_entry("r2-embed")
+        rls_store.add("alice", alice_bare)
 
         rls_store.upsert_embedding(
             "alice",
@@ -321,9 +368,15 @@ class TestRLSBackgroundEmbedding:
         assert all(e.id != alice_entry.id for e in missing_for_alice), (
             "alice's embedding should have been recorded for her own entry."
         )
+        assert alice_bare.id in [e.id for e in missing_for_alice], (
+            "alice's entry without an embedding should be listed for her."
+        )
 
         missing_for_bob = rls_store.get_entries_without_embeddings(
             "bob", model="test-model", limit=10
+        )
+        assert alice_bare.id not in [e.id for e in missing_for_bob], (
+            "bob must not see alice's entry that has no embedding"
         )
         assert alice_entry.id not in [e.id for e in missing_for_bob], (
             "bob must not see alice's entry at all — not as a missing-embedding "
@@ -336,8 +389,9 @@ class TestRLSBackgroundEmbedding:
         """When ``upsert_embedding`` runs on a thread-pool worker (as
         ``server._embedding_pool`` invokes it), the worker sets its own RLS
         context inside its transaction — the main thread's context is not
-        inherited. This guards against a worker silently writing for the
-        wrong owner if Python's ``contextvars`` ever held a stale value."""
+        inherited. Afterwards, bob never sees alice's entries in the
+        missing-embedding query, while alice still sees her own entry that
+        has no embedding."""
         alice_entry = Entry(
             id=make_id(),
             type=EntryType.NOTE,
@@ -348,6 +402,10 @@ class TestRLSBackgroundEmbedding:
             data={"description": "alice embedded from worker"},
         )
         rls_store.add("alice", alice_entry)
+        # An entry of alice's with no embedding: the query below lists it, so
+        # only owner isolation keeps it from bob (#438).
+        alice_bare = _bare_entry("r2-embed-thread")
+        rls_store.add("alice", alice_bare)
 
         with ThreadPoolExecutor(max_workers=1, thread_name_prefix="r2-embed") as pool:
             future = pool.submit(
@@ -365,10 +423,12 @@ class TestRLSBackgroundEmbedding:
             "alice", model="test-model", limit=10
         )
         assert all(e.id != alice_entry.id for e in missing_for_alice)
+        assert alice_bare.id in [e.id for e in missing_for_alice]
 
         missing_for_bob = rls_store.get_entries_without_embeddings(
             "bob", model="test-model", limit=10
         )
+        assert alice_bare.id not in [e.id for e in missing_for_bob]
         assert alice_entry.id not in [e.id for e in missing_for_bob]
 
 

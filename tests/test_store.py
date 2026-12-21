@@ -19,6 +19,7 @@
 import concurrent.futures
 import threading
 import time
+from datetime import UTC
 
 import pytest
 
@@ -106,10 +107,10 @@ def test_resolved_alert_not_active(store):
 
 def test_expired_alert_not_active(store):
     """Expired alerts are excluded from get_active_alerts."""
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
 
-    past = datetime.now(timezone.utc) - timedelta(hours=1)
-    future = datetime.now(timezone.utc) + timedelta(hours=1)
+    past = datetime.now(UTC) - timedelta(hours=1)
+    future = datetime.now(UTC) + timedelta(hours=1)
 
     # Expired alert — should not appear
     expired_alert = Entry(
@@ -223,9 +224,9 @@ def test_get_patterns_filtered_by_source(store):
 
 
 def test_suppressions(store):
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     expires = now + timedelta(hours=1)
     entry = Entry(
         id=make_id(),
@@ -247,9 +248,9 @@ def test_suppressions(store):
 
 
 def test_global_suppression_matches_any_source(store):
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     expires = now + timedelta(hours=1)
     entry = Entry(
         id=make_id(),
@@ -282,10 +283,10 @@ def _opt_in_cleanup(store, owner_id: str) -> None:
 
 
 def test_expired_entries_cleaned_when_opted_in(store):
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
 
     _opt_in_cleanup(store, TEST_OWNER)
-    past = datetime.now(timezone.utc) - timedelta(hours=1)
+    past = datetime.now(UTC) - timedelta(hours=1)
     entry = Entry(
         id=make_id(),
         type=EntryType.SUPPRESSION,
@@ -303,9 +304,9 @@ def test_expired_entries_cleaned_when_opted_in(store):
 
 def test_expired_entries_kept_when_not_opted_in(store):
     """Without auto_cleanup preference, expired entries are retained."""
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
 
-    past = datetime.now(timezone.utc) - timedelta(hours=1)
+    past = datetime.now(UTC) - timedelta(hours=1)
     entry = Entry(
         id=make_id(),
         type=EntryType.SUPPRESSION,
@@ -559,10 +560,10 @@ def test_clear_isolates_owners(store):
 
 def test_cleanup_only_affects_opted_in_owners(store):
     """_do_cleanup() only deletes expired entries for opted-in owners."""
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
 
     other_owner = "other-owner"
-    past = datetime.now(timezone.utc) - timedelta(hours=1)
+    past = datetime.now(UTC) - timedelta(hours=1)
     for owner in (TEST_OWNER, other_owner):
         entry = Entry(
             id=make_id(),
@@ -937,11 +938,11 @@ def test_restore_by_tags_empty(store):
 
 def test_get_knowledge_since(store):
     """since param filters by updated timestamp."""
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
 
-    old = datetime.now(timezone.utc) - timedelta(hours=2)
-    recent = datetime.now(timezone.utc) - timedelta(minutes=5)
-    cutoff = datetime.now(timezone.utc) - timedelta(hours=1)
+    old = datetime.now(UTC) - timedelta(hours=2)
+    recent = datetime.now(UTC) - timedelta(minutes=5)
+    cutoff = datetime.now(UTC) - timedelta(hours=1)
 
     store.add(
         TEST_OWNER,
@@ -976,11 +977,11 @@ def test_get_knowledge_since(store):
 
 def test_get_entries_since(store):
     """since param works on get_entries."""
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
 
-    old = datetime.now(timezone.utc) - timedelta(hours=2)
-    recent = datetime.now(timezone.utc)
-    cutoff = datetime.now(timezone.utc) - timedelta(hours=1)
+    old = datetime.now(UTC) - timedelta(hours=2)
+    recent = datetime.now(UTC)
+    cutoff = datetime.now(UTC) - timedelta(hours=1)
 
     store.add(
         TEST_OWNER,
@@ -1011,10 +1012,10 @@ def test_get_entries_since(store):
 
 def test_get_active_alerts_since(store):
     """since param works on get_active_alerts."""
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
 
-    old = datetime.now(timezone.utc) - timedelta(hours=2)
-    cutoff = datetime.now(timezone.utc) - timedelta(hours=1)
+    old = datetime.now(UTC) - timedelta(hours=2)
+    cutoff = datetime.now(UTC) - timedelta(hours=1)
 
     store.upsert_alert(
         TEST_OWNER,
@@ -1043,10 +1044,10 @@ def test_get_active_alerts_since(store):
 
 def test_get_deleted_since(store):
     """since param works on get_deleted."""
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
 
-    old = datetime.now(timezone.utc) - timedelta(hours=2)
-    cutoff = datetime.now(timezone.utc) - timedelta(hours=1)
+    old = datetime.now(UTC) - timedelta(hours=2)
+    cutoff = datetime.now(UTC) - timedelta(hours=1)
 
     entry1 = store.add(
         TEST_OWNER,
@@ -3726,3 +3727,252 @@ def test_system_user_exists_after_migration_idempotent(store):
         # Cursor may be dict_row — handle both styles
         count = row["count"] if isinstance(row, dict) else row[0]
         assert count == 1
+
+
+# ------------------------------------------------------------------
+# Tool-call log (#473)
+# ------------------------------------------------------------------
+
+
+def _age_tool_calls(store, owner_id, days):
+    """Move all of an owner's tool-call rows back in time by some days."""
+    with store._pool.connection() as conn, conn.cursor() as cur:
+        cur.execute(
+            "UPDATE tool_calls SET timestamp = timestamp - make_interval(days => %s) "
+            "WHERE owner_id = %s",
+            (days, owner_id),
+        )
+        conn.commit()
+
+
+def test_tool_call_counts_per_tool_and_mode(store):
+    """Counts split list-mode, full and no-mode calls, per tool."""
+    from datetime import timedelta
+
+    store.log_tool_call(TEST_OWNER, "get_knowledge", "list")
+    store.log_tool_call(TEST_OWNER, "get_knowledge", "list")
+    store.log_tool_call(TEST_OWNER, "get_knowledge", "full")
+    store.log_tool_call(TEST_OWNER, "get_stats", None)
+    counts = store.get_tool_call_counts(TEST_OWNER, now_utc() - timedelta(days=1))
+    assert counts == {
+        "get_knowledge": {"list": 2, "full": 1, "other": 0},
+        "get_stats": {"list": 0, "full": 0, "other": 1},
+    }
+
+
+def test_tool_call_counts_are_per_owner(store):
+    """Another owner's calls aren't counted."""
+    from datetime import timedelta
+
+    store.log_tool_call("tool-call-other-owner", "get_stats", None)
+    try:
+        assert store.get_tool_call_counts(TEST_OWNER, now_utc() - timedelta(days=1)) == {}
+    finally:
+        store.clear("tool-call-other-owner")
+
+
+def test_tool_call_counts_respect_since(store):
+    """Calls before since aren't counted."""
+    from datetime import timedelta
+
+    store.log_tool_call(TEST_OWNER, "get_stats", None)
+    _age_tool_calls(store, TEST_OWNER, 3)
+    store.log_tool_call(TEST_OWNER, "get_tags", None)
+    counts = store.get_tool_call_counts(TEST_OWNER, now_utc() - timedelta(days=1))
+    assert counts == {"get_tags": {"list": 0, "full": 0, "other": 1}}
+
+
+def test_log_tool_call_silences_pool_errors(store):
+    """log_tool_call swallows exceptions when the pool is broken."""
+    from unittest.mock import patch
+
+    with patch.object(store._pool, "connection", side_effect=RuntimeError("pool closed")):
+        store.log_tool_call(TEST_OWNER, "get_stats", None)  # should not raise
+
+
+def test_log_tool_call_waits_at_most_a_second(store):
+    """A connection that isn't free within a second is given up on."""
+    from unittest.mock import patch
+
+    real = store._pool.connection
+    timeouts = []
+
+    def spy(*args, **kwargs):
+        timeouts.append(kwargs.get("timeout"))
+        return real(*args, **kwargs)
+
+    with patch.object(store._pool, "connection", side_effect=spy):
+        store.log_tool_call(TEST_OWNER, "get_stats", None)
+    assert timeouts == [1]
+
+
+def test_clear_deletes_tool_calls(store):
+    """clear() removes an owner's tool-call rows too."""
+    from datetime import timedelta
+
+    store.log_tool_call(TEST_OWNER, "get_stats", None)
+    store.clear(TEST_OWNER)
+    assert store.get_tool_call_counts(TEST_OWNER, now_utc() - timedelta(days=1)) == {}
+
+
+def test_cleanup_deletes_only_old_tool_calls(store):
+    """The background cleanup deletes rows older than 90 days, for every owner."""
+    from datetime import timedelta
+
+    from mcp_awareness.postgres_store import TOOL_CALL_RETENTION_DAYS
+
+    assert TOOL_CALL_RETENTION_DAYS == 90
+    other = "tool-call-cleanup-owner"
+    try:
+        for owner in (TEST_OWNER, other):
+            store.log_tool_call(owner, "get_stats", None)
+            _age_tool_calls(store, owner, 91)
+            store.log_tool_call(owner, "get_tags", None)
+            _age_tool_calls(store, owner, 89)  # now 180 and 89 days old
+            store.log_tool_call(owner, "search", "full")
+        store._do_cleanup()
+        long_ago = now_utc() - timedelta(days=365)
+        for owner in (TEST_OWNER, other):
+            assert store.get_tool_call_counts(owner, long_ago) == {
+                "get_tags": {"list": 0, "full": 0, "other": 1},
+                "search": {"list": 0, "full": 1, "other": 0},
+            }
+    finally:
+        store.clear(other)
+
+
+def test_tool_call_cleanup_logs_errors(store, caplog):
+    """A failing tool-call cleanup is logged, not raised."""
+    import logging
+    from unittest.mock import patch
+
+    caplog.set_level(logging.ERROR, logger="mcp_awareness.postgres_store")
+    with patch.object(store._pool, "connection", side_effect=Exception("test error")):
+        store._cleanup_tool_calls()
+    assert any(
+        "Tool-call cleanup failed" in r.getMessage() and "test error" in r.getMessage()
+        for r in caplog.records
+    )
+
+
+# ------------------------------------------------------------------
+# upsert_by_logical_key: fields the stored entry didn't have (#502)
+# and entries of another type (#460)
+# ------------------------------------------------------------------
+
+
+def _make_note_entry(logical_key: str, data: dict) -> Entry:
+    return Entry(
+        id=make_id(),
+        type=EntryType.NOTE,
+        source="test",
+        tags=[],
+        created=now_utc(),
+        data={"learned_from": "test", **data},
+        logical_key=logical_key,
+    )
+
+
+def test_upsert_by_logical_key_adds_content_to_note_without_it(store):
+    """#502: content and content_type a note didn't have are saved and logged as None."""
+    first = _make_note_entry("lk-absent", {"description": "d"})
+    store.upsert_by_logical_key(TEST_OWNER, "test", "lk-absent", first)
+
+    second = _make_note_entry(
+        "lk-absent", {"description": "d", "content": "NEW CONTENT", "content_type": "text/plain"}
+    )
+    result, created = store.upsert_by_logical_key(TEST_OWNER, "test", "lk-absent", second)
+    assert created is False
+    assert result.id == first.id
+
+    saved = store.get_entry_by_id(TEST_OWNER, first.id)
+    assert saved.data["content"] == "NEW CONTENT"
+    assert saved.data["content_type"] == "text/plain"
+    assert saved.updated is not None
+    assert len(saved.data["changelog"]) == 1
+    assert saved.data["changelog"][0]["changed"] == {"content": None, "content_type": None}
+
+
+def test_upsert_by_logical_key_adds_only_content_type(store):
+    """#502: a content_type alone, on a note that had content but no type, is saved."""
+    first = _make_note_entry("lk-ctype", {"description": "d", "content": "c"})
+    store.upsert_by_logical_key(TEST_OWNER, "test", "lk-ctype", first)
+
+    second = _make_note_entry(
+        "lk-ctype", {"description": "d", "content": "c", "content_type": "text/markdown"}
+    )
+    store.upsert_by_logical_key(TEST_OWNER, "test", "lk-ctype", second)
+
+    saved = store.get_entry_by_id(TEST_OWNER, first.id)
+    assert saved.data["content_type"] == "text/markdown"
+    assert saved.data["changelog"][0]["changed"] == {"content_type": None}
+
+
+def test_upsert_by_logical_key_adds_first_schema_version_to_record(store):
+    """#502: a record stored without schema_version gets the one an upsert names."""
+    first = _make_record_entry("rec-nover", "s:test", "1.0.0", {"a": 1})
+    del first.data["schema_version"]
+    store.add(TEST_OWNER, first)
+
+    second = _make_record_entry("rec-nover", "s:test", "1.0.0", {"a": 1})
+    _, created = store.upsert_by_logical_key(TEST_OWNER, "test", "rec-nover", second)
+    assert created is False
+
+    saved = store.get_entry_by_id(TEST_OWNER, first.id)
+    assert saved.data["schema_version"] == "1.0.0"
+    assert saved.data["changelog"][0]["changed"] == {"schema_version": None}
+
+
+def test_upsert_by_logical_key_unchanged_absent_field_writes_nothing(store):
+    """A repeat upsert that still leaves a field out doesn't add a changelog row."""
+    first = _make_note_entry("lk-same", {"description": "d"})
+    store.upsert_by_logical_key(TEST_OWNER, "test", "lk-same", first)
+    store.upsert_by_logical_key(
+        TEST_OWNER, "test", "lk-same", _make_note_entry("lk-same", {"description": "d"})
+    )
+
+    saved = store.get_entry_by_id(TEST_OWNER, first.id)
+    assert "changelog" not in saved.data
+    assert "content" not in saved.data
+
+
+def test_upsert_by_logical_key_note_onto_record_is_refused(store):
+    """#460: a note can't overwrite a record that shares its source and logical_key."""
+    from mcp_awareness.validation import EntryTypeMismatchError
+
+    record = _make_record_entry("shared-key", "s:test", "1.0.0", {"a": 1})
+    store.add(TEST_OWNER, record)
+
+    note = _make_note_entry("shared-key", {"description": "note", "content": "text"})
+    with pytest.raises(EntryTypeMismatchError) as excinfo:
+        store.upsert_by_logical_key(TEST_OWNER, "test", "shared-key", note)
+    assert excinfo.value.entry_id == record.id
+    assert excinfo.value.entry_type == "record"
+    assert excinfo.value.requested_type == "note"
+
+    saved = store.get_entry_by_id(TEST_OWNER, record.id)
+    assert saved.type == EntryType.RECORD
+    assert saved.data["content"] == {"a": 1}
+    assert saved.data["description"] == "test record"
+    assert "changelog" not in saved.data
+
+
+def test_upsert_by_logical_key_record_onto_note_is_refused(store):
+    """#460: a record can't overwrite a note that shares its source and logical_key."""
+    from mcp_awareness.validation import EntryTypeMismatchError
+
+    note = _make_note_entry("shared-key-2", {"description": "note", "content": "text"})
+    store.upsert_by_logical_key(TEST_OWNER, "test", "shared-key-2", note)
+
+    record = _make_record_entry("shared-key-2", "s:test", "1.0.0", {"a": 1})
+    with pytest.raises(EntryTypeMismatchError) as excinfo:
+        store.upsert_by_logical_key(TEST_OWNER, "test", "shared-key-2", record)
+    assert excinfo.value.entry_id == note.id
+    assert excinfo.value.entry_type == "note"
+    assert excinfo.value.requested_type == "record"
+
+    saved = store.get_entry_by_id(TEST_OWNER, note.id)
+    assert saved.type == EntryType.NOTE
+    assert saved.data["content"] == "text"
+    assert "schema_ref" not in saved.data
+    assert "changelog" not in saved.data

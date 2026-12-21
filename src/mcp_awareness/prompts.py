@@ -18,7 +18,7 @@
 
 All ``@mcp.prompt`` registrations live here.  The module is imported by
 ``server.py`` **after** the ``mcp`` instance is created, so the decorators
-bind to the live FastMCP object.
+bind to the live MCPServer object.
 
 Mutable state (``store``, ``mcp``, ``_sync_custom_prompts``) is accessed
 via ``_srv.<name>`` so that test monkeypatching on ``server_mod`` is visible

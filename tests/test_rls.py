@@ -42,8 +42,13 @@ from mcp_awareness.postgres_store import PostgresStore
 from mcp_awareness.schema import EntryType, make_id, now_utc
 
 RLS_TEST_ROLE = "rls_test_role"
-_RLS_TABLES = ("entries", "reads", "actions", "embeddings")
-_RLS_SEQUENCES = ("reads_id_seq", "actions_id_seq", "embeddings_id_seq")
+_RLS_TABLES = ("entries", "reads", "actions", "embeddings", "tool_calls")
+_RLS_SEQUENCES = (
+    "reads_id_seq",
+    "actions_id_seq",
+    "embeddings_id_seq",
+    "tool_calls_id_seq",
+)
 
 
 def _provision_rls_role(conn: psycopg.Connection) -> None:
@@ -135,6 +140,7 @@ def rls_store(pg_dsn: str, monkeypatch: pytest.MonkeyPatch) -> PostgresStore:
         cur.execute("DELETE FROM actions")
         cur.execute("DELETE FROM embeddings")
         cur.execute("DELETE FROM entries")
+        cur.execute("DELETE FROM tool_calls")
 
 
 class TestRLSEntries:
@@ -1008,3 +1014,39 @@ class TestRLSExtendedUpsertPaths:
         # Alice can not see bob's row, and vice versa
         assert rls_store.get_entry_by_id("alice", bob_entry.id) is None
         assert rls_store.get_entry_by_id("bob", alice_entry.id) is None
+
+
+class TestRLSToolCalls:
+    """RLS isolation tests for the tool_calls table (#473)."""
+
+    def test_log_tool_call_sets_the_rls_context(
+        self, rls_store: PostgresStore, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The write sets the owner context; under a superuser pool role it would
+        otherwise bypass RLS unnoticed."""
+        inner = PostgresStore._set_rls_context
+        owners: list[str] = []
+
+        def spy(cur: psycopg.Cursor[Any], owner_id: str) -> None:
+            owners.append(owner_id)
+            inner(cur, owner_id)
+
+        monkeypatch.setattr(PostgresStore, "_set_rls_context", staticmethod(spy))
+        rls_store.log_tool_call("alice", "get_stats", None)
+        assert owners == ["alice"]
+
+    def test_tool_call_counts_isolated(self, rls_store: PostgresStore) -> None:
+        """Each owner counts only their own tool calls under a non-superuser role."""
+        from datetime import timedelta
+
+        rls_store.log_tool_call("alice", "get_knowledge", "list")
+        rls_store.log_tool_call("alice", "get_knowledge", "full")
+        rls_store.log_tool_call("bob", "get_stats", None)
+        since = now_utc() - timedelta(days=1)
+        assert rls_store.get_tool_call_counts("alice", since) == {
+            "get_knowledge": {"list": 1, "full": 1, "other": 0}
+        }
+        assert rls_store.get_tool_call_counts("bob", since) == {
+            "get_stats": {"list": 0, "full": 0, "other": 1}
+        }
+        assert rls_store.get_tool_call_counts("carol", since) == {}

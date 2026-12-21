@@ -28,7 +28,7 @@ import functools
 import json
 import time
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any, NoReturn
 
 from .schema import EntryType
@@ -303,7 +303,7 @@ def _error_response(
     Raises:
         ToolError: always — this function never returns.
     """
-    from mcp.server.fastmcp.exceptions import ToolError
+    from mcp.server.mcpserver.exceptions import ToolError
 
     error: dict[str, Any] = {
         "code": code,
@@ -387,7 +387,7 @@ def _validate_timestamp(value: str | None, param: str) -> Any:
 
 def _log_timing(tool_name: str, elapsed_ms: float) -> None:
     """Log tool call timing to stdout (Docker captures automatically)."""
-    ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+    ts = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S")
     print(f"{ts} | {tool_name} | {elapsed_ms:.1f}ms", flush=True)
 
 

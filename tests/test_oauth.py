@@ -26,7 +26,7 @@ import socket
 import ssl
 import threading
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -64,7 +64,7 @@ def _make_token(
     future_iat: bool = False,
 ) -> str:
     """Create a signed RS256 JWT for testing."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     iat = now + timedelta(hours=1) if future_iat else now
     payload: dict[str, Any] = {
         "sub": sub,
@@ -167,7 +167,7 @@ class TestOAuthTokenValidator:
         validator = self._make_validator()
         self._mock_jwk_client(validator)
         # Create a token without sub
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         payload = {
             "iss": TEST_ISSUER,
             "aud": TEST_AUDIENCE,
@@ -314,7 +314,7 @@ def _jwks(*kids: str) -> dict[str, Any]:
 
 def _kid_token(kid: str, issuer: str = TEST_ISSUER, expired: bool = False) -> str:
     """An RS256 token whose header names *kid*."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     payload = {
         "sub": TEST_OWNER,
         "iss": issuer,
@@ -521,7 +521,7 @@ def _test_tls(tmp_path: Any) -> tuple[ssl.SSLContext, bytes]:
     from cryptography.hazmat.primitives import hashes
     from cryptography.x509.oid import NameOID
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "awareness test CA")])
     ca_cert = (
@@ -600,6 +600,17 @@ def _wait_idle(validator: OAuthTokenValidator) -> None:
         time.sleep(0.01)
 
 
+def _expire(validator: OAuthTokenValidator) -> None:
+    """Make the cached key set stale now, without waiting for its TTL.
+
+    Tests that wait out a short TTL count an extra fetch when a slow runner
+    lets the set go stale again (#493); a refreshed set here stays fresh.
+    """
+    keys = validator._signing_keys
+    assert keys._fetched_at is not None
+    keys._fetched_at -= keys._ttl + 1
+
+
 def _deadline(seconds: float) -> None:
     """Set the fetch deadline (the jwks_server fixture restores it afterward)."""
     import mcp_awareness.oauth as oauth_mod
@@ -662,11 +673,11 @@ class TestJwksFetchFailure:
         """After the cache TTL, a failed refresh still validates with the old keys."""
         import logging
 
-        validator = self._make_validator(jwks_server, ttl=0.05)
+        validator = self._make_validator(jwks_server)
         jwks_server.replies = [_jwks("k1"), "hang"]
         token = _kid_token("k1")
         assert validator.validate(token)["owner_id"] == TEST_OWNER
-        time.sleep(0.1)  # let the cached key set expire
+        _expire(validator)
         _deadline(0.3)
         with caplog.at_level(logging.WARNING, logger="mcp_awareness.oauth"):
             assert validator.validate(token)["owner_id"] == TEST_OWNER
@@ -694,11 +705,11 @@ class TestJwksFetchFailure:
         import mcp_awareness.oauth as oauth_mod
 
         monkeypatch.setattr(oauth_mod, "JWKS_FAILURE_BACKOFF", 60)
-        validator = self._make_validator(jwks_server, ttl=0.05)
+        validator = self._make_validator(jwks_server)
         jwks_server.replies = [_jwks("k1"), reply]
         token = _kid_token("k1")
         validator.validate(token)
-        time.sleep(0.1)
+        _expire(validator)
         assert validator.validate(token)["owner_id"] == TEST_OWNER
         _wait_idle(validator)
         assert validator.validate(token)["owner_id"] == TEST_OWNER
@@ -714,10 +725,10 @@ class TestJwksFetchFailure:
             validator.validate(_kid_token("k1"))
 
     def test_refresh_after_ttl_picks_up_new_keys(self, jwks_server: _JwksServer) -> None:
-        validator = self._make_validator(jwks_server, ttl=0.05)
+        validator = self._make_validator(jwks_server)
         jwks_server.replies = [_jwks("k1"), _jwks("k2")]
         validator.validate(_kid_token("k1"))
-        time.sleep(0.1)
+        _expire(validator)
         assert validator.validate(_kid_token("k2"))["owner_id"] == TEST_OWNER
         assert jwks_server.calls == 2
 
@@ -814,6 +825,60 @@ class TestJwksFetchFailure:
             keys._note_missing(kid)
         assert keys._missing == {"a", "b"}
 
+    def test_successful_fetch_clears_a_full_missing_set(
+        self, jwks_server: _JwksServer, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Once made-up kids fill the set, a fetch makes room, so a new missing kid stays 401."""
+        import mcp_awareness.oauth as oauth_mod
+
+        monkeypatch.setattr(oauth_mod, "JWKS_MISSING_KIDS_MAX", 2)
+        monkeypatch.setattr(oauth_mod, "JWKS_REFRESH_COOLDOWN", 60)
+        validator = self._make_validator(jwks_server)
+        keys = validator._signing_keys
+        for kid in ("x", "y"):
+            keys._note_missing(kid)
+        jwks_server.replies = [_jwks("k1")]
+        for _ in range(2):
+            with pytest.raises(jwt.PyJWKClientError) as excinfo:
+                validator.validate(_kid_token("gone"))
+            assert not isinstance(excinfo.value, jwt.PyJWKClientConnectionError)
+        assert keys._missing == {"gone"}
+        assert jwks_server.calls == 1
+
+    def test_kid_missing_after_waiting_on_a_fetch_stays_invalid(
+        self, jwks_server: _JwksServer, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A request that waited on another's fetch and didn't find its kid is 401 on retry too."""
+        import mcp_awareness.oauth as oauth_mod
+
+        monkeypatch.setattr(oauth_mod, "JWKS_REFRESH_COOLDOWN", 60)
+        validator = self._make_validator(jwks_server)
+        keys = validator._signing_keys
+        jwks_server.replies = [("slow", _jwks("k1"))]  # answered after 0.2 s
+        errors: dict[str, BaseException] = {}
+
+        def check(kid: str) -> None:
+            try:
+                validator.validate(_kid_token(kid))
+            except BaseException as exc:  # recorded for the asserts below
+                errors[kid] = exc
+
+        first = threading.Thread(target=check, args=("a",))
+        first.start()
+        deadline = time.monotonic() + 3
+        while not keys._fetching and time.monotonic() < deadline:
+            time.sleep(0.005)
+        assert keys._fetching
+        check("b")  # waits on the fetch "a" started
+        first.join(5)
+        for kid in ("a", "b"):
+            assert isinstance(errors[kid], jwt.PyJWKClientError)
+            assert not isinstance(errors[kid], jwt.PyJWKClientConnectionError)
+        with pytest.raises(jwt.PyJWKClientError) as excinfo:
+            validator.validate(_kid_token("b"))  # within the cooldown
+        assert not isinstance(excinfo.value, jwt.PyJWKClientConnectionError)
+        assert jwks_server.calls == 1
+
     def test_failed_fetch_is_not_retried_during_backoff(
         self, jwks_server: _JwksServer, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -834,10 +899,10 @@ class TestJwksFetchFailure:
         import mcp_awareness.oauth as oauth_mod
 
         monkeypatch.setattr(oauth_mod, "JWKS_FAILURE_BACKOFF", 60)
-        validator = self._make_validator(jwks_server, ttl=0.05)
+        validator = self._make_validator(jwks_server)
         jwks_server.replies = [_jwks("k1"), 503]
         validator.validate(_kid_token("k1"))
-        time.sleep(0.1)
+        _expire(validator)
         for _ in range(3):
             assert validator.validate(_kid_token("k1"))["owner_id"] == TEST_OWNER
             _wait_idle(validator)
@@ -848,10 +913,10 @@ class TestJwksFetchFailure:
     ) -> None:
         import logging
 
-        validator = self._make_validator(jwks_server, ttl=0.05)
+        validator = self._make_validator(jwks_server)
         jwks_server.replies = [_jwks("k1"), 503, 503]
         validator.validate(_kid_token("k1"))
-        time.sleep(0.1)
+        _expire(validator)
         with caplog.at_level(logging.WARNING, logger="mcp_awareness.oauth"):
             validator.validate(_kid_token("k1"))
             _wait_idle(validator)
@@ -1086,10 +1151,10 @@ class TestJwksFetchFailure:
         assert time.monotonic() - start < 5  # deadline 0.3 s; the drip lasts 10 s
 
     def test_dripping_headers_warm_keep_cached_keys(self, jwks_server: _JwksServer) -> None:
-        validator = self._make_validator(jwks_server, ttl=0.05)
+        validator = self._make_validator(jwks_server)
         jwks_server.replies = [_jwks("k1"), "drip-headers", _jwks("k1", "k2")]
         validator.validate(_kid_token("k1"))
-        time.sleep(0.1)
+        _expire(validator)
         _deadline(0.3)
         start = time.monotonic()
         assert validator.validate(_kid_token("k1"))["owner_id"] == TEST_OWNER
@@ -1099,6 +1164,7 @@ class TestJwksFetchFailure:
         assert validator.validate(_kid_token("k1"))["owner_id"] == TEST_OWNER  # refreshes
         _wait_idle(validator)
         assert validator.validate(_kid_token("k2"))["owner_id"] == TEST_OWNER
+        _wait_idle(validator)
         assert jwks_server.calls == 3
         assert time.monotonic() - start < 5  # didn't wait for the 10 s drip to end
 
@@ -1172,10 +1238,10 @@ class TestJwksFetchFailure:
     ) -> None:
         import mcp_awareness.oauth as oauth_mod
 
-        validator = self._make_validator(jwks_server, ttl=0.05)
+        validator = self._make_validator(jwks_server)
         jwks_server.replies = [_jwks("k1")]
         validator.validate(_kid_token("k1"))
-        time.sleep(0.1)
+        _expire(validator)
 
         class NoThreads(threading.Thread):
             def start(self) -> None:
@@ -1241,10 +1307,10 @@ class TestJwksFetchFailure:
     ) -> None:
         import logging
 
-        validator = self._make_validator(jwks_server, ttl=0.05)
+        validator = self._make_validator(jwks_server)
         jwks_server.replies = [_jwks("k1"), b"[" * 200000, _jwks("k1")]
         validator.validate(_kid_token("k1"))
-        time.sleep(0.1)
+        _expire(validator)
         with caplog.at_level(logging.WARNING, logger="mcp_awareness.oauth"):
             assert validator.validate(_kid_token("k1"))["owner_id"] == TEST_OWNER
             _wait_idle(validator)  # the background refresh fails
@@ -1276,6 +1342,193 @@ class TestJwksFetchFailure:
         jwks_server.replies = [_jwks("k1")]
         with pytest.raises(jwt.ExpiredSignatureError):
             validator.validate(_kid_token("k1", expired=True))
+
+
+def _age_past_max(validator: OAuthTokenValidator) -> None:
+    """Make the cached key set older than JWKS_MAX_STALENESS now, without waiting."""
+    import mcp_awareness.oauth as oauth_mod
+
+    keys = validator._signing_keys
+    assert keys._fetched_at is not None
+    keys._fetched_at -= oauth_mod.JWKS_MAX_STALENESS + 1
+
+
+class TestJwksKeyLifetime:
+    """How long cached signing keys are trusted (#501)."""
+
+    def _make_validator(self, server: _JwksServer) -> OAuthTokenValidator:
+        return OAuthTokenValidator(issuer=TEST_ISSUER, audience=TEST_AUDIENCE, jwks_uri=server.uri)
+
+    def test_default_cache_ttl_is_five_minutes(self, jwks_server: _JwksServer) -> None:
+        assert self._make_validator(jwks_server)._signing_keys._ttl == 300
+
+    def test_max_staleness_is_a_day(self) -> None:
+        import mcp_awareness.oauth as oauth_mod
+
+        assert oauth_mod.JWKS_MAX_STALENESS == 24 * 3600
+
+    def test_keys_past_max_age_are_refused_when_refresh_fails(
+        self, jwks_server: _JwksServer, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        import logging
+
+        validator = self._make_validator(jwks_server)
+        jwks_server.replies = [_jwks("k1"), 503, "drop"]
+        token = _kid_token("k1")
+        assert validator.validate(token)["owner_id"] == TEST_OWNER
+        _age_past_max(validator)
+        with caplog.at_level(logging.WARNING, logger="mcp_awareness.oauth"):
+            for _ in range(2):
+                with pytest.raises(jwt.PyJWKClientConnectionError):
+                    validator.validate(token)
+        keys = validator._signing_keys
+        assert keys._keys == {}
+        assert keys._fetched_at is None
+        assert jwks_server.calls == 3
+        assert any("too old" in r.getMessage() for r in caplog.records)
+        assert not any("using the cached keys" in r.message for r in caplog.records)
+
+    def test_keys_past_max_age_are_refused_during_backoff(
+        self, jwks_server: _JwksServer, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A recent failed refresh doesn't keep keys past their maximum age in use."""
+        import mcp_awareness.oauth as oauth_mod
+
+        monkeypatch.setattr(oauth_mod, "JWKS_FAILURE_BACKOFF", 60)
+        validator = self._make_validator(jwks_server)
+        jwks_server.replies = [_jwks("k1"), 503]
+        token = _kid_token("k1")
+        validator.validate(token)
+        _expire(validator)
+        assert validator.validate(token)["owner_id"] == TEST_OWNER  # stale, still in use
+        _wait_idle(validator)  # the background refresh fails: backing off now
+        _age_past_max(validator)
+        with pytest.raises(jwt.PyJWKClientConnectionError, match="failed recently"):
+            validator.validate(token)
+        assert jwks_server.calls == 2
+
+    @pytest.mark.anyio
+    async def test_keys_past_max_age_get_503(self, jwks_server: _JwksServer) -> None:
+        validator = self._make_validator(jwks_server)
+        jwks_server.replies = [_jwks("k1"), 503]
+        token = _kid_token("k1")
+        validator.validate(token)
+        _age_past_max(validator)
+        sent: list[dict[str, Any]] = []
+
+        async def inner_app(scope: Any, receive: Any, send: Any) -> None:
+            raise AssertionError("the request shouldn't get through")
+
+        async def receive() -> dict[str, Any]:
+            return {"type": "http.request", "body": b""}
+
+        async def send(msg: dict[str, Any]) -> None:
+            sent.append(msg)
+
+        app = AuthMiddleware(
+            inner_app,
+            jwt_secret="",
+            oauth_validator=validator,
+            resource_metadata_url="/.well-known/oauth-protected-resource",
+        )
+        scope = {
+            "type": "http",
+            "path": "/mcp",
+            "method": "POST",
+            "headers": [(b"authorization", f"Bearer {token}".encode())],
+        }
+        await app(scope, receive, send)
+        start = next(m for m in sent if m["type"] == "http.response.start")
+        assert start["status"] == 503
+        assert b"retry-after" in dict(start.get("headers", []))
+
+    def test_fetch_after_max_age_restores_service(self, jwks_server: _JwksServer) -> None:
+        validator = self._make_validator(jwks_server)
+        jwks_server.replies = [_jwks("k1"), 503, _jwks("k1")]
+        token = _kid_token("k1")
+        validator.validate(token)
+        _age_past_max(validator)
+        with pytest.raises(jwt.PyJWKClientConnectionError):
+            validator.validate(token)
+        assert validator.validate(token)["owner_id"] == TEST_OWNER
+        assert jwks_server.calls == 3
+        # Fresh again: the next request uses the cache without a fetch.
+        assert validator.validate(token)["owner_id"] == TEST_OWNER
+        assert jwks_server.calls == 3
+
+    def test_keys_under_max_age_are_still_used_when_refresh_fails(
+        self, jwks_server: _JwksServer
+    ) -> None:
+        import mcp_awareness.oauth as oauth_mod
+
+        validator = self._make_validator(jwks_server)
+        jwks_server.replies = [_jwks("k1"), 503]
+        token = _kid_token("k1")
+        validator.validate(token)
+        keys = validator._signing_keys
+        assert keys._fetched_at is not None
+        keys._fetched_at -= oauth_mod.JWKS_MAX_STALENESS - 60
+        assert validator.validate(token)["owner_id"] == TEST_OWNER
+        _wait_idle(validator)
+        assert validator.validate(token)["owner_id"] == TEST_OWNER
+
+    @pytest.mark.parametrize("step", ["moments-ago", "not-found", "missing-in-cooldown"])
+    def test_kid_is_escaped_in_error_messages(
+        self, jwks_server: _JwksServer, monkeypatch: pytest.MonkeyPatch, step: str
+    ) -> None:
+        """A newline in the token's kid can't start a new line in the logged message."""
+        import mcp_awareness.oauth as oauth_mod
+
+        kid = "evil\nERROR forged log line"
+        validator = self._make_validator(jwks_server)
+        jwks_server.replies = [_jwks("k1"), _jwks("k1")]
+        if step == "moments-ago":
+            monkeypatch.setattr(oauth_mod, "JWKS_REFRESH_COOLDOWN", 60)
+            validator.validate(_kid_token("k1"))
+        elif step == "missing-in-cooldown":
+            monkeypatch.setattr(oauth_mod, "JWKS_REFRESH_COOLDOWN", 60)
+            with pytest.raises(jwt.PyJWKClientError):
+                validator.validate(_kid_token(kid))  # fetches, doesn't find it
+        with pytest.raises(jwt.PyJWKClientError) as excinfo:
+            validator.validate(_kid_token(kid))
+        message = str(excinfo.value)
+        assert "\n" not in message
+        assert repr(kid) in message
+        if step == "moments-ago":
+            assert isinstance(excinfo.value, jwt.PyJWKClientConnectionError)
+        else:
+            assert not isinstance(excinfo.value, jwt.PyJWKClientConnectionError)
+
+    def test_kid_is_escaped_after_waiting_on_a_fetch(
+        self, jwks_server: _JwksServer, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The message for a kid a fetch someone else started didn't find is escaped too."""
+        import mcp_awareness.oauth as oauth_mod
+
+        monkeypatch.setattr(oauth_mod, "JWKS_REFRESH_COOLDOWN", 60)
+        kid = "b\nERROR forged"
+        validator = self._make_validator(jwks_server)
+        keys = validator._signing_keys
+        jwks_server.replies = [("slow", _jwks("k1"))]  # answered after 0.2 s
+        errors: list[BaseException] = []
+
+        def check_a() -> None:
+            try:
+                validator.validate(_kid_token("a"))
+            except BaseException as exc:  # recorded for the assert below
+                errors.append(exc)
+
+        first = threading.Thread(target=check_a)
+        first.start()
+        _wait_fetching(validator)
+        assert keys._fetching
+        with pytest.raises(jwt.PyJWKClientError) as excinfo:
+            validator.validate(_kid_token(kid))  # waits on the fetch "a" started
+        first.join(5)
+        assert len(errors) == 1
+        assert "\n" not in str(excinfo.value)
+        assert repr(kid) in str(excinfo.value)
+        assert jwks_server.calls == 1
 
 
 class TestJwksOutageResponse:
@@ -1338,7 +1591,7 @@ class TestJwksOutageResponse:
     @pytest.mark.parametrize("secret", ["", "the-server-secret-at-least-32-chars!"])
     async def test_failed_self_signed_token_skips_oauth(self, secret: str) -> None:
         """An expired or wrongly signed HS256 token gets 401, even in an outage."""
-        past = datetime.now(timezone.utc) - timedelta(hours=1)
+        past = datetime.now(UTC) - timedelta(hours=1)
         token = jwt.encode({"sub": "alice", "exp": past}, secret or "x" * 32, algorithm="HS256")
         status, _, mock_oauth = await self._status_and_headers(
             jwt.PyJWKClientConnectionError("JWKS fetch failed"), token=token, jwt_secret=secret

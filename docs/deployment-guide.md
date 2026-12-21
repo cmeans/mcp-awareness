@@ -139,12 +139,16 @@ This adds an **ollama** container that auto-pulls the `granite-embedding:278m` e
 
 Once running, the `search` tool finds entries by meaning (not just by words or tags), and write tools automatically generate embeddings in the background. Entries left without an embedding, or with an outdated one, are fixed by a background check. It starts with the first write or search after a start, or a minute or more after an outage began, and then runs at most once an hour while the server is in use. `backfill_embeddings` does the same on demand.
 
+Each check covers one user's entries: those of the user whose write or search started it. With several users (see "For multi-user deployments" under [Security considerations](#security-considerations)), each user's entries are checked when that user next writes or searches, or when that user calls `backfill_embeddings`, which also covers only the caller's entries.
+
+When a check has found anything to fix, it logs at INFO level `Repaired the search index: N entries embedded, M failed`. The line doesn't name the user. A check that found nothing to fix logs nothing, so if no such line follows the first write or search that embeds successfully after a start, that user's entries were already indexed. A WARNING ending in `it will be retried (<error>)`, such as `Entry <id> was saved without an up-to-date embedding; it will be retried (...)`, instead means the embedding provider is down, so the check hasn't run or didn't finish. If M is 0, all of that user's entries are indexed. If M is more than 0, the WARNING lines `Entry <id> can't be embedded: <error>` logged by the check just before it name each entry and the reason; those entries can't be found by meaning until they're fixed or deleted, and each check tries them again. A check that stops partway logs the WARNING `Repairing the search index stopped; it will be retried (<error>)`, once per outage, and runs again at a write or search a minute or more later.
+
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `AWARENESS_EMBEDDING_PROVIDER` | `""` (disabled) | Set to `ollama` to enable |
 | `AWARENESS_EMBEDDING_MODEL` | `granite-embedding:278m` | Ollama model name |
 | `AWARENESS_OLLAMA_URL` | `http://ollama:11434` | Ollama API endpoint |
-| `AWARENESS_SEARCH_MIN_SIMILARITY` | _(none)_ | Relevance cutoff for every `search` that doesn't pass its own `min_similarity`, per embedding model: `model=cutoff`, from 0 to 1, comma-separated. Without an entry for the current model, no cutoff is applied. Entries with no embedding are dropped, so run `backfill_embeddings` until `remaining` is 0 before setting it, or wait for the background check to finish. |
+| `AWARENESS_SEARCH_MIN_SIMILARITY` | _(none)_ | Relevance cutoff for every `search` that doesn't pass its own `min_similarity`, per embedding model: `model=cutoff`, from 0 to 1, comma-separated. Without an entry for the current model, no cutoff is applied. Entries with no embedding are dropped, so before setting it, call `backfill_embeddings` as each user until `remaining` is 0 (it covers only the caller's entries), or, with one user, wait for the background check's `Repaired the search index` log line (see above). |
 
 Without the embeddings profile, `search` matches by words only, and its reply says so (`degraded`).
 
@@ -372,7 +376,7 @@ The current approach uses two layers:
 - Claude.ai custom connectors support OAuth Client ID / Secret fields, but these follow standard OAuth flows — they are **not compatible** with Cloudflare Access service tokens (which use `CF-Access-Client-Id` / `CF-Access-Client-Secret` headers)
 - Cloudflare Managed OAuth requires dynamic client registration (RFC 8707), which Claude.ai does not support
 - cloudflared tunnel ingress rules cannot rewrite URL paths — the server must handle path rewriting
-- FastMCP's `mount_path` parameter only works for SSE transport, not streamable-http — this is why we use custom `SecretPathMiddleware` instead of the built-in option
+- The MCP SDK's own mount option (`mount_path`, SSE only in 1.x, removed in 2.x) doesn't help with streamable-http — this is why we use custom `SecretPathMiddleware` instead
 
 ## Notes
 

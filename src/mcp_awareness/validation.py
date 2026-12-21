@@ -123,6 +123,24 @@ class SchemaRefMismatchError(Exception):
         )
 
 
+class EntryTypeMismatchError(Exception):
+    """Raised when an upsert by logical_key would overwrite an entry of another type.
+
+    An entry's type is fixed once it is created: remember can't write into a
+    record that shares its source and logical_key, and create_record can't
+    write into a note. Callers at the MCP boundary translate this into a
+    structured type_mismatch error response.
+    """
+
+    def __init__(self, entry_id: str, entry_type: str, requested_type: str):
+        self.entry_id = entry_id
+        self.entry_type = entry_type
+        self.requested_type = requested_type
+        super().__init__(
+            f"Entry {entry_id} is a {entry_type}; an upsert can't change it to a {requested_type}"
+        )
+
+
 class _RefCounter(Protocol):
     """Minimal protocol for assert_schema_deletable's store dependency."""
 

@@ -32,7 +32,7 @@ import os
 import threading
 import time
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -44,11 +44,14 @@ from psycopg_pool import ConnectionPool
 from .language import SIMPLE
 from .schema import Entry, EntryType, ensure_dt, ensure_dt_optional, make_id, now_utc, to_iso
 from .store import SearchHit, SearchResults
-from .validation import SchemaRefMismatchError
+from .validation import EntryTypeMismatchError, SchemaRefMismatchError
 
 # Default owner for backward compatibility — used as column DEFAULT in DDL
 # so inserts without explicit owner_id still work.
 _DEFAULT_OWNER = os.environ.get("AWARENESS_DEFAULT_OWNER", "system")
+
+# How long tool-call rows are kept before the background cleanup deletes them.
+TOOL_CALL_RETENTION_DAYS = 90
 
 logger = logging.getLogger(__name__)
 
@@ -221,7 +224,7 @@ class PostgresStore:
         bypass needed.  Owners who haven't opted in keep all their data.
         """
         try:
-            now = datetime.now(timezone.utc)
+            now = datetime.now(UTC)
             with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
                 cur.execute(_load_sql("get_cleanup_opted_in_owners"))
                 owners = [row["owner_id"] for row in cur.fetchall()]
@@ -234,6 +237,26 @@ class PostgresStore:
                         logger.info("Cleanup: removed %d expired entries for %s", deleted, owner_id)
         except Exception as exc:
             logger.error("Cleanup failed: %s: %s", type(exc).__name__, exc)
+        self._cleanup_tool_calls()
+
+    def _cleanup_tool_calls(self) -> None:
+        """Delete tool-call rows older than the retention period, for every owner.
+
+        Same shape as the entry cleanup: find the owners without an owner
+        context, then delete per owner with the RLS context set and an
+        ``owner_id`` filter in the SQL.
+        """
+        try:
+            cutoff = datetime.now(UTC) - timedelta(days=TOOL_CALL_RETENTION_DAYS)
+            with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+                cur.execute(_load_sql("get_tool_call_owners_before"), (cutoff,))
+                owners = [row["owner_id"] for row in cur.fetchall()]
+            for owner_id in owners:
+                with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+                    self._set_rls_context(cur, owner_id)
+                    cur.execute(_load_sql("cleanup_tool_calls"), (cutoff, owner_id))
+        except Exception as exc:
+            logger.error("Tool-call cleanup failed: %s: %s", type(exc).__name__, exc)
 
     _DEFAULT_WHERE: psql.SQL = psql.SQL("1=1")
     _DEFAULT_ORDER: psql.SQL = psql.SQL("COALESCE(updated, created) DESC")
@@ -731,11 +754,18 @@ class PostgresStore:
             rows = cur.fetchall()
             old = self._row_to_entry(rows[0])
 
+            # The key names one entry, of one type: a note can't overwrite a
+            # record (bypassing its schema), nor a record a note.
+            if entry.type != old.type:
+                raise EntryTypeMismatchError(
+                    old.id, EntryType(old.type).value, EntryType(entry.type).value
+                )
+
             # Data fields an upsert replaces. A record also carries the schema
             # its content was validated against: the version may change (the
             # caller validated against the new one), the family may not.
             fields: tuple[str, ...] = ("description", "content", "content_type")
-            if entry.type == EntryType.RECORD and old.type == EntryType.RECORD:
+            if entry.type == EntryType.RECORD:
                 if entry.data.get("schema_ref") != old.data.get("schema_ref"):
                     raise SchemaRefMismatchError(
                         old.id, old.data.get("schema_ref", ""), entry.data.get("schema_ref", "")
@@ -763,27 +793,28 @@ class PostgresStore:
                 old.tags = updates["tags"]
             for field in fields:
                 if field in updates and updates[field] != old.data.get(field):
-                    old_val = old.data.get(field)
-                    if old_val is not None:
-                        changed[field] = old_val
+                    # Log the old value even when the field was absent (None),
+                    # as update_entry does, so adding it is written and logged.
+                    changed[field] = old.data.get(field)
                     old.data[field] = updates[field]
 
-            if changed:
-                changelog = old.data.setdefault("changelog", [])
-                changelog.append({"updated": to_iso(now), "changed": changed})
-                old.updated = now
-                cur.execute(
-                    _load_sql("update_entry"),
-                    (
-                        now,
-                        old.source,
-                        json.dumps(old.tags),
-                        json.dumps(old.data),
-                        old.language,
-                        old.id,
-                        owner_id,
-                    ),
-                )
+            # Every field in updates differs from the stored value, so changed
+            # is never empty here: the reply's "updated" always means a write.
+            changelog = old.data.setdefault("changelog", [])
+            changelog.append({"updated": to_iso(now), "changed": changed})
+            old.updated = now
+            cur.execute(
+                _load_sql("update_entry"),
+                (
+                    now,
+                    old.source,
+                    json.dumps(old.tags),
+                    json.dumps(old.data),
+                    old.language,
+                    old.id,
+                    owner_id,
+                ),
+            )
 
             return (old, False)
 
@@ -814,7 +845,7 @@ class PostgresStore:
 
     def soft_delete_by_id(self, owner_id: str, entry_id: str) -> bool:
         """Soft-delete a single entry. Returns True if an entry was trashed."""
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         trash_expires = now + timedelta(days=TRASH_RETENTION_DAYS)
         with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             self._set_rls_context(cur, owner_id)
@@ -832,7 +863,7 @@ class PostgresStore:
         """
         if not tags:
             return 0
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         trash_expires = now + timedelta(days=TRASH_RETENTION_DAYS)
         # AND: entry must contain every tag — use @> for each
         tag_clauses = psql.SQL(" AND ").join(psql.SQL("tags @> %s::jsonb") for _ in tags)
@@ -854,7 +885,7 @@ class PostgresStore:
         entry_type: EntryType | None = None,
     ) -> int:
         """Soft-delete all entries for a source, optionally filtered by type."""
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         trash_expires = now + timedelta(days=TRASH_RETENTION_DAYS)
         clauses: list[psql.SQL] = [
             psql.SQL("owner_id = %s"),
@@ -955,6 +986,42 @@ class PostgresStore:
                     )
         except Exception:
             logger.debug("log_read failed", exc_info=True)
+
+    def log_tool_call(
+        self,
+        owner_id: str,
+        tool: str,
+        mode: str | None,
+        platform: str | None = None,
+    ) -> None:
+        """Record one tool call. Fire-and-forget — failures are silent.
+
+        Waits at most a second for a connection, so a database outage can't
+        hold up the queue of calls waiting to be written.
+        """
+        try:
+            with self._pool.connection(timeout=1) as conn, conn.transaction(), conn.cursor() as cur:
+                self._set_rls_context(cur, owner_id)
+                cur.execute(_load_sql("log_tool_call"), (owner_id, tool, mode, platform))
+        except Exception:
+            logger.debug("log_tool_call failed", exc_info=True)
+
+    def get_tool_call_counts(self, owner_id: str, since: datetime) -> dict[str, dict[str, int]]:
+        """Count an owner's tool calls since a time, per tool: list, full and other.
+
+        ``other`` counts calls to tools that have no ``mode`` parameter.
+        """
+        with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+            self._set_rls_context(cur, owner_id)
+            cur.execute(_load_sql("get_tool_call_counts"), (owner_id, since))
+            return {
+                row["tool"]: {
+                    "list": row["list_calls"],
+                    "full": row["full_calls"],
+                    "other": row["other_calls"],
+                }
+                for row in cur.fetchall()
+            }
 
     def log_action(
         self,
@@ -1592,6 +1659,7 @@ class PostgresStore:
         with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             self._set_rls_context(cur, owner_id)
             cur.execute(_load_sql("clear_reads"), (owner_id,))
+            cur.execute(_load_sql("clear_tool_calls"), (owner_id,))
             cur.execute(_load_sql("clear_actions"), (owner_id,))
             cur.execute(_load_sql("clear_embeddings"), (owner_id,))
             cur.execute(_load_sql("clear_entries"), (owner_id,))

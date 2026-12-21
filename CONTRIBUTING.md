@@ -174,7 +174,7 @@ When trivy fails, the triage path is the same shape as pip-audit:
 
 ## Code style
 
-- Python 3.10+, strict mypy
+- Python 3.11+, strict mypy
 - Ruff for linting and formatting (configured in `pyproject.toml`)
 - 100-character line length
 

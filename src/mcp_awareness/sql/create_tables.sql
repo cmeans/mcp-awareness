@@ -1,6 +1,6 @@
 /* name: create_tables */
 /* mode: templated */
-/* DDL for all tables: users, entries, reads, actions, embeddings.
+/* DDL for all tables: users, entries, reads, actions, embeddings, tool_calls.
    Creates tables, indexes (B-tree, GIN, HNSW), and the pgvector extension.
    {{default_owner}} — escaped default owner ID for column DEFAULT values
    {{embedding_dimensions}} — vector dimension for the embeddings VECTOR column
@@ -115,3 +115,14 @@ CREATE INDEX IF NOT EXISTS idx_embeddings_entry
 CREATE INDEX IF NOT EXISTS idx_embeddings_vector_hnsw
     ON embeddings USING hnsw (embedding vector_cosine_ops)
     WITH (m = 16, ef_construction = 64);
+
+CREATE TABLE IF NOT EXISTS tool_calls (
+    id        BIGSERIAL PRIMARY KEY,
+    owner_id  TEXT NOT NULL,
+    tool      TEXT NOT NULL,
+    mode      TEXT,
+    timestamp TIMESTAMPTZ NOT NULL DEFAULT now(),
+    platform  TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_tool_calls_owner_timestamp
+    ON tool_calls(owner_id, timestamp);
