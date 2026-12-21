@@ -20,14 +20,14 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from enum import Enum
 from typing import Any
 
 from .language import SIMPLE
 
 
-class EntryType(str, Enum):
+class EntryType(str, Enum):  # noqa: UP042 — StrEnum would change str(EntryType.X)
     STATUS = "status"
     ALERT = "alert"
     PATTERN = "pattern"
@@ -61,7 +61,7 @@ def make_id() -> str:
 
 def now_utc() -> datetime:
     """Return the current time as a timezone-aware UTC datetime."""
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def parse_iso(s: str) -> datetime:
@@ -71,7 +71,7 @@ def parse_iso(s: str) -> datetime:
     dt = datetime.fromisoformat(s)
     # Always return timezone-aware datetimes — naive inputs assumed UTC
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
+        dt = dt.replace(tzinfo=UTC)
     return dt
 
 
@@ -196,7 +196,7 @@ class Entry:
     def is_expired(self) -> bool:
         if not self.expires:
             return False
-        return datetime.now(timezone.utc) >= self.expires
+        return datetime.now(UTC) >= self.expires
 
     def is_stale(self) -> bool:
         """For status entries: check if TTL has expired since last update."""
@@ -210,4 +210,4 @@ class Entry:
     @property
     def age_sec(self) -> float:
         ref = self.updated or self.created
-        return (datetime.now(timezone.utc) - ref).total_seconds()
+        return (datetime.now(UTC) - ref).total_seconds()

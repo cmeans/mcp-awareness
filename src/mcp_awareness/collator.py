@@ -23,7 +23,7 @@ briefing is pre-filtered. Raw data remains available via drill-down resources.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from .schema import Entry, severity_rank, to_iso
@@ -104,7 +104,7 @@ def matches_pattern(alert: Entry, patterns: list[Entry]) -> bool:
     Evaluates pattern conditions (day_of_week, hour_range) and checks if
     the pattern's effect is relevant to the alert via keyword matching.
     """
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     alert_data = alert.data
 
     for p in patterns:
@@ -266,7 +266,7 @@ def generate_briefing(store: Store, owner_id: str) -> dict[str, Any]:
     4. Determines per-source status (ok/warning/critical/stale)
     5. Composes a summary line and suggested mention
     """
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     briefing: dict[str, Any] = {
         "generated": now.isoformat(),
         "staleness_sec": 0,

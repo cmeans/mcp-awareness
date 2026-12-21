@@ -35,7 +35,7 @@ import time
 import urllib.error
 import urllib.request
 from collections import OrderedDict
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import parse_qs
 
@@ -166,7 +166,7 @@ class RateLimiter:
             self._hits[ip] = timestamps
             self._hits.move_to_end(ip)
             self._rate_limited_count += 1
-            self._last_rate_limited = datetime.now(timezone.utc).isoformat()
+            self._last_rate_limited = datetime.now(UTC).isoformat()
             return False
 
         timestamps.append(now)
@@ -179,7 +179,7 @@ class RateLimiter:
     def ban(self, ip: str, *, reason: str) -> None:
         """Temporarily ban an IP."""
         self._bans[ip] = time.monotonic() + self.ban_duration
-        self._last_ban = datetime.now(timezone.utc).isoformat()
+        self._last_ban = datetime.now(UTC).isoformat()
         logger.warning("OAuth proxy: banned %s for %ds — %s", ip, self.ban_duration, reason)
 
     def stats(self) -> dict[str, Any]:
@@ -210,7 +210,7 @@ class ProxyStats:
     def record_completed_flow(self) -> None:
         """Record a successful token exchange (WorkOS returned 200 with access_token)."""
         self._completed_flows += 1
-        self._last_completed_flow = datetime.now(timezone.utc).isoformat()
+        self._last_completed_flow = datetime.now(UTC).isoformat()
 
     def to_dict(self, rate_limiter_stats: dict[str, Any] | None = None) -> dict[str, Any]:
         """Build the health endpoint payload."""

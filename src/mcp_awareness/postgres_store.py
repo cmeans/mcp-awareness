@@ -32,7 +32,7 @@ import os
 import threading
 import time
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -224,7 +224,7 @@ class PostgresStore:
         bypass needed.  Owners who haven't opted in keep all their data.
         """
         try:
-            now = datetime.now(timezone.utc)
+            now = datetime.now(UTC)
             with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
                 cur.execute(_load_sql("get_cleanup_opted_in_owners"))
                 owners = [row["owner_id"] for row in cur.fetchall()]
@@ -247,7 +247,7 @@ class PostgresStore:
         ``owner_id`` filter in the SQL.
         """
         try:
-            cutoff = datetime.now(timezone.utc) - timedelta(days=TOOL_CALL_RETENTION_DAYS)
+            cutoff = datetime.now(UTC) - timedelta(days=TOOL_CALL_RETENTION_DAYS)
             with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
                 cur.execute(_load_sql("get_tool_call_owners_before"), (cutoff,))
                 owners = [row["owner_id"] for row in cur.fetchall()]
@@ -845,7 +845,7 @@ class PostgresStore:
 
     def soft_delete_by_id(self, owner_id: str, entry_id: str) -> bool:
         """Soft-delete a single entry. Returns True if an entry was trashed."""
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         trash_expires = now + timedelta(days=TRASH_RETENTION_DAYS)
         with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             self._set_rls_context(cur, owner_id)
@@ -863,7 +863,7 @@ class PostgresStore:
         """
         if not tags:
             return 0
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         trash_expires = now + timedelta(days=TRASH_RETENTION_DAYS)
         # AND: entry must contain every tag — use @> for each
         tag_clauses = psql.SQL(" AND ").join(psql.SQL("tags @> %s::jsonb") for _ in tags)
@@ -885,7 +885,7 @@ class PostgresStore:
         entry_type: EntryType | None = None,
     ) -> int:
         """Soft-delete all entries for a source, optionally filtered by type."""
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         trash_expires = now + timedelta(days=TRASH_RETENTION_DAYS)
         clauses: list[psql.SQL] = [
             psql.SQL("owner_id = %s"),

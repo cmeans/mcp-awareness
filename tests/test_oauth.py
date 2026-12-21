@@ -26,7 +26,7 @@ import socket
 import ssl
 import threading
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -64,7 +64,7 @@ def _make_token(
     future_iat: bool = False,
 ) -> str:
     """Create a signed RS256 JWT for testing."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     iat = now + timedelta(hours=1) if future_iat else now
     payload: dict[str, Any] = {
         "sub": sub,
@@ -167,7 +167,7 @@ class TestOAuthTokenValidator:
         validator = self._make_validator()
         self._mock_jwk_client(validator)
         # Create a token without sub
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         payload = {
             "iss": TEST_ISSUER,
             "aud": TEST_AUDIENCE,
@@ -314,7 +314,7 @@ def _jwks(*kids: str) -> dict[str, Any]:
 
 def _kid_token(kid: str, issuer: str = TEST_ISSUER, expired: bool = False) -> str:
     """An RS256 token whose header names *kid*."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     payload = {
         "sub": TEST_OWNER,
         "iss": issuer,
@@ -521,7 +521,7 @@ def _test_tls(tmp_path: Any) -> tuple[ssl.SSLContext, bytes]:
     from cryptography.hazmat.primitives import hashes
     from cryptography.x509.oid import NameOID
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "awareness test CA")])
     ca_cert = (
@@ -1591,7 +1591,7 @@ class TestJwksOutageResponse:
     @pytest.mark.parametrize("secret", ["", "the-server-secret-at-least-32-chars!"])
     async def test_failed_self_signed_token_skips_oauth(self, secret: str) -> None:
         """An expired or wrongly signed HS256 token gets 401, even in an outage."""
-        past = datetime.now(timezone.utc) - timedelta(hours=1)
+        past = datetime.now(UTC) - timedelta(hours=1)
         token = jwt.encode({"sub": "alice", "exp": past}, secret or "x" * 32, algorithm="HS256")
         status, _, mock_oauth = await self._status_and_headers(
             jwt.PyJWKClientConnectionError("JWKS fetch failed"), token=token, jwt_secret=secret

@@ -16,7 +16,7 @@
 
 """Tests for schema validation, entry creation, TTL expiry, and serialization."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from mcp_awareness.schema import (
     Entry,
@@ -105,7 +105,7 @@ def test_is_expired_none():
 
 
 def test_is_expired_future():
-    future = datetime.now(timezone.utc) + timedelta(hours=1)
+    future = datetime.now(UTC) + timedelta(hours=1)
     entry = Entry(
         id="x",
         type=EntryType.SUPPRESSION,
@@ -119,7 +119,7 @@ def test_is_expired_future():
 
 
 def test_is_expired_past():
-    past = datetime.now(timezone.utc) - timedelta(hours=1)
+    past = datetime.now(UTC) - timedelta(hours=1)
     entry = Entry(
         id="x",
         type=EntryType.SUPPRESSION,
@@ -147,7 +147,7 @@ def test_is_stale_within_ttl():
 
 
 def test_is_stale_expired_ttl():
-    old = datetime.now(timezone.utc) - timedelta(seconds=300)
+    old = datetime.now(UTC) - timedelta(seconds=300)
     entry = Entry(
         id="x",
         type=EntryType.STATUS,
@@ -161,7 +161,7 @@ def test_is_stale_expired_ttl():
 
 
 def test_is_stale_non_status():
-    old = datetime.now(timezone.utc) - timedelta(seconds=300)
+    old = datetime.now(UTC) - timedelta(seconds=300)
     entry = Entry(
         id="x",
         type=EntryType.ALERT,
@@ -175,7 +175,7 @@ def test_is_stale_non_status():
 
 
 def test_is_stale_no_ttl():
-    old = datetime.now(timezone.utc) - timedelta(seconds=300)
+    old = datetime.now(UTC) - timedelta(seconds=300)
     entry = Entry(
         id="x",
         type=EntryType.STATUS,
@@ -190,7 +190,7 @@ def test_is_stale_no_ttl():
 
 def test_age_sec_falls_back_to_created_when_updated_is_none():
     """age_sec uses created as reference when updated is None."""
-    created = datetime.now(timezone.utc) - timedelta(seconds=60)
+    created = datetime.now(UTC) - timedelta(seconds=60)
     entry = Entry(
         id="x",
         type=EntryType.STATUS,
