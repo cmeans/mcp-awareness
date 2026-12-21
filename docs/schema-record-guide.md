@@ -491,8 +491,13 @@ Typical pattern:
   owned by the current user; the store transparently falls back to
   `_system`.
 
-This is how built-in schemas stay versioned and deletion-protected
-just like user-registered ones, without being duplicated per tenant.
+This is how built-in schemas stay versioned like user-registered ones,
+without being duplicated per tenant.
+
+**Known gap.** Deletion protection counts only the schema owner's own
+records, so it doesn't see other users' records of a `_system` schema.
+Before you remove one, check that nobody uses it. Tracked at
+[#533](https://github.com/cmeans/mcp-awareness/issues/533).
 
 ---
 
