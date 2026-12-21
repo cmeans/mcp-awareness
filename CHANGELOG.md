@@ -19,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`search` results include `cosine_similarity`**, the raw closeness in meaning to the query, for entries that have an embedding. `similarity` is unchanged. ([#442](https://github.com/cmeans/mcp-awareness/pull/442))
 
 ### Changed
-- **The server runs on version 2 of the MCP Python SDK.** Clients get the same tools, resources, prompts and error messages, and clients that support MCP's 2026-07-28 protocol can use it; nothing needs changing. The server now reports its own version to clients instead of the MCP SDK's, and a failed resource read returns a standard JSON-RPC error code instead of `0`. ([#498](https://github.com/cmeans/mcp-awareness/pull/498))
+- **The server runs on version 2 of the MCP Python SDK.** Clients get the same tools, resources, prompts and error messages, and clients that support MCP's 2026-07-28 protocol can use it; nothing needs changing. The server now reports its own version to clients instead of the MCP SDK's, and a failed resource read or prompt returns a standard JSON-RPC error code instead of `0`. ([#498](https://github.com/cmeans/mcp-awareness/pull/498))
 - **`search` without embeddings returns word matches** and a `degraded` object, instead of an `unavailable` error. `get_knowledge`'s `hint` no longer fails on a malformed Ollama reply. ([#448](https://github.com/cmeans/mcp-awareness/pull/448))
 - **The briefing and intention tools describe how intentions fire**, so agents can tell that a `get_intentions` call right after `get_briefing` isn't needed. ([#405](https://github.com/cmeans/mcp-awareness/pull/405))
 

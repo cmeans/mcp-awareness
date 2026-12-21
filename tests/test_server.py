@@ -1919,32 +1919,60 @@ class TestErrorDetail:
             ("res://t/x", "Error creating resource from template res://t/x: no x"),
         ],
     )
-    async def test_resource_error_keeps_message(self, uri: str, message: str) -> None:
+    @pytest.mark.parametrize("mode", ["legacy", "auto"])
+    async def test_resource_error_keeps_message(self, uri: str, message: str, mode: str) -> None:
         from mcp import Client, MCPError
 
-        async with Client(self._server(), mode="legacy") as client:
+        async with Client(self._server(), mode=mode) as client:  # type: ignore[arg-type]
             with pytest.raises(MCPError) as exc_info:
                 await client.read_resource(uri)
         assert exc_info.value.message == message
+        assert exc_info.value.code == -32603
+        assert exc_info.value.data == {"uri": uri}
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize("mode", ["legacy", "auto"])
+    async def test_unknown_resource(self, mode: str) -> None:
+        from mcp import Client, MCPError
+
+        async with Client(self._server(), mode=mode) as client:  # type: ignore[arg-type]
+            with pytest.raises(MCPError) as exc_info:
+                await client.read_resource("res://nope")
+        assert exc_info.value.code == -32602
+        assert exc_info.value.data == {"uri": "res://nope"}
 
     @pytest.mark.anyio
     @pytest.mark.parametrize(
-        ("name", "args", "message"),
+        ("name", "args", "message", "code"),
         [
-            ("crash_prompt", {}, "Error rendering prompt crash_prompt: boom"),
-            ("needs_arg", {}, "Missing required arguments: {'topic'}"),
-            ("nope", {}, "Unknown prompt: nope"),
+            ("crash_prompt", {}, "Error rendering prompt crash_prompt: boom", -32603),
+            ("needs_arg", {}, "Missing required arguments: {'topic'}", -32602),
+            ("nope", {}, "Unknown prompt: nope", -32602),
         ],
     )
+    @pytest.mark.parametrize("mode", ["legacy", "auto"])
     async def test_prompt_error_keeps_message(
-        self, name: str, args: dict[str, str], message: str
+        self, name: str, args: dict[str, str], message: str, code: int, mode: str
     ) -> None:
         from mcp import Client, MCPError
 
-        async with Client(self._server(), mode="legacy") as client:
+        async with Client(self._server(), mode=mode) as client:  # type: ignore[arg-type]
             with pytest.raises(MCPError) as exc_info:
                 await client.get_prompt(name, args)
         assert exc_info.value.message == message
+        assert exc_info.value.code == code
+
+    @pytest.mark.anyio
+    async def test_prompt_crash_is_logged_with_traceback(self, caplog) -> None:
+        from mcp import Client, MCPError
+
+        caplog.set_level("ERROR")
+        async with Client(self._server(), mode="auto") as client:
+            with pytest.raises(MCPError):
+                await client.get_prompt("crash_prompt", {})
+        record = next(r for r in caplog.records if "crash_prompt" in r.getMessage())
+        assert record.levelname == "ERROR"
+        assert record.exc_info is not None and isinstance(record.exc_info[1], RuntimeError)
 
 
 class TestToolCallLogging:

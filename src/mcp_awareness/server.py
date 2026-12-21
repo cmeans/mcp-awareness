@@ -39,10 +39,18 @@ from collections.abc import Iterable
 from datetime import datetime, timezone
 from typing import Any, Literal
 
+from mcp import MCPError
 from mcp.server.lowlevel.helper_types import ReadResourceContents
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import UnexpectedResourceError, UnexpectedToolError
-from mcp.types import CallToolResult, GetPromptResult, Icon, InputRequiredResult
+from mcp.types import (
+    INTERNAL_ERROR,
+    INVALID_PARAMS,
+    CallToolResult,
+    GetPromptResult,
+    Icon,
+    InputRequiredResult,
+)
 
 from . import __version__
 from .embeddings import (
@@ -518,8 +526,9 @@ class _AwarenessMCP(MCPServer):
 
     For an unexpected exception in a tool, resource or prompt, mcp 2 tells the
     client only which one failed. Clients get the exception's message too, as
-    they did with mcp 1.x. Errors stay of the same type, so the SDK still logs
-    them with their traceback.
+    they did with mcp 1.x. Tool and resource errors stay of the same type, so
+    the SDK still logs them with their traceback; prompt errors become
+    ``MCPError`` (see ``get_prompt``) and are logged here.
     """
 
     async def call_tool(
@@ -548,12 +557,20 @@ class _AwarenessMCP(MCPServer):
         try:
             return await super().get_prompt(name, arguments, context)
         except ValueError as exc:
-            # A prompt that raises reaches here as ValueError("Error rendering prompt
-            # <name>"), caused by one with that text, caused by the original error.
-            rendering = exc.__cause__
-            if rendering is None or rendering.__cause__ is None:
+            # Raised as MCPError, the only error mcp 2 passes to clients of both
+            # protocol versions: a plain one reaches 2026-07-28 clients as just
+            # "Internal server error".
+            inner = exc.__cause__
+            if inner is None:
                 raise
-            raise ValueError(_with_cause(str(rendering), rendering)) from rendering.__cause__
+            if inner.__cause__ is None:
+                # An unknown prompt or missing arguments: the request's fault.
+                raise MCPError(INVALID_PARAMS, str(exc)) from exc
+            # A prompt that raised reaches here as ValueError("Error rendering prompt
+            # <name>"), caused by one with that text, caused by the original error.
+            # MCPError isn't logged as a crash, so log it here, with its traceback.
+            logger.error("Error getting prompt %s", name, exc_info=inner.__cause__)
+            raise MCPError(INTERNAL_ERROR, _with_cause(str(inner), inner)) from inner.__cause__
 
     def _record_tool_call(self, name: str, arguments: dict[str, Any]) -> None:
         try:
