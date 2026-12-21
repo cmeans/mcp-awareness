@@ -3852,3 +3852,126 @@ def test_tool_call_cleanup_logs_errors(store, caplog):
         "Tool-call cleanup failed" in r.getMessage() and "test error" in r.getMessage()
         for r in caplog.records
     )
+
+
+# ------------------------------------------------------------------
+# upsert_by_logical_key: fields the stored entry didn't have (#502)
+# and entries of another type (#460)
+# ------------------------------------------------------------------
+
+
+def _make_note_entry(logical_key: str, data: dict) -> Entry:
+    return Entry(
+        id=make_id(),
+        type=EntryType.NOTE,
+        source="test",
+        tags=[],
+        created=now_utc(),
+        data={"learned_from": "test", **data},
+        logical_key=logical_key,
+    )
+
+
+def test_upsert_by_logical_key_adds_content_to_note_without_it(store):
+    """#502: content and content_type a note didn't have are saved and logged as None."""
+    first = _make_note_entry("lk-absent", {"description": "d"})
+    store.upsert_by_logical_key(TEST_OWNER, "test", "lk-absent", first)
+
+    second = _make_note_entry(
+        "lk-absent", {"description": "d", "content": "NEW CONTENT", "content_type": "text/plain"}
+    )
+    result, created = store.upsert_by_logical_key(TEST_OWNER, "test", "lk-absent", second)
+    assert created is False
+    assert result.id == first.id
+
+    saved = store.get_entry_by_id(TEST_OWNER, first.id)
+    assert saved.data["content"] == "NEW CONTENT"
+    assert saved.data["content_type"] == "text/plain"
+    assert saved.updated is not None
+    assert len(saved.data["changelog"]) == 1
+    assert saved.data["changelog"][0]["changed"] == {"content": None, "content_type": None}
+
+
+def test_upsert_by_logical_key_adds_only_content_type(store):
+    """#502: a content_type alone, on a note that had content but no type, is saved."""
+    first = _make_note_entry("lk-ctype", {"description": "d", "content": "c"})
+    store.upsert_by_logical_key(TEST_OWNER, "test", "lk-ctype", first)
+
+    second = _make_note_entry(
+        "lk-ctype", {"description": "d", "content": "c", "content_type": "text/markdown"}
+    )
+    store.upsert_by_logical_key(TEST_OWNER, "test", "lk-ctype", second)
+
+    saved = store.get_entry_by_id(TEST_OWNER, first.id)
+    assert saved.data["content_type"] == "text/markdown"
+    assert saved.data["changelog"][0]["changed"] == {"content_type": None}
+
+
+def test_upsert_by_logical_key_adds_first_schema_version_to_record(store):
+    """#502: a record stored without schema_version gets the one an upsert names."""
+    first = _make_record_entry("rec-nover", "s:test", "1.0.0", {"a": 1})
+    del first.data["schema_version"]
+    store.add(TEST_OWNER, first)
+
+    second = _make_record_entry("rec-nover", "s:test", "1.0.0", {"a": 1})
+    _, created = store.upsert_by_logical_key(TEST_OWNER, "test", "rec-nover", second)
+    assert created is False
+
+    saved = store.get_entry_by_id(TEST_OWNER, first.id)
+    assert saved.data["schema_version"] == "1.0.0"
+    assert saved.data["changelog"][0]["changed"] == {"schema_version": None}
+
+
+def test_upsert_by_logical_key_unchanged_absent_field_writes_nothing(store):
+    """A repeat upsert that still leaves a field out doesn't add a changelog row."""
+    first = _make_note_entry("lk-same", {"description": "d"})
+    store.upsert_by_logical_key(TEST_OWNER, "test", "lk-same", first)
+    store.upsert_by_logical_key(
+        TEST_OWNER, "test", "lk-same", _make_note_entry("lk-same", {"description": "d"})
+    )
+
+    saved = store.get_entry_by_id(TEST_OWNER, first.id)
+    assert "changelog" not in saved.data
+    assert "content" not in saved.data
+
+
+def test_upsert_by_logical_key_note_onto_record_is_refused(store):
+    """#460: a note can't overwrite a record that shares its source and logical_key."""
+    from mcp_awareness.validation import EntryTypeMismatchError
+
+    record = _make_record_entry("shared-key", "s:test", "1.0.0", {"a": 1})
+    store.add(TEST_OWNER, record)
+
+    note = _make_note_entry("shared-key", {"description": "note", "content": "text"})
+    with pytest.raises(EntryTypeMismatchError) as excinfo:
+        store.upsert_by_logical_key(TEST_OWNER, "test", "shared-key", note)
+    assert excinfo.value.entry_id == record.id
+    assert excinfo.value.entry_type == "record"
+    assert excinfo.value.requested_type == "note"
+
+    saved = store.get_entry_by_id(TEST_OWNER, record.id)
+    assert saved.type == EntryType.RECORD
+    assert saved.data["content"] == {"a": 1}
+    assert saved.data["description"] == "test record"
+    assert "changelog" not in saved.data
+
+
+def test_upsert_by_logical_key_record_onto_note_is_refused(store):
+    """#460: a record can't overwrite a note that shares its source and logical_key."""
+    from mcp_awareness.validation import EntryTypeMismatchError
+
+    note = _make_note_entry("shared-key-2", {"description": "note", "content": "text"})
+    store.upsert_by_logical_key(TEST_OWNER, "test", "shared-key-2", note)
+
+    record = _make_record_entry("shared-key-2", "s:test", "1.0.0", {"a": 1})
+    with pytest.raises(EntryTypeMismatchError) as excinfo:
+        store.upsert_by_logical_key(TEST_OWNER, "test", "shared-key-2", record)
+    assert excinfo.value.entry_id == note.id
+    assert excinfo.value.entry_type == "note"
+    assert excinfo.value.requested_type == "record"
+
+    saved = store.get_entry_by_id(TEST_OWNER, note.id)
+    assert saved.type == EntryType.NOTE
+    assert saved.data["content"] == "text"
+    assert "schema_ref" not in saved.data
+    assert "changelog" not in saved.data

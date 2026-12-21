@@ -35,7 +35,7 @@ import math
 import threading
 import time
 from datetime import timedelta
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, NoReturn
 
 from . import server as _srv
 from .collator import generate_briefing
@@ -61,6 +61,7 @@ from .language import (
     resolve_language,
 )
 from .schema import Entry, EntryType, make_id, now_utc, to_iso
+from .validation import EntryTypeMismatchError
 
 logger = logging.getLogger(__name__)
 
@@ -468,6 +469,27 @@ async def learn_pattern(
     return json.dumps({"status": "ok", "id": entry.id})
 
 
+# The tool that updates each type of entry by logical_key, for type_mismatch hints.
+_UPSERT_TOOL_FOR_TYPE = {"note": "remember", "record": "create_record"}
+
+
+def _type_mismatch_error(e: EntryTypeMismatchError, source: str, logical_key: str) -> NoReturn:
+    """Translate an EntryTypeMismatchError into a structured type_mismatch error."""
+    tool = _UPSERT_TOOL_FOR_TYPE.get(e.entry_type)
+    hint = f"use {tool} to update it, or" if tool else "use"
+    _error_response(
+        "type_mismatch",
+        (
+            f"Entry {source}/{logical_key} is a {e.entry_type}, so a {e.requested_type}"
+            f" can't overwrite it; {hint} a different logical_key"
+        ),
+        retryable=False,
+        entry_id=e.entry_id,
+        entry_type=e.entry_type,
+        requested_type=e.requested_type,
+    )
+
+
 @_srv.mcp.tool()
 @_timed
 async def remember(
@@ -491,7 +513,9 @@ async def remember(
     logical_key is an optional identifier for upsert behavior — if a note with the
     same source + logical_key exists, it will be updated in place (with changelog
     tracking) instead of creating a duplicate. Use for living documents like
-    project status notes.
+    project status notes. If that source + logical_key belongs to another type
+    of entry (a record, say), nothing is written and a type_mismatch error
+    names the entry and its type.
 
     Returns:
         JSON: {"status": "ok", "id": "<uuid>"} for normal calls.
@@ -529,9 +553,12 @@ async def remember(
         language=resolved_lang,
     )
     if logical_key:
-        result, created = _srv.store.upsert_by_logical_key(
-            _srv._owner_id(), source, logical_key, entry
-        )
+        try:
+            result, created = _srv.store.upsert_by_logical_key(
+                _srv._owner_id(), source, logical_key, entry
+            )
+        except EntryTypeMismatchError as e:
+            _type_mismatch_error(e, source, logical_key)
         _srv._generate_embedding(result)
         action = "created" if created else "updated"
         return json.dumps({"status": "ok", "id": result.id, "action": action})
@@ -665,7 +692,9 @@ async def create_record(
     — same logical_key means update in place with changelog. An upsert may
     name a different schema_version: the content is validated against it,
     the record stores it, and the changelog keeps the old one. It can't
-    change schema_ref (schema_ref_mismatch error).
+    change schema_ref (schema_ref_mismatch error), and it can't overwrite
+    another type of entry, such as a note, with the same source + logical_key
+    (type_mismatch error).
 
     Returns:
         JSON: {"status": "ok", "id": "<uuid>", "action": "created" | "updated"}
@@ -763,6 +792,8 @@ async def create_record(
             schema_ref=e.schema_ref,
             requested_schema_ref=e.requested_schema_ref,
         )
+    except EntryTypeMismatchError as e:
+        _type_mismatch_error(e, source, logical_key)
     _srv._generate_embedding(saved)
     action = "created" if created else "updated"
     return json.dumps({"status": "ok", "id": saved.id, "action": action})

@@ -179,8 +179,11 @@ class Store(Protocol):
     ) -> tuple[Entry, bool]:
         """Upsert by source + logical_key. Returns (entry, created).
 
-        For records, the schema_version is replaced like any other changed
-        field; a different schema_ref raises SchemaRefMismatchError.
+        Changed fields are replaced and their old values logged in the
+        changelog (None for a field the entry didn't have). For records, the
+        schema_version is replaced like any other changed field; a different
+        schema_ref raises SchemaRefMismatchError. An existing entry of another
+        type raises EntryTypeMismatchError.
         """
         ...
 

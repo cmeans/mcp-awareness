@@ -54,7 +54,7 @@ The UNIQUE constraint is on `canonical_email`, not `email`. Users see and use th
 | `deleted` | TIMESTAMPTZ | Yes | Timestamp of soft deletion. `NULL` means active. Non-null means trashed — recoverable for 30 days, then auto-purged. |
 | `tags` | JSONB | No | Array of strings (e.g., `["infra", "nas", "docker"]`). Used for filtering, suppression matching, and knowledge retrieval. Default: `[]`. |
 | `data` | JSONB | No | Object with type-specific fields. Structure depends on `type` — see below. Default: `{}`. |
-| `logical_key` | TEXT | Yes | Optional key for upsert deduplication. Unique within a source. |
+| `logical_key` | TEXT | Yes | Optional key for upsert deduplication. Unique within a source, across types: an upsert onto an entry of another type is rejected with `type_mismatch`. |
 
 ### Indexes
 
