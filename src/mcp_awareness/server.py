@@ -312,7 +312,19 @@ _health_retry_lock = threading.Lock()
 _health_unwritten: dict[str, float] = {}
 # The status this process found when it first wrote one; only the writer uses it.
 _health_seed: dict[str, Any] | None = None
+# component -> time.monotonic() after which a failure raises its alert again.
+_health_reassert_at: dict[str, float] = {}
 _health_pool = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="health")
+
+
+def _drop_queued_health_writes() -> None:
+    """At exit, drop writes still waiting: with the database down, each could wait."""
+    _health_pool.shutdown(wait=False, cancel_futures=True)
+
+
+# Registered after concurrent.futures' own exit hook, so it runs first (see
+# _drop_queued_tool_calls).
+threading._register_atexit(_drop_queued_health_writes)  # type: ignore[attr-defined]
 
 
 def _failure_reason(exc: BaseException) -> str:
@@ -358,17 +370,25 @@ def _health_submit(components: tuple[str, ...], news: bool) -> None:
 
 
 def _health_failed(component: str, exc: BaseException, owner_id: str = "") -> None:
-    """Note that a component fails. Writes only if it worked, or wasn't known, before."""
+    """Note that a component fails. Writes if it worked, or wasn't known, before.
+
+    While it keeps failing, its alert is raised again at most every
+    _HEALTH_STATUS_INTERVAL: another process that finds it working resolves it.
+    """
     with _health_lock:
         if component == "index_check":
             _index_failing.add(owner_id)
+        now = time.monotonic()
         news = _health.get(component, {}).get("state") != "failing"
+        again = not news and now >= _health_reassert_at.get(component, 0.0)
         if news:
             state = {"state": "failing", "since": to_iso(now_utc()), "error": _failure_reason(exc)}
             if component == "embeddings":
                 state["model"] = _get_embedding_provider().model_name
             _health[component] = state
-        _health_submit((component,), news)
+        if news or again:
+            _health_reassert_at[component] = now + _HEALTH_STATUS_INTERVAL
+        _health_submit((component,), news or again)
 
 
 def _health_ok(component: str, checked: bool = False, owner_id: str = "") -> None:
@@ -426,8 +446,8 @@ def _write_health(components: tuple[str, ...], snapshot: dict[str, Any]) -> None
     """Raise or resolve components' alerts, then write the status. Runs in _health_pool.
 
     Never takes _health_lock: tests run it inline, while that lock is held. Its own
-    failures are logged and go no further, and the components are written again
-    at their next change after _HEALTH_RETRY.
+    failures are logged and go no further. The components are written again at
+    their next event, a failure or a success, once _HEALTH_RETRY has passed.
     """
     try:
         active: list[Entry] | None = None

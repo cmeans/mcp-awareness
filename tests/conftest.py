@@ -56,6 +56,7 @@ def _no_server_health_writes(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(server_mod, "_index_failing", set())
     monkeypatch.setattr(server_mod, "_health_unwritten", {})
     monkeypatch.setattr(server_mod, "_health_seed", None)
+    monkeypatch.setattr(server_mod, "_health_reassert_at", {})
 
 
 @pytest.fixture(scope="session")

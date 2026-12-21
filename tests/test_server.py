@@ -6172,7 +6172,8 @@ class TestServerHealth:
     async def test_failing_write_goes_no_further(
         self, provider, writes, monkeypatch, caplog
     ) -> None:
-        """It's tried again at the next failure a minute or more later, not at every one."""
+        """It's tried again at the next failure or success a minute or more later, not at
+        every one."""
         clock = [1000.0]
         monkeypatch.setattr(server_mod, "time", SimpleNamespace(monotonic=lambda: clock[0]))
         s = _store()
@@ -6220,6 +6221,50 @@ class TestServerHealth:
         clock[0] += server_mod._HEALTH_RETRY
         await self._save()
         assert self._alerts() == []
+
+    @pytest.mark.anyio
+    async def test_reraised_when_another_process_resolves_it(
+        self, provider, writes, monkeypatch
+    ) -> None:
+        """Process B finds embeddings working while process A's still fail."""
+        clock = [1000.0]
+        monkeypatch.setattr(server_mod, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+        names = ("_health", "_index_failing", "_health_unwritten", "_health_reassert_at")
+        a = {n: getattr(server_mod, n) for n in names}
+        provider.up = False
+        await self._save()  # A raises the alert
+        for n in names:
+            monkeypatch.setattr(server_mod, n, type(a[n])())
+        monkeypatch.setattr(server_mod, "_health_seed", None)
+        provider.up = True
+        await self._save()  # B resolves it
+        assert self._alerts() == []
+        for n in names:
+            monkeypatch.setattr(server_mod, n, a[n])
+        provider.up = False
+        writes.clear()
+        clock[0] += server_mod._HEALTH_STATUS_INTERVAL - 1
+        await self._save()  # A, within the interval: nothing
+        assert writes == []
+        clock[0] += 1
+        await self._save()  # A raises it again
+        assert [x.data["alert_id"] for x in self._alerts()] == ["embedding-provider"]
+        assert self._status()["metrics"]["embeddings"] == "failing"
+        assert writes == ["embedding-provider", "status"]
+
+    def test_exit_hook_cancels_queued_writes(self, monkeypatch) -> None:
+        """The exit hook shuts the pool down and cancels writes not yet started."""
+        import concurrent.futures
+
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        gate = threading.Event()
+        pool.submit(gate.wait, 10)
+        queued = pool.submit(lambda: None)
+        monkeypatch.setattr(server_mod, "_health_pool", pool)
+        server_mod._drop_queued_health_writes()
+        gate.set()
+        assert queued.cancelled()
+        pool.shutdown()
 
     def test_shutdown_drops_the_write(self, provider, monkeypatch) -> None:
         def closed(*args: Any) -> Any:
