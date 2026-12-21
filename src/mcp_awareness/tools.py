@@ -29,8 +29,10 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextlib
 import json
 import logging
+import math
 import threading
 import time
 from datetime import timedelta
@@ -838,6 +840,14 @@ async def create_record(
     return json.dumps({"status": "ok", "id": saved.id, "action": action})
 
 
+def _finite_number(text: str) -> float:
+    """Parse a JSON number, refusing NaN and infinite ones, which Postgres can't store."""
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError(f"{text} is not a finite number")
+    return value
+
+
 @_srv.mcp.tool()
 @_timed
 async def update_entry(
@@ -851,7 +861,8 @@ async def update_entry(
 ) -> str:
     """Update an existing entry in place, preserving its ID and creation timestamp.
     Works on note, pattern, context, preference, intention and record entries.
-    Record content is re-validated against the record's pinned schema.
+    Record content is re-validated against the record's pinned schema. Text is
+    stored as text if the schema accepts it, and read as JSON if not.
     content is for notes, patterns, context and records: a preference's value
     is changed with set_preference, not here, and an intention's goal can't be
     changed (change its state with update_intention). Passing content for a
@@ -935,8 +946,21 @@ async def update_entry(
                     schema_version=_schema_version,
                     searched_owners=[_srv._owner_id(), "_system"],
                 )
-            _content_to_validate: Any = json.loads(content) if isinstance(content, str) else content
-            _errors = validate_record_content(_resolved.data["schema"], _content_to_validate)
+            _schema_body = _resolved.data["schema"]
+            _content_to_validate: Any = content
+            _errors = validate_record_content(_schema_body, content)
+            if _errors and isinstance(content, str):
+                # The schema doesn't take this text; a client may have sent JSON as text.
+                with contextlib.suppress(ValueError, RecursionError):
+                    _parsed = json.loads(
+                        content, parse_constant=_finite_number, parse_float=_finite_number
+                    )
+                    _parsed_errors = validate_record_content(_schema_body, _parsed)
+                    # Report the errors of whichever reading has the type the schema wants.
+                    if not any(
+                        e.get("validator") == "type" and e["path"] == "$" for e in _parsed_errors
+                    ):
+                        _content_to_validate, _errors = _parsed, _parsed_errors
             if _errors:
                 _truncated = _errors[-1].get("truncated") is True
                 _total_errors = _errors[-1]["total_errors"] if _truncated else len(_errors)
