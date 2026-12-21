@@ -3762,6 +3762,7 @@ class TestIndexUpkeep:
     @pytest.mark.anyio
     async def test_outage_is_logged_once_and_repaired(self, provider, monkeypatch, caplog) -> None:
         """Entries saved or changed during an outage are embedded afterwards (#447)."""
+        assert server_mod._CATCH_UP_RETRY == 60  # the docs say a minute
         clock = [1000.0]
         monkeypatch.setattr(server_mod, "time", SimpleNamespace(monotonic=lambda: clock[0]))
         self._due()
@@ -3871,6 +3872,22 @@ class TestIndexUpkeep:
             await self._save(d)
         assert self._unindexed() == {"odd"}
         assert not server_mod._embedding_down
+
+    @pytest.mark.anyio
+    async def test_hint_ends_an_outage(self, provider, caplog) -> None:
+        """A hint embedded once the provider is back clears the outage, without any write.
+
+        `search` also clears it after its own embed; `get_knowledge`'s hint
+        relies on the query embedding alone."""
+        provider.up = False
+        await self._save("a")
+        assert server_mod._embedding_down
+        provider.up = True
+        server_mod._query_retry_at = 0.0  # the retry wait is over
+        with caplog.at_level("INFO", logger=server_mod.logger.name):
+            await server_mod.get_knowledge(hint="a", limit=5)
+        assert not server_mod._embedding_down
+        assert "Embeddings are working again" in caplog.text
 
     @pytest.mark.anyio
     async def test_backfill_ends_an_outage(self, provider, caplog) -> None:
@@ -3993,6 +4010,39 @@ class TestIndexUpkeep:
         server_mod._catch_up_running = False
         server_mod._embedding_worked("two")
         assert runs == ["one", "two"]
+
+    def test_check_runs_at_most_hourly(self, provider, monkeypatch) -> None:
+        """Embeds a moment apart start one check, not one each (#470)."""
+        assert server_mod._CATCH_UP_INTERVAL == 3600  # the docs say hourly
+        clock = [1000.0]
+        monkeypatch.setattr(server_mod, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+        runs: list[str] = []
+        monkeypatch.setattr(server_mod, "_catch_up", runs.append)
+        self._due()
+        server_mod._embedding_worked(TEST_OWNER)
+        assert runs == [TEST_OWNER]
+        clock[0] += 1
+        server_mod._embedding_worked(TEST_OWNER)
+        clock[0] += server_mod._CATCH_UP_INTERVAL - 2
+        server_mod._embedding_worked(TEST_OWNER)
+        assert runs == [TEST_OWNER]
+        clock[0] += 1
+        server_mod._embedding_worked(TEST_OWNER)
+        assert runs == [TEST_OWNER, TEST_OWNER]
+
+    @pytest.mark.anyio
+    async def test_check_gets_past_a_page_of_failures(self, provider, monkeypatch) -> None:
+        """More failing entries than a page don't hide the good ones behind them (#470)."""
+        monkeypatch.setattr(server_mod, "_CATCH_UP_PAGE", 2)
+        provider.up = False
+        await self._save("good")  # oldest, so it comes after the failures
+        provider.up = True
+        for i in range(3):
+            await self._save(f"poison {i}")
+        server_mod._embedding_down = False
+        assert self._unindexed() == {"good", "poison 0", "poison 1", "poison 2"}
+        server_mod._run_catch_up(TEST_OWNER)
+        assert self._unindexed() == {"poison 0", "poison 1", "poison 2"}
 
     def test_check_covers_only_the_callers_entries(self, provider) -> None:
         for owner in (TEST_OWNER, "other-owner"):

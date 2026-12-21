@@ -208,7 +208,7 @@ The server is running on port 8420. Point any MCP client at `http://localhost:84
 | `AWARENESS_EMBEDDING_MODEL` | `granite-embedding:278m` | Ollama model name for embeddings. Must match the model pulled in the Ollama container. |
 | `AWARENESS_OLLAMA_URL` | `http://ollama:11434` | Ollama API endpoint. Default works with Docker Compose; change for external Ollama instances. |
 | `AWARENESS_EMBEDDING_DIMENSIONS` | `768` | Vector dimensions. Must match the model output. Only change if using a non-default model. |
-| `AWARENESS_SEARCH_MIN_SIMILARITY` | _(none)_ | Relevance cutoff for every `search` that doesn't pass its own `min_similarity`, per embedding model: `model=cutoff`, from 0 to 1, comma-separated. Without an entry for the current model, no cutoff is applied. Entries with no embedding are dropped, so run `backfill_embeddings` until `remaining` is 0 before setting it, or wait for the background check to finish. |
+| `AWARENESS_SEARCH_MIN_SIMILARITY` | _(none)_ | Relevance cutoff for every `search` that doesn't pass its own `min_similarity`, per embedding model: `model=cutoff`, from 0 to 1, comma-separated. Without an entry for the current model, no cutoff is applied. Entries with no embedding are dropped, so before setting it, call `backfill_embeddings` as each user until `remaining` is 0 (it covers only the caller's entries), or, with one user, wait for the background check to log `Repaired the search index: N entries embedded, M failed` ([deployment guide](docs/deployment-guide.md#optional-enable-semantic-search)). |
 
 #### Authentication (optional)
 
