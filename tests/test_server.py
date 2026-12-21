@@ -1806,6 +1806,24 @@ class TestGetStatsTool:
         assert _parse_tool_error(exc_info)["error"]["param"] == "since"
 
 
+class TestServerIdentity:
+    """What a client learns about the server when it connects (#492)."""
+
+    @pytest.mark.anyio
+    async def test_server_reports_its_own_version_and_icons(self) -> None:
+        from mcp import Client
+
+        from mcp_awareness import __version__
+
+        async with Client(server_mod.mcp, mode="legacy") as client:
+            info = client.server_info
+        assert info.name == "mcp-awareness"
+        assert info.version == __version__
+        assert info.website_url == "https://mcpawareness.com"
+        assert info.icons is not None and len(info.icons) == 6
+        assert {i.mime_type for i in info.icons} == {"image/svg+xml"}
+
+
 class TestErrorDetail:
     """Clients see each failure's message, as they did with mcp 1.x (#492).
 

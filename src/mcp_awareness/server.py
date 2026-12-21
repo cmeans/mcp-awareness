@@ -37,7 +37,6 @@ import threading
 import time
 from collections.abc import Iterable
 from datetime import datetime, timezone
-from importlib.metadata import version as _sdk_version
 from typing import Any, Literal
 
 from mcp.server.lowlevel.helper_types import ReadResourceContents
@@ -45,6 +44,7 @@ from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import UnexpectedResourceError, UnexpectedToolError
 from mcp.types import CallToolResult, GetPromptResult, Icon, InputRequiredResult
 
+from . import __version__
 from .embeddings import (
     EmbeddingProvider,
     compose_embedding_text,
@@ -579,8 +579,7 @@ _PUBLIC_URL = os.environ.get("AWARENESS_PUBLIC_URL", "")
 
 mcp = _AwarenessMCP(
     name="mcp-awareness",
-    # mcp 1.x reported its own version as the server's; mcp 2 reports none unless told.
-    version=_sdk_version("mcp"),
+    version=__version__,
     instructions=_INSTRUCTIONS,
     website_url="https://mcpawareness.com",
     icons=[

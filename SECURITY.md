@@ -46,7 +46,7 @@ If a report stalls past any of these windows without communication, please nudge
 
 ### Out-of-scope
 
-- **Third-party dependencies.** Report upstream (e.g., directly to the psycopg, FastMCP, or pgvector maintainers). The maintainer will track upstream advisories and ship version bumps, but the initial report should go to whoever owns the code.
+- **Third-party dependencies.** Report upstream (e.g., directly to the psycopg, MCP Python SDK, or pgvector maintainers). The maintainer will track upstream advisories and ship version bumps, but the initial report should go to whoever owns the code.
 - **Hosted instances at `mcpawareness.com` or operated by the maintainer.** That deployment is maintainer-operated; unauthorized testing against it is not covered by this policy. If you believe a vulnerability in the code affects the hosted instance, report it per the process above and the maintainer will coordinate any testing needed to confirm.
 - **Edge collector repositories** (e.g., `homelab-edge` and similar sibling repos). Each of those repositories has its own `SECURITY.md` and separate maintenance.
 - **Bugs unrelated to security** — functional bugs, feature requests, documentation typos, UX papercuts. File those as normal public issues.
