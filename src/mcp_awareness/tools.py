@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextlib
 import json
 import logging
 import threading
@@ -838,6 +839,11 @@ async def create_record(
     return json.dumps({"status": "ok", "id": saved.id, "action": action})
 
 
+def _not_json(name: str) -> None:
+    """Refuse NaN and Infinity, which Python's parser takes but Postgres doesn't."""
+    raise ValueError(f"{name} is not JSON")
+
+
 @_srv.mcp.tool()
 @_timed
 async def update_entry(
@@ -935,8 +941,20 @@ async def update_entry(
                     schema_version=_schema_version,
                     searched_owners=[_srv._owner_id(), "_system"],
                 )
-            _content_to_validate: Any = json.loads(content) if isinstance(content, str) else content
-            _errors = validate_record_content(_resolved.data["schema"], _content_to_validate)
+            _schema_body = _resolved.data["schema"]
+            _content_to_validate: Any = content
+            if isinstance(content, str):
+                # A client may send JSON as text. Anything else is the text itself.
+                with contextlib.suppress(ValueError, RecursionError):
+                    _content_to_validate = json.loads(content, parse_constant=_not_json)
+            _errors = validate_record_content(_schema_body, _content_to_validate)
+            # Text that also reads as JSON, such as "42", for a schema that wants text
+            if (
+                _errors
+                and isinstance(content, str)
+                and not validate_record_content(_schema_body, content)
+            ):
+                _content_to_validate, _errors = content, []
             if _errors:
                 _truncated = _errors[-1].get("truncated") is True
                 _total_errors = _errors[-1]["total_errors"] if _truncated else len(_errors)
