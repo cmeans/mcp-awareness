@@ -30,6 +30,7 @@ import os
 import socket
 import threading
 import time
+from typing import Any
 
 import httpx2
 import pytest
@@ -42,8 +43,21 @@ import pytest
 def _free_port() -> int:
     """Return an OS-assigned ephemeral port that is (momentarily) free."""
     with socket.socket() as s:
-        s.bind(("", 0))
+        s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
+
+
+def _drop_store(server_mod: Any) -> None:
+    """Forget the server's store and close its connection pool now.
+
+    Left to garbage collection, the old pool closes whenever the collector runs,
+    which can be inside a later test's server thread, and closing waits up to
+    5 s for the pool's workers: that test's request then times out.
+    """
+    old = server_mod._LazyStore._instance
+    server_mod._LazyStore._instance = None
+    if old is not None:
+        old._pool.close()
 
 
 def _wait_for_health(base_url: str, *, timeout: float = 5.0) -> None:
@@ -80,7 +94,7 @@ def _start_server(pg_dsn: str, port: int, mount_path: str = "") -> str:
 
     # Reset the _LazyStore so the next access creates a new store with the
     # current DATABASE_URL.
-    server_mod._LazyStore._instance = None
+    _drop_store(server_mod)
 
     importlib.reload(server_mod)
 
@@ -159,7 +173,7 @@ class TestSecretPathMiddleware:
 
         import mcp_awareness.server as server_mod
 
-        server_mod._LazyStore._instance = None
+        _drop_store(server_mod)
         importlib.reload(server_mod)
 
         t = threading.Thread(target=server_mod.main, daemon=True)
@@ -231,7 +245,7 @@ def _start_stateless_server(pg_dsn: str, port: int) -> str:
 
     import mcp_awareness.server as server_mod
 
-    server_mod._LazyStore._instance = None
+    _drop_store(server_mod)
     importlib.reload(server_mod)
 
     t = threading.Thread(target=server_mod.main, daemon=True)
@@ -247,6 +261,7 @@ def _cleanup_stateless_env() -> None:
     os.environ.pop("AWARENESS_STATELESS_HTTP", None)
     import mcp_awareness.server as server_mod
 
+    _drop_store(server_mod)
     importlib.reload(server_mod)
 
 
