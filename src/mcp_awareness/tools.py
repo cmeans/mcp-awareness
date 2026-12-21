@@ -813,8 +813,10 @@ async def update_entry(
     """Update an existing entry in place, preserving its ID and creation timestamp.
     Works on note, pattern, context, preference, intention and record entries.
     Record content is re-validated against the record's pinned schema.
-    A preference's value is changed with set_preference, not here. An
-    intention's goal can't be changed; change its state with update_intention.
+    content is for notes, patterns, context and records: a preference's value
+    is changed with set_preference, not here, and an intention's goal can't be
+    changed (change its state with update_intention). Passing content for a
+    preference or an intention returns an invalid_parameter error.
     These can't be updated: status, alert, suppression and schema. Report
     status or an alert again; for a suppression, delete_entry it, then
     suppress_alert again (suppress_alert adds a new one and the old stays
@@ -860,6 +862,27 @@ async def update_entry(
                 "Schemas cannot be updated. Register a new version instead.",
                 retryable=False,
             )
+        if _existing.type == _EntryType.PREFERENCE and content is not None:
+            _error_response(
+                "invalid_parameter",
+                "A preference has no content; its value is in 'value'.",
+                retryable=False,
+                param="content",
+                suggestion=(
+                    "Use set_preference(key, value, scope) to change a preference's value."
+                ),
+            )
+        if _existing.type == _EntryType.INTENTION and content is not None:
+            _error_response(
+                "invalid_parameter",
+                "An intention has no content; its text is its 'goal', which can't be changed.",
+                retryable=False,
+                param="content",
+                suggestion=(
+                    "Use update_intention(entry_id, state) to change an intention's state,"
+                    " or remind to create a new intention with a different goal."
+                ),
+            )
         if _existing.type == _EntryType.RECORD and content is not None:
             _schema_ref = _existing.data["schema_ref"]
             _schema_version = _existing.data["schema_version"]
@@ -900,7 +923,7 @@ async def update_entry(
             updates["content"] = _content_to_validate
     # --- end branching ---
     if content is not None and "content" not in updates:
-        # Non-record types (note/pattern/context/preference/intention) persist
+        # Non-record types (note/pattern/context) persist
         # content as a string; stringify non-string payloads for consistency.
         updates["content"] = content if isinstance(content, str) else json.dumps(content)
     result = _srv.store.update_entry(_srv._owner_id(), entry_id, updates)
