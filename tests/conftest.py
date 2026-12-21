@@ -21,7 +21,7 @@ from __future__ import annotations
 import os
 
 import pytest
-from testcontainers.postgres import PostgresContainer
+from testcontainers.community.postgres import PostgresContainer
 
 from mcp_awareness.postgres_store import PostgresStore
 

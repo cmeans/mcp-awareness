@@ -41,6 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The Docker image no longer includes pip**, whose bundled packages had known vulnerabilities. To add packages to an image built on this one, use `uv pip install --system`. ([#432](https://github.com/cmeans/mcp-awareness/pull/432))
 
 ### Maintenance
+- The JWKS cache tests make the cached keys stale directly instead of waiting out a 50 ms cache lifetime, which failed on slow CI runners. ([#494](https://github.com/cmeans/mcp-awareness/pull/494))
 - Refresh `uv.lock` to the newest versions at least 7 days old, so the first deploy that installs from the lockfile doesn't move production back to older versions. anyio stays at 4.14 until the mcp 2 upgrade, because 4.16 makes the server log a traceback whenever a client closes its session. ([#491](https://github.com/cmeans/mcp-awareness/pull/491))
 - The release checklist now audits the previous release's lockfile and main's for known vulnerabilities, and the Dependabot changelog workflow no longer has a security check that could never fire. ([#467](https://github.com/cmeans/mcp-awareness/pull/467))
 - CONTRIBUTING describes the pip-audit command CI runs, and how to fix a failure. ([#463](https://github.com/cmeans/mcp-awareness/pull/463))
@@ -54,6 +55,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI: a pull request can no longer change the label and QA checks that apply to it, and Dependabot's changelog job can't import code from the branch. ([#409](https://github.com/cmeans/mcp-awareness/pull/409), [#432](https://github.com/cmeans/mcp-awareness/pull/432))
 - CI: pull requests no longer get stuck on an outdated CI label, and the README's CI badge shows its status. ([#408](https://github.com/cmeans/mcp-awareness/pull/408), [#410](https://github.com/cmeans/mcp-awareness/pull/410))
 - Tests: the tenant isolation property tests no longer report a false leak, and the `get_sources` one now checks isolation. ([#439](https://github.com/cmeans/mcp-awareness/pull/439))
+- Tests: the two background embedding isolation tests can now fail if isolation is removed. ([#494](https://github.com/cmeans/mcp-awareness/pull/494))
+- Tests: a test now checks that the deprecated `semantic_search` alias passes `min_similarity` on to `search`. ([#494](https://github.com/cmeans/mcp-awareness/pull/494))
 
 ## [0.18.4] - 2026-04-27
 

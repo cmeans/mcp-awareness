@@ -3394,7 +3394,10 @@ class TestSemanticSearchTool:
 
     @pytest.mark.anyio
     async def test_search_zero_turns_the_cutoff_off(self, monkeypatch) -> None:
-        """min_similarity=0 drops nothing, not even an entry without an embedding."""
+        """min_similarity=0 drops nothing, not even an entry without an embedding.
+
+        Checked through the deprecated semantic_search alias too, which must
+        pass min_similarity on to search (#451)."""
         monkeypatch.setattr(server_mod, "_embedding_provider", self._mock_provider())
         monkeypatch.setattr(server_mod, "SEARCH_MIN_SIMILARITY", {"mock": 0.9})
         scored = self._add_scored([0.2])
@@ -3408,9 +3411,10 @@ class TestSemanticSearchTool:
             data={"description": "zzz"},
         )
         _store().add(TEST_OWNER, unscored)
-        page = json.loads(await server_mod.search(query="zzz", min_similarity=0))
-        assert {e["id"] for e in page["entries"]} == {*scored, unscored.id}
-        assert "gate" not in page
+        for search in (server_mod.search, server_mod.semantic_search):
+            page = json.loads(await search(query="zzz", min_similarity=0))
+            assert {e["id"] for e in page["entries"]} == {*scored, unscored.id}
+            assert "gate" not in page
 
     @pytest.mark.anyio
     @pytest.mark.parametrize("value", [-0.1, 1.5, float("nan")])
@@ -3447,6 +3451,36 @@ class TestSemanticSearchTool:
     @pytest.mark.anyio
     async def test_deprecated_semantic_search_delegates(self, monkeypatch) -> None:
         """The deprecated semantic_search alias delegates to search with all params."""
+        import inspect
+
+        from mcp_awareness import tools as tools_mod
+
+        # Every parameter gets a distinct non-default value, and search must
+        # receive each one unchanged (#451).
+        params = list(inspect.signature(server_mod.semantic_search).parameters)
+        sample: dict[str, Any] = {
+            "query": "q",
+            "source": "src",
+            "tags": ["t1", "t2"],
+            "entry_type": "note",
+            "since": "2026-01-01T00:00:00Z",
+            "until": "2026-02-01T00:00:00Z",
+            "limit": 7,
+            "mode": "list",
+            "language": "french",
+            "min_similarity": 0.42,
+        }
+        assert sorted(sample) == sorted(params), "add new semantic_search params to this test"
+        seen: dict[str, Any] = {}
+
+        async def fake_search(**kwargs: Any) -> str:
+            seen.update(kwargs)
+            return "{}"
+
+        with monkeypatch.context() as m:
+            m.setattr(tools_mod, "search", fake_search)
+            await server_mod.semantic_search(**sample)
+        assert seen == sample
 
         class MockProvider:
             model_name = "mock"

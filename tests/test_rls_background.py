@@ -284,6 +284,19 @@ class TestRLSBackgroundCleanup:
         assert len(rls_store.get_entries("bob", tags=["r2-cleanup"])) == 1
 
 
+def _bare_entry(source: str) -> Entry:
+    """Build a NOTE entry that will have no embedding."""
+    return Entry(
+        id=make_id(),
+        type=EntryType.NOTE,
+        source=source,
+        tags=[source],
+        created=now_utc(),
+        expires=None,
+        data={"description": "alice not embedded"},
+    )
+
+
 class TestRLSBackgroundEmbedding:
     """Embedding pool path (``upsert_embedding``) respects tenant isolation.
 
@@ -293,8 +306,9 @@ class TestRLSBackgroundEmbedding:
     """
 
     def test_upsert_embedding_respects_owner_isolation(self, rls_store: PostgresStore) -> None:
-        """An embedding upserted for alice is invisible to bob (embeddings
-        table has its own ``owner_isolation`` RLS policy)."""
+        """After an embedding is upserted for alice, bob never sees alice's
+        entries in the missing-embedding query, while alice still sees her
+        own entry that has no embedding."""
         alice_entry = Entry(
             id=make_id(),
             type=EntryType.NOTE,
@@ -305,6 +319,10 @@ class TestRLSBackgroundEmbedding:
             data={"description": "alice embedded"},
         )
         rls_store.add("alice", alice_entry)
+        # An entry of alice's with no embedding: the query below lists it, so
+        # only owner isolation keeps it from bob (#438).
+        alice_bare = _bare_entry("r2-embed")
+        rls_store.add("alice", alice_bare)
 
         rls_store.upsert_embedding(
             "alice",
@@ -321,9 +339,15 @@ class TestRLSBackgroundEmbedding:
         assert all(e.id != alice_entry.id for e in missing_for_alice), (
             "alice's embedding should have been recorded for her own entry."
         )
+        assert alice_bare.id in [e.id for e in missing_for_alice], (
+            "alice's entry without an embedding should be listed for her."
+        )
 
         missing_for_bob = rls_store.get_entries_without_embeddings(
             "bob", model="test-model", limit=10
+        )
+        assert alice_bare.id not in [e.id for e in missing_for_bob], (
+            "bob must not see alice's entry that has no embedding"
         )
         assert alice_entry.id not in [e.id for e in missing_for_bob], (
             "bob must not see alice's entry at all — not as a missing-embedding "
@@ -336,8 +360,9 @@ class TestRLSBackgroundEmbedding:
         """When ``upsert_embedding`` runs on a thread-pool worker (as
         ``server._embedding_pool`` invokes it), the worker sets its own RLS
         context inside its transaction — the main thread's context is not
-        inherited. This guards against a worker silently writing for the
-        wrong owner if Python's ``contextvars`` ever held a stale value."""
+        inherited. Afterwards, bob never sees alice's entries in the
+        missing-embedding query, while alice still sees her own entry that
+        has no embedding."""
         alice_entry = Entry(
             id=make_id(),
             type=EntryType.NOTE,
@@ -348,6 +373,10 @@ class TestRLSBackgroundEmbedding:
             data={"description": "alice embedded from worker"},
         )
         rls_store.add("alice", alice_entry)
+        # An entry of alice's with no embedding: the query below lists it, so
+        # only owner isolation keeps it from bob (#438).
+        alice_bare = _bare_entry("r2-embed-thread")
+        rls_store.add("alice", alice_bare)
 
         with ThreadPoolExecutor(max_workers=1, thread_name_prefix="r2-embed") as pool:
             future = pool.submit(
@@ -365,10 +394,12 @@ class TestRLSBackgroundEmbedding:
             "alice", model="test-model", limit=10
         )
         assert all(e.id != alice_entry.id for e in missing_for_alice)
+        assert alice_bare.id in [e.id for e in missing_for_alice]
 
         missing_for_bob = rls_store.get_entries_without_embeddings(
             "bob", model="test-model", limit=10
         )
+        assert alice_bare.id not in [e.id for e in missing_for_bob]
         assert alice_entry.id not in [e.id for e in missing_for_bob]
 
 
