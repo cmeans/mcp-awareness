@@ -29,7 +29,6 @@ from __future__ import annotations
 
 import concurrent.futures
 import logging
-import math
 import os
 import pathlib
 import re
@@ -57,6 +56,7 @@ from .embeddings import (
     EmbeddingProvider,
     compose_embedding_text,
     create_provider,
+    has_usable_length,
     should_embed,
     text_hash,
 )
@@ -579,7 +579,7 @@ def _embed_text(provider: EmbeddingProvider, text: str) -> list[float]:
             f"{provider.model_name} returned {len(vector)} values, but "
             f"AWARENESS_EMBEDDING_DIMENSIONS is {provider.dimensions}"
         )
-    if not all(math.isfinite(v) for v in vector) or not any(vector):
+    if not has_usable_length(vector):
         raise ValueError(f"{provider.model_name} returned an unusable embedding")
     return vector
 
