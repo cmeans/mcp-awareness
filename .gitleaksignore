@@ -11,3 +11,8 @@ d7d821b5bc2a49ff5d9d5662c8e89cb148c48ab2:docs/superpowers/plans/2026-04-02-zero-
 d7d821b5bc2a49ff5d9d5662c8e89cb148c48ab2:docs/superpowers/plans/2026-04-02-zero-downtime-deployment.md:curl-auth-user:438
 docs/superpowers/plans/2026-04-02-zero-downtime-deployment.md:curl-auth-user:207
 docs/superpowers/plans/2026-04-02-zero-downtime-deployment.md:curl-auth-user:482
+
+# A fake JWT signing key in a test (PR #522), since replaced by an expression
+# gitleaks doesn't flag. Only the two commits that had it are listed.
+489b7ae0d48dd19a8f5ea5c029f6fe8012b7c1b7:tests/test_health.py:generic-api-key:538
+037c5f3eb521a828ead2c338c157e6c5b0463f2e:tests/test_health.py:generic-api-key:684

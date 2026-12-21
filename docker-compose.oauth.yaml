@@ -55,7 +55,9 @@ services:
           cpus: '0.1'
           memory: 64M
     healthcheck:
-      test: ["CMD", "python", "-c", "import socket; s = socket.create_connection(('localhost', 8421), timeout=2); s.close()"]
+      # Liveness (/livez), not readiness (/health): a database outage mustn't mark the
+      # server unhealthy and get it restarted; /health reports that instead.
+      test: ["CMD", "python", "-c", "import os, urllib.request; urllib.request.urlopen('http://localhost:8421' + os.environ.get('AWARENESS_MOUNT_PATH', '').rstrip('/') + '/livez', timeout=2)"]
       interval: 10s
       timeout: 10s
       retries: 3

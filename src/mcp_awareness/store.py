@@ -432,3 +432,10 @@ class Store(Protocol):
     def clear(self, owner_id: str) -> None:
         """Delete all entries, reads, actions, embeddings, and tool calls for an owner."""
         ...
+
+    def ping(self, timeout: float) -> None:
+        """Run a trivial query; raise if the database can't answer.
+
+        Waits at most ``timeout`` seconds for a connection from the pool.
+        """
+        ...

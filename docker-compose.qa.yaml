@@ -5,6 +5,7 @@
 #
 # MCP endpoint: http://localhost:8421/mcp
 # Health check:  curl -s http://localhost:8421/health | python3 -m json.tool
+# Liveness:      curl -s http://localhost:8421/livez
 #
 # Test via Claude Code:
 #   claude -p "<prompt>" \
@@ -43,7 +44,9 @@ services:
           cpus: '0.25'
           memory: 128M
     healthcheck:
-      test: ["CMD", "python", "-c", "import socket; s = socket.create_connection(('localhost', 8420), timeout=2); s.close()"]
+      # Liveness (/livez), not readiness (/health): a database outage mustn't mark the
+      # server unhealthy and get it restarted; /health reports that instead.
+      test: ["CMD", "python", "-c", "import os, urllib.request; urllib.request.urlopen('http://localhost:8420' + os.environ.get('AWARENESS_MOUNT_PATH', '').rstrip('/') + '/livez', timeout=2)"]
       interval: 10s
       timeout: 10s
       retries: 3

@@ -6119,6 +6119,21 @@ class TestServerHealth:
         assert briefing["sources"][server_mod.HEALTH_SOURCE]["status"] == "warning"
 
     @pytest.mark.anyio
+    async def test_alert_names_the_new_cause(self, provider, writes) -> None:
+        """An outage whose cause changes updates its alert at once, and only once."""
+        provider.up = False
+        await self._save()
+        exc = server_mod._ProviderBroken(f"{server_mod._SAVING_FAILS}: X")
+        exc.__cause__ = RuntimeError("x")
+        writes.clear()
+        for _ in range(2):
+            server_mod._health_failed("embeddings", exc)
+        assert writes == ["embedding-provider", "status"]
+        [alert] = self._alerts()
+        assert server_mod._SAVE_REFUSED in alert.data["message"]
+        assert "the provider is unavailable" not in alert.data["message"]
+
+    @pytest.mark.anyio
     async def test_repeated_failures_write_nothing(self, provider, writes) -> None:
         provider.up = False
         for i in range(5):

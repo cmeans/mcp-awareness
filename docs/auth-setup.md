@@ -209,7 +209,7 @@ Awareness is an **OAuth 2.1 resource server** — it validates tokens but doesn'
 
 - **Dual OAuth chain**: Claude Desktop/Code authenticates to Anthropic, then Anthropic's MCP client authenticates to awareness. Either session can expire independently. If tools stop responding mid-conversation, the break may be on Anthropic's side, not yours.
 - **Token expiry**: Claude Code's own OAuth tokens expire within 2-4 hours of extended use. This is a known upstream issue, not an awareness bug.
-- **Server health**: `/health` is always unauthenticated — use it to verify the server is up independently of auth state.
+- **Server health**: `/health` and `/livez` are always unauthenticated, under the secret path too when `AWARENESS_MOUNT_PATH` is set — use them to verify the server is up independently of auth state. See [Health checks](deployment-guide.md#health-checks).
 
 ---
 

@@ -415,7 +415,7 @@ If you believe you've found a security issue in `mcp-awareness`, please do **not
 - JWT authentication with per-user owner isolation, OAuth 2.1 resource server (provider-agnostic JWKS validation), and Postgres RLS defense-in-depth
 - Secret path auth + Cloudflare WAF for edge-level access control
 - Docker Compose with Postgres, optional Ollama, named Cloudflare Tunnel, or ephemeral quick tunnel
-- Request timing instrumentation and `/health` endpoint
+- Request timing instrumentation, a `/health` endpoint that checks Postgres and the embedding provider (503 when the database is down), and a `/livez` liveness endpoint
 - Comprehensive test suite (all against real Postgres + Ollama in CI), strict type checking, CI pipeline with coverage, QA gate
 
 ### Backups
