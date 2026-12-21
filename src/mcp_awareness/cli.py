@@ -23,7 +23,7 @@ import getpass
 import json
 import os
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 # ---------------------------------------------------------------------------
@@ -104,7 +104,7 @@ def token_main() -> None:
 
     # Parse expiry
     duration = _parse_duration(args.expires)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     payload = {
         "sub": args.user,
         "iat": now,
@@ -131,7 +131,7 @@ def _user_add(dsn: str, args: argparse.Namespace) -> None:
     if args.phone:
         phone = _validate_phone(args.phone)
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     with psycopg.connect(dsn) as conn, conn.cursor() as cur:
         cur.execute(
             """
@@ -228,7 +228,7 @@ def _user_set_password(dsn: str, args: argparse.Namespace) -> None:
 
     ph = PasswordHasher(time_cost=3)
     hashed = ph.hash(password)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     with psycopg.connect(dsn) as conn, conn.cursor() as cur:
         cur.execute(
             "UPDATE users SET password_hash = %s, updated = %s WHERE id = %s AND deleted IS NULL",

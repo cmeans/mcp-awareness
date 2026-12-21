@@ -444,7 +444,7 @@ The NAS health daemon is one **source provider** for the awareness service.
 - **Synology DS1618+** (DSM 7.x) — seedbox
 - **Proxmox host** — secondary target (future)
 - **Docker containers** on the NAS
-- **Python 3.10+**
+- **Python 3.11+**
 
 ### Seedbox Baseline Awareness
 

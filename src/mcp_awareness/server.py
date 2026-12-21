@@ -36,7 +36,7 @@ import re
 import threading
 import time
 from collections.abc import Iterable
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from mcp import MCPError
@@ -737,7 +737,7 @@ def _health_response() -> dict[str, Any]:
     result: dict[str, Any] = {
         "status": "ok",
         "uptime_sec": round(time.monotonic() - _start_time, 1),
-        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "timestamp": datetime.now(UTC).isoformat(),
         "transport": TRANSPORT,
     }
     if _oauth_proxy is not None:

@@ -19,6 +19,7 @@
 import concurrent.futures
 import threading
 import time
+from datetime import UTC
 
 import pytest
 
@@ -106,10 +107,10 @@ def test_resolved_alert_not_active(store):
 
 def test_expired_alert_not_active(store):
     """Expired alerts are excluded from get_active_alerts."""
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
 
-    past = datetime.now(timezone.utc) - timedelta(hours=1)
-    future = datetime.now(timezone.utc) + timedelta(hours=1)
+    past = datetime.now(UTC) - timedelta(hours=1)
+    future = datetime.now(UTC) + timedelta(hours=1)
 
     # Expired alert — should not appear
     expired_alert = Entry(
@@ -223,9 +224,9 @@ def test_get_patterns_filtered_by_source(store):
 
 
 def test_suppressions(store):
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     expires = now + timedelta(hours=1)
     entry = Entry(
         id=make_id(),
@@ -247,9 +248,9 @@ def test_suppressions(store):
 
 
 def test_global_suppression_matches_any_source(store):
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     expires = now + timedelta(hours=1)
     entry = Entry(
         id=make_id(),
@@ -282,10 +283,10 @@ def _opt_in_cleanup(store, owner_id: str) -> None:
 
 
 def test_expired_entries_cleaned_when_opted_in(store):
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
 
     _opt_in_cleanup(store, TEST_OWNER)
-    past = datetime.now(timezone.utc) - timedelta(hours=1)
+    past = datetime.now(UTC) - timedelta(hours=1)
     entry = Entry(
         id=make_id(),
         type=EntryType.SUPPRESSION,
@@ -303,9 +304,9 @@ def test_expired_entries_cleaned_when_opted_in(store):
 
 def test_expired_entries_kept_when_not_opted_in(store):
     """Without auto_cleanup preference, expired entries are retained."""
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
 
-    past = datetime.now(timezone.utc) - timedelta(hours=1)
+    past = datetime.now(UTC) - timedelta(hours=1)
     entry = Entry(
         id=make_id(),
         type=EntryType.SUPPRESSION,
@@ -559,10 +560,10 @@ def test_clear_isolates_owners(store):
 
 def test_cleanup_only_affects_opted_in_owners(store):
     """_do_cleanup() only deletes expired entries for opted-in owners."""
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
 
     other_owner = "other-owner"
-    past = datetime.now(timezone.utc) - timedelta(hours=1)
+    past = datetime.now(UTC) - timedelta(hours=1)
     for owner in (TEST_OWNER, other_owner):
         entry = Entry(
             id=make_id(),
@@ -937,11 +938,11 @@ def test_restore_by_tags_empty(store):
 
 def test_get_knowledge_since(store):
     """since param filters by updated timestamp."""
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
 
-    old = datetime.now(timezone.utc) - timedelta(hours=2)
-    recent = datetime.now(timezone.utc) - timedelta(minutes=5)
-    cutoff = datetime.now(timezone.utc) - timedelta(hours=1)
+    old = datetime.now(UTC) - timedelta(hours=2)
+    recent = datetime.now(UTC) - timedelta(minutes=5)
+    cutoff = datetime.now(UTC) - timedelta(hours=1)
 
     store.add(
         TEST_OWNER,
@@ -976,11 +977,11 @@ def test_get_knowledge_since(store):
 
 def test_get_entries_since(store):
     """since param works on get_entries."""
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
 
-    old = datetime.now(timezone.utc) - timedelta(hours=2)
-    recent = datetime.now(timezone.utc)
-    cutoff = datetime.now(timezone.utc) - timedelta(hours=1)
+    old = datetime.now(UTC) - timedelta(hours=2)
+    recent = datetime.now(UTC)
+    cutoff = datetime.now(UTC) - timedelta(hours=1)
 
     store.add(
         TEST_OWNER,
@@ -1011,10 +1012,10 @@ def test_get_entries_since(store):
 
 def test_get_active_alerts_since(store):
     """since param works on get_active_alerts."""
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
 
-    old = datetime.now(timezone.utc) - timedelta(hours=2)
-    cutoff = datetime.now(timezone.utc) - timedelta(hours=1)
+    old = datetime.now(UTC) - timedelta(hours=2)
+    cutoff = datetime.now(UTC) - timedelta(hours=1)
 
     store.upsert_alert(
         TEST_OWNER,
@@ -1043,10 +1044,10 @@ def test_get_active_alerts_since(store):
 
 def test_get_deleted_since(store):
     """since param works on get_deleted."""
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
 
-    old = datetime.now(timezone.utc) - timedelta(hours=2)
-    cutoff = datetime.now(timezone.utc) - timedelta(hours=1)
+    old = datetime.now(UTC) - timedelta(hours=2)
+    cutoff = datetime.now(UTC) - timedelta(hours=1)
 
     entry1 = store.add(
         TEST_OWNER,

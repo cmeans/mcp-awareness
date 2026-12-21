@@ -26,7 +26,7 @@ import threading
 import time
 import urllib.error
 from collections.abc import Iterator
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, ClassVar
 
@@ -2736,12 +2736,12 @@ class TestListModeAndSince:
 
     @pytest.mark.anyio
     async def test_get_knowledge_since(self) -> None:
-        from datetime import datetime, timedelta, timezone
+        from datetime import datetime, timedelta
 
         from mcp_awareness.schema import Entry, EntryType, make_id
 
         s = _store()
-        old = datetime.now(timezone.utc) - timedelta(hours=2)
+        old = datetime.now(UTC) - timedelta(hours=2)
         s.add(
             TEST_OWNER,
             Entry(
@@ -2761,12 +2761,12 @@ class TestListModeAndSince:
                 type=EntryType.NOTE,
                 source="test",
                 tags=[],
-                created=datetime.now(timezone.utc),
+                created=datetime.now(UTC),
                 expires=None,
                 data={"description": "recent note"},
             ),
         )
-        cutoff = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+        cutoff = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
         result = json.loads(await server_mod.get_knowledge(since=cutoff))["entries"]
         assert len(result) == 1
         assert result[0]["data"]["description"] == "recent note"
@@ -2796,10 +2796,10 @@ class TestListModeAndSince:
 
     @pytest.mark.anyio
     async def test_get_alerts_since(self) -> None:
-        from datetime import datetime, timedelta, timezone
+        from datetime import datetime, timedelta
 
         s = _store()
-        old = datetime.now(timezone.utc) - timedelta(hours=2)
+        old = datetime.now(UTC) - timedelta(hours=2)
         s.upsert_alert(
             TEST_OWNER,
             "nas",
@@ -2825,7 +2825,7 @@ class TestListModeAndSince:
                 "resolved": False,
             },
         )
-        cutoff = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+        cutoff = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
         result = json.loads(await server_mod.get_alerts(since=cutoff))["entries"]
         assert len(result) == 1
         assert result[0]["data"]["alert_id"] == "recent-alert"

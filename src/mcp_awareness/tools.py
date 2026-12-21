@@ -1622,7 +1622,7 @@ async def _embed_query(provider: EmbeddingProvider, query: str) -> _QueryEmbeddi
         return _QueryEmbedding(await asyncio.wait_for(future, QUERY_EMBEDDING_TIMEOUT))
     except ConnectionError:
         pass
-    except asyncio.TimeoutError:
+    except TimeoutError:
         abandoned.set()
         logger.warning(
             "Query embedding took more than %d s; searching by words only",

@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -580,7 +580,7 @@ class TestAuthMiddleware:
         exp_delta: timedelta | None = None,
         secret: str = _JWT_SECRET,
     ) -> str:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         payload: dict[str, Any] = {"sub": sub, "iat": now}
         if exp_delta is not None:
             payload["exp"] = now + exp_delta
@@ -653,7 +653,7 @@ class TestAuthMiddleware:
     async def test_jwt_missing_sub_returns_401(self) -> None:
         """JWT without 'sub' claim returns 401."""
         app = self._make_app()
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         payload = {"iat": now, "exp": now + timedelta(hours=1)}
         token = jwt.encode(payload, _JWT_SECRET, algorithm="HS256")
         scope = {
@@ -671,7 +671,7 @@ class TestAuthMiddleware:
     async def test_future_iat_returns_401(self) -> None:
         """JWT with future issued-at timestamp is rejected."""
         app = self._make_app()
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         payload = {
             "sub": "alice",
             "iat": now + timedelta(hours=1),
