@@ -469,6 +469,110 @@ async def test_update_entry_record_preserves_primitive_content_shape(configured_
     assert isinstance(stored.data["content"], int)
 
 
+async def _record(schema: dict, content: object) -> str:
+    """Register a schema and create a record with it. Returns the record's id."""
+    from mcp_awareness.tools import create_record, register_schema
+
+    await register_schema(
+        source="test", tags=[], description="s", family="schema:x", version="1.0.0", schema=schema
+    )
+    created = await create_record(
+        source="test",
+        tags=[],
+        description="r",
+        logical_key="r1",
+        schema_ref="schema:x",
+        schema_version="1.0.0",
+        content=content,
+    )
+    return json.loads(created)["id"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "text", ["plain words", "", "42", "null", "NaN", "1e400", '"quoted"', '{"a": 1}']
+)
+async def test_update_entry_record_takes_text(configured_server, text):
+    """A record whose schema wants text can be updated with any text (#461)."""
+    from mcp_awareness.tools import update_entry
+
+    record_id = await _record({"type": "string"}, "before")
+    await update_entry(entry_id=record_id, content=text)
+    stored = configured_server.store.get_entry_by_id(TEST_OWNER, record_id)
+    assert stored.data["content"] == text
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("schema", "before", "text", "after"),
+    [
+        ({"type": "object"}, {"a": 0}, '{"a": 1}', {"a": 1}),
+        ({"type": "number"}, 1, "2.5", 2.5),
+        ({"enum": ["on", "off"]}, "on", '"off"', "off"),
+        ({}, 1, "42", "42"),  # any type fits, so the text stays text, as in create_record
+    ],
+    ids=["object", "number", "enum", "any"],
+)
+async def test_update_entry_record_json_as_text(configured_server, schema, before, text, after):
+    """Text the schema doesn't take is read as JSON."""
+    from mcp_awareness.tools import update_entry
+
+    record_id = await _record(schema, before)
+    await update_entry(entry_id=record_id, content=text)
+    stored = configured_server.store.get_entry_by_id(TEST_OWNER, record_id)
+    assert stored.data["content"] == after
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("schema", "before", "text", "reason"),
+    [
+        ({"type": "string", "pattern": "^[0-9]{5}$"}, "12345", "1234", "does not match"),
+        ({"type": "number", "maximum": 10}, 1, "42", "maximum"),
+    ],
+)
+async def test_update_entry_record_error_names_the_problem(
+    configured_server, schema, before, text, reason
+):
+    """The error is about the value, not about how the text was read."""
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    from mcp_awareness.tools import update_entry
+
+    record_id = await _record(schema, before)
+    with pytest.raises(ToolError) as excinfo:
+        await update_entry(entry_id=record_id, content=text)
+    errors = json.loads(str(excinfo.value))["error"]["validation_errors"]
+    assert [reason in e["message"] for e in errors] == [True]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("schema", "before", "text"),
+    [
+        ({"type": "object"}, {"a": 0}, "not json"),
+        ({"type": "object"}, {"a": 0}, '{"a": '),
+        ({"type": "object"}, {"a": 0}, "[" * 200_000),
+        ({"type": "number"}, 1, "NaN"),
+        ({"type": "number"}, 1, "1e400"),
+    ],
+    ids=["words", "cut-off", "too-deep", "nan", "infinite"],
+)
+async def test_update_entry_record_text_that_does_not_fit(configured_server, schema, before, text):
+    """Text that isn't JSON gets the usual validation error, not an unstructured one (#461)."""
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    from mcp_awareness.tools import update_entry
+
+    record_id = await _record(schema, before)
+    with pytest.raises(ToolError) as excinfo:
+        await update_entry(entry_id=record_id, content=text)
+    err = json.loads(str(excinfo.value))["error"]
+    assert err["code"] == "validation_failed"
+    stored = configured_server.store.get_entry_by_id(TEST_OWNER, record_id)
+    assert stored.data["content"] == before
+
+
 @pytest.mark.anyio
 async def test_update_entry_record_content_rejects_invalid(configured_server):
     from mcp.server.mcpserver.exceptions import ToolError

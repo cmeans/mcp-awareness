@@ -36,6 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Python 3.10 is no longer supported**; the server needs Python 3.11 or newer. Python 3.10 reached end of life in October 2026. The Docker image already runs 3.13, so it's unaffected; if you install with pip on 3.10, stay on 0.18.4 or upgrade Python. ([#514](https://github.com/cmeans/mcp-awareness/pull/514))
 
 ### Fixed
+- **`update_entry` accepts plain text for a record whose schema wants text.** Before, text that wasn't JSON failed with an unstructured error. If the text doesn't fit the schema, even read as JSON, you now get the usual `validation_failed`. Where a schema accepts any type, text such as `42` now stays text, as in `create_record`. ([#536](https://github.com/cmeans/mcp-awareness/pull/536))
+- **`search` falls back to word matches when the embedding provider returns numbers too large or too small to compare.** Before, it could fail with a database error or return entries with meaningless scores. Such embeddings are no longer saved either. ([#534](https://github.com/cmeans/mcp-awareness/pull/534))
 - **`delete_entry` with an `entry_id` can't delete a schema while a record that uses it is being saved.** Before, the record could end up tied to a deleted schema, and its content could then no longer be updated. ([#465](https://github.com/cmeans/mcp-awareness/issues/465))
 - **The `system_status` prompt shows each pattern's conditions.** They were always blank. ([#524](https://github.com/cmeans/mcp-awareness/pull/524))
 - **A malformed `Authorization` header gets a 401 instead of a 500.** ([#522](https://github.com/cmeans/mcp-awareness/pull/522))
