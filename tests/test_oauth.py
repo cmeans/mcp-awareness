@@ -825,6 +825,60 @@ class TestJwksFetchFailure:
             keys._note_missing(kid)
         assert keys._missing == {"a", "b"}
 
+    def test_successful_fetch_clears_a_full_missing_set(
+        self, jwks_server: _JwksServer, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Once made-up kids fill the set, a fetch makes room, so a new missing kid stays 401."""
+        import mcp_awareness.oauth as oauth_mod
+
+        monkeypatch.setattr(oauth_mod, "JWKS_MISSING_KIDS_MAX", 2)
+        monkeypatch.setattr(oauth_mod, "JWKS_REFRESH_COOLDOWN", 60)
+        validator = self._make_validator(jwks_server)
+        keys = validator._signing_keys
+        for kid in ("x", "y"):
+            keys._note_missing(kid)
+        jwks_server.replies = [_jwks("k1")]
+        for _ in range(2):
+            with pytest.raises(jwt.PyJWKClientError) as excinfo:
+                validator.validate(_kid_token("gone"))
+            assert not isinstance(excinfo.value, jwt.PyJWKClientConnectionError)
+        assert keys._missing == {"gone"}
+        assert jwks_server.calls == 1
+
+    def test_kid_missing_after_waiting_on_a_fetch_stays_invalid(
+        self, jwks_server: _JwksServer, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A request that waited on another's fetch and didn't find its kid is 401 on retry too."""
+        import mcp_awareness.oauth as oauth_mod
+
+        monkeypatch.setattr(oauth_mod, "JWKS_REFRESH_COOLDOWN", 60)
+        validator = self._make_validator(jwks_server)
+        keys = validator._signing_keys
+        jwks_server.replies = [("slow", _jwks("k1"))]  # answered after 0.2 s
+        errors: dict[str, BaseException] = {}
+
+        def check(kid: str) -> None:
+            try:
+                validator.validate(_kid_token(kid))
+            except BaseException as exc:  # recorded for the asserts below
+                errors[kid] = exc
+
+        first = threading.Thread(target=check, args=("a",))
+        first.start()
+        deadline = time.monotonic() + 3
+        while not keys._fetching and time.monotonic() < deadline:
+            time.sleep(0.005)
+        assert keys._fetching
+        check("b")  # waits on the fetch "a" started
+        first.join(5)
+        for kid in ("a", "b"):
+            assert isinstance(errors[kid], jwt.PyJWKClientError)
+            assert not isinstance(errors[kid], jwt.PyJWKClientConnectionError)
+        with pytest.raises(jwt.PyJWKClientError) as excinfo:
+            validator.validate(_kid_token("b"))  # within the cooldown
+        assert not isinstance(excinfo.value, jwt.PyJWKClientConnectionError)
+        assert jwks_server.calls == 1
+
     def test_failed_fetch_is_not_retried_during_backoff(
         self, jwks_server: _JwksServer, monkeypatch: pytest.MonkeyPatch
     ) -> None:

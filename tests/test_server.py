@@ -3874,6 +3874,22 @@ class TestIndexUpkeep:
         assert not server_mod._embedding_down
 
     @pytest.mark.anyio
+    async def test_hint_ends_an_outage(self, provider, caplog) -> None:
+        """A hint embedded once the provider is back clears the outage, without any write.
+
+        `search` also clears it after its own embed; `get_knowledge`'s hint
+        relies on the query embedding alone."""
+        provider.up = False
+        await self._save("a")
+        assert server_mod._embedding_down
+        provider.up = True
+        server_mod._query_retry_at = 0.0  # the retry wait is over
+        with caplog.at_level("INFO", logger=server_mod.logger.name):
+            await server_mod.get_knowledge(hint="a", limit=5)
+        assert not server_mod._embedding_down
+        assert "Embeddings are working again" in caplog.text
+
+    @pytest.mark.anyio
     async def test_backfill_ends_an_outage(self, provider, caplog) -> None:
         provider.up = False
         await self._save("a")
