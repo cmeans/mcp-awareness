@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-21
+
 ### Highlights
 - **Search can come back empty when nothing matches.** Set a relevance cutoff for the whole server or for one search.
 - **Search finds entries it used to miss**, including intentions, preferences and other forms of a word.
@@ -36,7 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Python 3.10 is no longer supported**; the server needs Python 3.11 or newer. Python 3.10 reached end of life in October 2026. The Docker image already runs 3.13, so it's unaffected; if you install with pip on 3.10, stay on 0.18.4 or upgrade Python. ([#514](https://github.com/cmeans/mcp-awareness/pull/514))
 
 ### Fixed
-- **`update_entry` accepts plain text for a record whose schema wants text.** Before, text that wasn't JSON failed with an unstructured error. If the text doesn't fit the schema, even read as JSON, you now get the usual `validation_failed`. Where a schema accepts any type, text such as `42` now stays text, as in `create_record`. ([#536](https://github.com/cmeans/mcp-awareness/pull/536))
+- **`update_entry` accepts plain text for a record whose schema wants text.** Before, text that wasn't JSON failed with an unstructured error. If the text doesn't fit the schema, even read as JSON, you now get the usual `validation_failed`. Where a schema accepts any type, text such as `42` now stays text, as in `create_record`, and quoted text keeps its quotes: if you wrapped text in quotes to get it accepted, stop. ([#536](https://github.com/cmeans/mcp-awareness/pull/536))
 - **`search` falls back to word matches when the embedding provider returns numbers too large or too small to compare.** Before, it could fail with a database error or return entries with meaningless scores. Such embeddings are no longer saved either. ([#534](https://github.com/cmeans/mcp-awareness/pull/534))
 - **`delete_entry` with an `entry_id` can't delete a schema while a record that uses it is being saved.** Before, the record could end up tied to a deleted schema, and its content could then no longer be updated. ([#538](https://github.com/cmeans/mcp-awareness/pull/538))
 - **The `system_status` prompt shows each pattern's conditions.** They were always blank. ([#524](https://github.com/cmeans/mcp-awareness/pull/524))
@@ -55,12 +57,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`remember` and `create_record` no longer overwrite an entry of another type.** When the `source` and `logical_key` already belong to an entry of another type, such as `remember` onto a record's key, they now fail with a `type_mismatch` error that names the entry and its type, and leave it unchanged. ([#510](https://github.com/cmeans/mcp-awareness/pull/510))
 - **`create_record` keeps a record's `schema_version` in step with its content.** An upsert that names another version now stores it and records the old one in the `changelog`, so the old schema can be deleted once no record uses it; an upsert can't change `schema_ref`. ([#468](https://github.com/cmeans/mcp-awareness/pull/468))
 - **A slow or stopped Ollama no longer holds up other requests.** `search`, `get_knowledge`'s `hint` and `backfill_embeddings` wait for it on their own threads. A search gives up after 10 seconds and matches by words only; if Ollama is down, searches skip it for 30 seconds. ([#476](https://github.com/cmeans/mcp-awareness/pull/476))
-- **The search index repairs itself.** A background check embeds entries that were missed during an Ollama outage, or left with outdated text by quick edits. It runs after a start or an outage, and hourly, at the next write or search. `backfill_embeddings` now also reports `failed`. ([#447](https://github.com/cmeans/mcp-awareness/issues/447), [#453](https://github.com/cmeans/mcp-awareness/issues/453), [#454](https://github.com/cmeans/mcp-awareness/issues/454))
+- **The search index repairs itself.** A background check embeds entries that were missed during an Ollama outage, or left with outdated text by quick edits. It runs after a start or an outage, and hourly, at the next write or search. `backfill_embeddings` now also reports `failed`. ([#459](https://github.com/cmeans/mcp-awareness/pull/459))
 - **`search` can return up to its `limit` of 100, and `get_knowledge`'s `hint` ranks every entry on the page.** Before, a search matched by meaning or by words alone stopped at 50 with `has_more` false (with both, at up to 100), and `hint` could leave the page in date order without saying so, or show an entry on two pages and another on none. ([#478](https://github.com/cmeans/mcp-awareness/pull/478))
 - **The Docker image and the holodeck deploy install the dependency versions in `uv.lock`**, the ones CI tests, instead of the newest versions `pyproject.toml` allows on the day they run. The build backend (hatchling) is locked too. Rebuilding the same release now gives the same versions. The first holodeck deploy with this change moves packages that had drifted back to their locked versions, and removes packages the lock doesn't list. ([#483](https://github.com/cmeans/mcp-awareness/pull/483))
 - **The wheel and Docker image build again** with hatchling 1.30 and later. ([#432](https://github.com/cmeans/mcp-awareness/pull/432))
 
 ### Security
+- **This release updates libraries with known vulnerabilities, so upgrading is recommended.** ([#435](https://github.com/cmeans/mcp-awareness/pull/435), [#491](https://github.com/cmeans/mcp-awareness/pull/491), [#498](https://github.com/cmeans/mcp-awareness/pull/498))
 - **OAuth signing keys are trusted for less time.** The server refreshes the provider's keys every 5 minutes instead of every hour, and after 24 hours without a successful refresh it stops using the keys it has and answers 503 until a refresh succeeds. A token's key id is now escaped in error and log messages. ([#509](https://github.com/cmeans/mcp-awareness/pull/509))
 - **The Docker image no longer includes pip**, whose bundled packages had known vulnerabilities. To add packages to an image built on this one, use `uv pip install --system`. ([#432](https://github.com/cmeans/mcp-awareness/pull/432))
 
@@ -713,7 +716,8 @@ Initial implementation.
 - **Dockerfile** for container deployment
 - Design docs: core spec and collation layer
 
-[Unreleased]: https://github.com/cmeans/mcp-awareness/compare/v0.18.4...HEAD
+[Unreleased]: https://github.com/cmeans/mcp-awareness/compare/v0.19.0...HEAD
+[0.19.0]: https://github.com/cmeans/mcp-awareness/compare/v0.18.4...v0.19.0
 [0.18.4]: https://github.com/cmeans/mcp-awareness/compare/v0.18.3...v0.18.4
 [0.18.3]: https://github.com/cmeans/mcp-awareness/compare/v0.18.2...v0.18.3
 [0.18.2]: https://github.com/cmeans/mcp-awareness/compare/v0.18.1...v0.18.2
