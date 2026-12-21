@@ -1098,7 +1098,10 @@ class TestJwksFetchFailure:
         _deadline(3)
         assert validator.validate(_kid_token("k1"))["owner_id"] == TEST_OWNER  # refreshes
         _wait_idle(validator)
+        # Keep the refreshed set fresh, so a slow runner can't start a 4th fetch.
+        validator._signing_keys._ttl = 3600
         assert validator.validate(_kid_token("k2"))["owner_id"] == TEST_OWNER
+        _wait_idle(validator)
         assert jwks_server.calls == 3
         assert time.monotonic() - start < 5  # didn't wait for the 10 s drip to end
 
