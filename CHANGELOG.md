@@ -37,7 +37,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **`update_entry` accepts plain text for a record whose schema wants text.** Before, text that wasn't JSON failed with an unstructured error. If the text doesn't fit the schema, even read as JSON, you now get the usual `validation_failed`. Where a schema accepts any type, text such as `42` now stays text, as in `create_record`. ([#461](https://github.com/cmeans/mcp-awareness/issues/461))
-- **`update_entry` accepts plain text for a record whose schema wants text.** Before, text that wasn't JSON failed with an unstructured error. If the schema wants something else, you now get the usual `validation_failed`. ([#461](https://github.com/cmeans/mcp-awareness/issues/461))
 - **`search` falls back to word matches when the embedding provider returns numbers too large or too small to compare.** Before, it could fail with a database error or return entries with meaningless scores. Such embeddings are no longer saved either. ([#534](https://github.com/cmeans/mcp-awareness/pull/534))
 - **The `system_status` prompt shows each pattern's conditions.** They were always blank. ([#524](https://github.com/cmeans/mcp-awareness/pull/524))
 - **A malformed `Authorization` header gets a 401 instead of a 500.** ([#522](https://github.com/cmeans/mcp-awareness/pull/522))
