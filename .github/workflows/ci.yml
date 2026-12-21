@@ -37,8 +37,26 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+      # The uv version comes from the Dockerfile, so CI, the image and the
+      # holodeck deploy use the same uv.
+      - name: Read the uv version
+        id: uv-version
+        run: echo "version=$(scripts/uv-version.sh)" >> "$GITHUB_OUTPUT"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ steps.uv-version.outputs.version }}
+          python-version: "3.12"
+          activate-environment: true
+      # Install the versions in uv.lock (runtime + dev extra), the same set
+      # the image and pip-audit use. --locked fails if uv.lock is out of date
+      # with pyproject.toml instead of re-resolving. As in the deploy
+      # (scripts/holodeck/install-locked.sh), the first sync installs the
+      # locked hatchling (the `build` group) and the second builds the
+      # project with it, without build isolation.
       - name: Install dependencies
-        run: pip install -e ".[dev]"
+        run: |
+          uv sync --locked --extra dev --group build --no-install-project
+          uv sync --locked --extra dev --group build --no-build-isolation-package mcp-awareness-server
       - name: Ruff check
         run: ruff check src/ tests/
       - name: Ruff format check
@@ -51,8 +69,26 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+      # The uv version comes from the Dockerfile, so CI, the image and the
+      # holodeck deploy use the same uv.
+      - name: Read the uv version
+        id: uv-version
+        run: echo "version=$(scripts/uv-version.sh)" >> "$GITHUB_OUTPUT"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ steps.uv-version.outputs.version }}
+          python-version: "3.12"
+          activate-environment: true
+      # Install the versions in uv.lock (runtime + dev extra), the same set
+      # the image and pip-audit use. --locked fails if uv.lock is out of date
+      # with pyproject.toml instead of re-resolving. As in the deploy
+      # (scripts/holodeck/install-locked.sh), the first sync installs the
+      # locked hatchling (the `build` group) and the second builds the
+      # project with it, without build isolation.
       - name: Install dependencies
-        run: pip install -e ".[dev]"
+        run: |
+          uv sync --locked --extra dev --group build --no-install-project
+          uv sync --locked --extra dev --group build --no-build-isolation-package mcp-awareness-server
       - name: Mypy
         run: mypy src/mcp_awareness/
 
@@ -71,8 +107,26 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
+      # The uv version comes from the Dockerfile, so CI, the image and the
+      # holodeck deploy use the same uv.
+      - name: Read the uv version
+        id: uv-version
+        run: echo "version=$(scripts/uv-version.sh)" >> "$GITHUB_OUTPUT"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ steps.uv-version.outputs.version }}
+          python-version: ${{ matrix.python-version }}
+          activate-environment: true
+      # Install the versions in uv.lock (runtime + dev extra), the same set
+      # the image and pip-audit use. --locked fails if uv.lock is out of date
+      # with pyproject.toml instead of re-resolving. As in the deploy
+      # (scripts/holodeck/install-locked.sh), the first sync installs the
+      # locked hatchling (the `build` group) and the second builds the
+      # project with it, without build isolation.
       - name: Install dependencies
-        run: pip install -e ".[dev]"
+        run: |
+          uv sync --locked --extra dev --group build --no-install-project
+          uv sync --locked --extra dev --group build --no-build-isolation-package mcp-awareness-server
       - name: Pull embedding model
         run: |
           # Wait for Ollama to be ready

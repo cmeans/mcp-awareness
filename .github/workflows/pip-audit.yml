@@ -27,56 +27,49 @@ permissions:
 
 jobs:
   audit:
-    name: audit
+    name: audit (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
+    # pip-audit evaluates the environment markers in the requirements file
+    # against the interpreter it runs on, and uv.lock pins different versions
+    # of some packages for different Pythons (lingua-language-detector is
+    # 2.1.1 below 3.12 and 2.2.0 from 3.12). Scan once for each Python the
+    # server is deployed on: 3.13 in the Docker image (python:3.13-slim) and
+    # 3.11 on the holodeck app nodes.
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.13"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python-version }}
 
-      # Keep pip + setuptools current. Even though they're excluded from
-      # the scan scope below (see "Write scan requirements file"), a stale
-      # pip can break the install step itself.
-      - name: Upgrade packaging tooling
-        run: python -m pip install --upgrade pip setuptools
+      # The uv version comes from the Dockerfile, so CI, the image and the
+      # holodeck deploy use the same uv.
+      - name: Read the uv version
+        id: uv-version
+        run: echo "version=$(scripts/uv-version.sh)" >> "$GITHUB_OUTPUT"
 
-      - name: Install project + dev deps
-        run: pip install -e ".[dev]"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ steps.uv-version.outputs.version }}
 
-      - name: Install pip-audit
-        run: pip install "pip-audit==2.10.0"
-
-      # pip-audit scans whatever Python environment it sees. The install
-      # steps above put bootstrap tooling (pip, setuptools, wheel,
-      # virtualenv) into the venv, but none of those are runtime deps of
-      # the mcp-awareness server — they're install-time tooling. A CVE
-      # in pip/setuptools/wheel cannot be reached by any request the
-      # server serves; the exposure path is install-time supply chain,
-      # addressed by Dependabot and signed commits, not by runtime-dep
-      # vulnerability scanning.
-      #
-      # Scope the scan explicitly: take the full installed set
-      # (`pip list --format freeze` — direct + transitive project deps
-      # plus CI tooling), remove only the bootstrap trio and the project
-      # itself, and pass the rest to `pip-audit -r`. pip-audit and its
-      # transitive deps stay in scope on purpose — if one of them picks
-      # up a CVE, we upgrade pip-audit (which we control) rather than
-      # hide the finding. No CVE-level ignores; scope decisions are
-      # package-level and reviewable.
+      # Scan exactly what uv.lock pins: the runtime dependencies the image
+      # and the holodeck deploy install, the build group they build the
+      # project with, and the dev extra CI installs. Nothing is installed for
+      # the scan, so the result doesn't depend on what a fresh resolve would
+      # pick today, and bootstrap tooling (pip, setuptools, wheel) never
+      # enters the scope. --locked fails if uv.lock is out of date with
+      # pyproject.toml. --no-emit-project leaves out mcp-awareness-server
+      # itself, which isn't on PyPI's advisory feeds.
       - name: Write scan requirements file
         run: |
-          pip list --format freeze \
-            | grep -v -E '^(pip|setuptools|wheel|virtualenv)==' \
-            | grep -v -E '^mcp-awareness-server==' \
-            > scan-requirements.txt
+          uv export --locked --extra dev --group build --no-emit-project \
+            --output-file scan-requirements.txt
           echo "Packages in scan scope:"
-          wc -l scan-requirements.txt
-          echo "Excluded (bootstrap tooling + editable project):"
-          pip list --format freeze \
-            | grep -E '^(pip|setuptools|wheel|virtualenv|mcp-awareness-server)==' \
-            || true
+          grep -cE '^[A-Za-z0-9]' scan-requirements.txt
 
       # Exit code 0 = no vulns, 1 = vulns found. Any finding fails the
       # build — forces immediate triage. If a package in the scan scope
@@ -84,12 +77,13 @@ jobs:
       # a scope decision ("is this package actually reachable from the
       # server's runtime path?") over adding a `--ignore-vuln` entry —
       # CVE-level ignores tend to become forever-exemptions.
-      # --no-deps: scan exactly the packages listed (the requirements
-      #   file already contains the full resolved tree from
-      #   `pip list --format freeze`).
+      # --require-hashes: the file carries uv.lock's hashes, so pip-audit
+      #   scans exactly the pinned list without resolving dependencies.
       # --disable-pip: skip pip-audit's internal venv-creation +
-      #   pip-install step for dep resolution (not needed since we're
-      #   passing a fully-resolved list; faster and avoids a second
-      #   bootstrap-pip round-trip on every CI run).
+      #   pip-install step (not needed for a fully pinned, hashed list).
+      # pip-audit runs from its own pinned tool environment (uvx), so its
+      # own dependencies aren't part of the scan.
       - name: Run pip-audit
-        run: pip-audit --disable-pip --no-deps -r scan-requirements.txt
+        run: >
+          uvx --python ${{ matrix.python-version }} --from "pip-audit==2.10.0"
+          pip-audit --disable-pip --require-hashes -r scan-requirements.txt

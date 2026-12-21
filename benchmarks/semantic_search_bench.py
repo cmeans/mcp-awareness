@@ -26,9 +26,9 @@ Usage (from repo root):
 
 Or via a temporary container on the same network:
     docker run --rm --network mcp-awareness_default \
-      -v $(pwd):/app -w /app \
-      python:3.13-slim \
-      bash -c "pip install -e '.[dev]' && python benchmarks/semantic_search_bench.py"
+      -v $(pwd):/app -w /app -e UV_PROJECT_ENVIRONMENT=/tmp/venv \
+      ghcr.io/astral-sh/uv:python3.13-bookworm-slim \
+      uv run --locked --extra dev python benchmarks/semantic_search_bench.py
 """
 
 from __future__ import annotations

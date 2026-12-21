@@ -59,8 +59,11 @@ you from reporting a bug or asking a question — that's what issues are for.
 
 ## Development setup
 
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) first. `uv sync` installs the versions pinned in `uv.lock`, the ones CI tests.
+
 ```bash
-pip install -e ".[dev]"    # install with dev dependencies
+uv sync --locked --extra dev    # install the locked versions, with dev dependencies, into .venv
+source .venv/bin/activate
 pre-commit install         # install git hooks (runs gitleaks on commit)
 python -m pytest tests/    # run tests (requires Docker for Postgres)
 ruff check src/ tests/     # lint

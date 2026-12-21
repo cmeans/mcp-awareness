@@ -38,12 +38,30 @@ dev = [
     "pre-commit>=4.0,<5",
 ]
 
+# The build backend, locked in uv.lock like everything else. The image and the
+# holodeck deploy install it from the lock and build without isolation, so a new
+# hatchling release can't change or break an install (see #432). editables is
+# what hatchling needs for the deploy's editable install.
+[dependency-groups]
+build = ["hatchling>=1.30", "editables>=0.5"]
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/mcp_awareness"]
+
+[tool.uv]
+# The lowest uv that reads this uv.lock. The image, CI and the holodeck deploy all
+# use the uv version in the Dockerfile's `ghcr.io/astral-sh/uv` tag, which
+# Dependabot updates.
+required-version = ">=0.13"
+# Don't lock a package version published less than 7 days ago, the same
+# cooldown Dependabot uses: a compromised release is usually caught by then.
+# To take an urgent security fix sooner, exempt that one package with
+# `exclude-newer-package`.
+exclude-newer = "7 days"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

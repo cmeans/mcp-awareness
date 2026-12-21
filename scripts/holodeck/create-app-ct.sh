@@ -78,7 +78,7 @@ echo "Cloning repo and installing..."
 pct exec "$CT_ID" -- bash -c "mkdir -p /opt/mcp-awareness && chown awareness:awareness /opt/mcp-awareness"
 pct exec "$CT_ID" -- bash -c "sudo -u awareness git clone https://github.com/cmeans/mcp-awareness.git /opt/mcp-awareness"
 pct exec "$CT_ID" -- bash -c "sudo -u awareness python3 -m venv /opt/mcp-awareness/venv"
-pct exec "$CT_ID" -- bash -c "sudo -u awareness /opt/mcp-awareness/venv/bin/pip install -e /opt/mcp-awareness"
+pct exec "$CT_ID" -- bash -c "sudo -u awareness /opt/mcp-awareness/scripts/holodeck/install-locked.sh /opt/mcp-awareness"
 
 echo "Creating CLI symlinks..."
 pct exec "$CT_ID" -- bash -c "ln -sf /opt/mcp-awareness/venv/bin/mcp-awareness-token /usr/local/bin/"

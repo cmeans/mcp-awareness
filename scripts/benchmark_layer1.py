@@ -26,7 +26,7 @@ Usage:
     python scripts/benchmark_layer1.py --no-vector   # skip vector/RRF tests
     python scripts/benchmark_layer1.py --baseline previous.json  # regression comparison
 
-Requires: pip install -e ".[dev]"
+Requires: uv sync --locked --extra dev (see Development in the README)
 """
 
 from __future__ import annotations
