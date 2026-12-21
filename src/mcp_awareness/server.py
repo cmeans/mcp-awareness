@@ -990,19 +990,28 @@ _database_probe = Probe("database", _ping_database, ttl=1.0)
 _embeddings_probe = Probe("embeddings", _embeddings_available, ttl=30.0)
 
 
-async def _health_check() -> tuple[int, dict[str, Any]]:
+async def _health_check(include_proxy_stats: bool = True) -> tuple[int, dict[str, Any]]:
     """/health: the base reply, with each component's state and the HTTP status.
 
     503 if the database fails; 200 with status "degraded" if only embeddings fail.
     """
     embeddings = _embeddings_probe if _get_embedding_provider().model_name else None
     status_code, checked = await check_components(_database_probe, embeddings, _embeddings_failing)
-    result = _health_response()
+    result = _health_response(include_proxy_stats)
     result.update(checked)
     return status_code, result
 
 
-def _health_response() -> dict[str, Any]:
+async def _public_health_check() -> tuple[int, dict[str, Any]]:
+    """/health without the OAuth proxy's counts.
+
+    Served at /<mount>/health when sign-in is on: that path asked for a token until
+    #485 made it public, so the counts it showed only to signed-in callers stay off it.
+    """
+    return await _health_check(include_proxy_stats=False)
+
+
+def _health_response(include_proxy_stats: bool = True) -> dict[str, Any]:
     """Build the base of the health check reply: no dependency is checked here."""
     result: dict[str, Any] = {
         "status": "ok",
@@ -1010,7 +1019,7 @@ def _health_response() -> dict[str, Any]:
         "timestamp": datetime.now(UTC).isoformat(),
         "transport": TRANSPORT,
     }
-    if _oauth_proxy is not None:
+    if include_proxy_stats and _oauth_proxy is not None:
         result["oauth_proxy"] = _oauth_proxy.health_stats()
     return result
 
@@ -1162,7 +1171,9 @@ def _run() -> None:
         inner_app = _streamable_http_app()
         inner_app = _wrap_with_session_registry(inner_app)
         logged_app: _ASGIApp = McpRequestLogger(inner_app)
-        app: _ASGIApp = SecretPathMiddleware(logged_app, MOUNT_PATH, _health_check)
+        app: _ASGIApp = SecretPathMiddleware(
+            logged_app, MOUNT_PATH, _public_health_check if AUTH_REQUIRED else _health_check
+        )
 
         if OAUTH_ISSUER:
             app = WellKnownMiddleware(

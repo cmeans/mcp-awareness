@@ -779,6 +779,28 @@ class TestAuthMiddleware:
         assert status == 401
 
     @pytest.mark.anyio
+    @pytest.mark.parametrize(
+        ("mount", "path"),
+        [
+            ("/secret", "/secret/health/"),
+            ("/secret", "/secret/healthz"),
+            ("/secret", "/secret/health/../mcp"),
+            ("/secret", "//secret/health"),
+            ("/secret", "/secret/HEALTH"),
+            ("/secret", "/secret/livez/"),
+            ("", "/health/"),
+            ("", "/livez/x"),
+            ("", "/healthz"),
+        ],
+    )
+    async def test_only_exact_health_paths_skip_auth(self, mount: str, path: str) -> None:
+        """The public paths match exactly: no prefix, suffix, case or slash variants."""
+        app = AuthMiddleware(_dummy_app, _JWT_SECRET, mount_path=mount)
+        scope = {"type": "http", "path": path, "method": "GET", "headers": []}
+        status, _body = await _collect_response(app, scope)
+        assert status == 401
+
+    @pytest.mark.anyio
     async def test_prefixed_health_paths_need_auth_without_mount_path(self) -> None:
         """Without a secret path, only the root health paths are public."""
         app = self._make_app()

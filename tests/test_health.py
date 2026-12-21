@@ -48,6 +48,10 @@ def _dead_url() -> str:
     return f"http://127.0.0.1:{port}"
 
 
+class _Abort(BaseException):
+    """Kills a check's thread the way SystemExit would."""
+
+
 class _Hang:
     """A check that blocks until released, counting how often it was started."""
 
@@ -129,10 +133,94 @@ class TestProbe:
     @pytest.mark.anyio
     async def test_runs_again_after_ttl(self) -> None:
         results = [False, True]
-        probe = Probe("c", lambda: results.pop(0), ttl=0.05)
+        probe = Probe("c", lambda: results.pop(0), ttl=0.05, max_stale=0.0)
         assert await probe.ok(1.0) is False
         time.sleep(0.1)
         assert await probe.ok(1.0) is True
+
+    @pytest.mark.anyio
+    async def test_waiting_on_a_hung_check_adds_no_callbacks(self) -> None:
+        """Requests that give up on a hung run don't each leave a callback on it."""
+        hang = _Hang()
+        probe = Probe("c", hang, ttl=60.0)
+        try:
+            for _ in range(50):
+                assert await probe.ok(0.001) is False
+            assert probe._running is not None
+            assert len(probe._running._done_callbacks) <= 1  # type: ignore[attr-defined]
+            assert hang.calls == 1
+        finally:
+            hang.release.set()
+        # The shared wait still gets the late result.
+        assert await probe.ok(1.0) is True
+
+    @pytest.mark.anyio
+    async def test_base_exception_ends_the_run(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A check killed by a BaseException fails, and the next request runs it again."""
+        died: list[Any] = []
+        monkeypatch.setattr(threading, "excepthook", died.append)
+        results: list[bool] = []
+
+        def check() -> bool:
+            if not results:
+                results.append(True)
+                raise _Abort
+            return True
+
+        probe = Probe("c", check, ttl=0.0)
+        assert await probe.ok(1.0) is False
+        assert await probe.ok(1.0) is True
+        deadline = time.monotonic() + 2.0
+        while not died and time.monotonic() < deadline:  # the hook runs after the run ends
+            time.sleep(0.01)
+        assert died[0].exc_type is _Abort
+
+    @pytest.mark.anyio
+    async def test_slow_recheck_answers_with_last_result(self) -> None:
+        """While a slow re-check runs, the last result answers, within max_stale."""
+        hang = _Hang()
+        calls: list[int] = []
+
+        def check() -> bool:
+            calls.append(1)
+            if len(calls) > 1:
+                return hang()
+            return True
+
+        probe = Probe("c", check, ttl=0.05, max_stale=30.0)
+        assert await probe.ok(1.0) is True
+        time.sleep(0.1)
+        try:
+            started = time.monotonic()
+            assert await probe.ok(1.0) is True
+            assert await probe.ok(1.0) is True
+            assert time.monotonic() - started < 0.5
+            assert len(calls) == 2  # one re-check, still running
+        finally:
+            hang.release.set()
+
+    @pytest.mark.anyio
+    async def test_result_past_max_stale_waits(self) -> None:
+        """A last result older than max_stale isn't used: the request waits, then fails."""
+        hang = _Hang()
+        calls: list[int] = []
+
+        def check() -> bool:
+            calls.append(1)
+            if len(calls) > 1:
+                return hang()
+            return True
+
+        probe = Probe("c", check, ttl=0.05, max_stale=0.1)
+        assert await probe.ok(1.0) is True
+        time.sleep(0.15)
+        try:
+            assert await probe.ok(0.2) is False
+        finally:
+            hang.release.set()
+
+    def test_max_stale_defaults_to_twice_ttl(self) -> None:
+        assert Probe("c", lambda: True, ttl=30.0)._max_stale == 60.0
 
 
 # ---------------------------------------------------------------------------
@@ -283,7 +371,7 @@ async def _get(app: Any, path: str) -> tuple[int, dict[str, Any], dict[bytes, by
         elif message["type"] == "http.response.body":
             body += message.get("body", b"")
 
-    await app({"type": "http", "path": path, "method": "GET"}, receive, send)
+    await app({"type": "http", "path": path, "method": "GET", "headers": []}, receive, send)
     return status, json.loads(body), headers
 
 
@@ -434,3 +522,62 @@ class TestServerHealth:
         server._database_probe = Probe("database", server._ping_database, ttl=0.0)
         status, body, _ = await _get(app, "/s3cret/health")
         assert status == 503
+
+
+# ---------------------------------------------------------------------------
+# The OAuth proxy's counts stay off /<mount>/health when sign-in is on
+# ---------------------------------------------------------------------------
+
+
+def _built_app(monkeypatch: pytest.MonkeyPatch, mount: str, auth: bool) -> Any:
+    from unittest.mock import MagicMock, patch
+
+    monkeypatch.setattr(server_mod, "TRANSPORT", "streamable-http")
+    monkeypatch.setattr(server_mod, "MOUNT_PATH", mount)
+    monkeypatch.setattr(server_mod, "AUTH_REQUIRED", auth)
+    monkeypatch.setattr(server_mod, "JWT_SECRET", "test-secret-key-long-enough-for-hs256")
+    monkeypatch.setattr(server_mod, "OAUTH_ISSUER", "")
+    monkeypatch.setattr(server_mod.mcp, "streamable_http_app", lambda **_: MagicMock())
+    captured: list[Any] = []
+
+    def fake_config(app: Any, **kwargs: Any) -> MagicMock:
+        captured.append(app)
+        return MagicMock()
+
+    with patch("uvicorn.Config", side_effect=fake_config), patch("anyio.run"):
+        server_mod._run()
+    return captured[0]
+
+
+class TestProxyStatsExposure:
+    @pytest.fixture
+    def proxy(self, server: Any, live_store: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+        stats = {"enabled": True, "completed_flows": 3}
+        monkeypatch.setattr(
+            server, "_oauth_proxy", type("P", (), {"health_stats": lambda self: stats})()
+        )
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize(
+        ("mount", "auth", "path", "shown"),
+        [
+            ("/s3cret", True, "/s3cret/health", False),  # newly public: no counts
+            ("/s3cret", False, "/s3cret/health", True),  # public before, as before
+            ("", True, "/health", True),  # root /health: as on main
+            ("", False, "/health", True),
+        ],
+    )
+    async def test_oauth_proxy_block(
+        self,
+        proxy: None,
+        monkeypatch: pytest.MonkeyPatch,
+        mount: str,
+        auth: bool,
+        path: str,
+        shown: bool,
+    ) -> None:
+        app = _built_app(monkeypatch, mount, auth)
+        status, body, _ = await _get(app, path)
+        assert status == 200
+        assert body["components"]["database"] == "ok"
+        assert ("oauth_proxy" in body) is shown
