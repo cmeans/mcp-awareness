@@ -42,6 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The Docker image no longer includes pip**, whose bundled packages had known vulnerabilities. To add packages to an image built on this one, use `uv pip install --system`. ([#432](https://github.com/cmeans/mcp-awareness/pull/432))
 
 ### Maintenance
+- The integration tests pick a free port on the loopback interface instead of all interfaces (CodeQL alert #10), and close each server's database pool before starting the next, which removes an occasional 5-second stall that timed out a request. ([#FREEPORT](https://github.com/cmeans/mcp-awareness/issues/FREEPORT))
 - Tests now cover two parts of how the server remembers signing keys a provider doesn't publish, and that a `get_knowledge` hint ends an embedding outage. ([#495](https://github.com/cmeans/mcp-awareness/pull/495))
 - The JWKS cache tests make the cached keys stale directly instead of waiting out a 50 ms cache lifetime, which failed on slow CI runners. ([#494](https://github.com/cmeans/mcp-awareness/pull/494))
 - Refresh `uv.lock` to the newest versions at least 7 days old, so the first deploy that installs from the lockfile doesn't move production back to older versions. anyio stays at 4.14 until the mcp 2 upgrade, because 4.16 makes the server log a traceback whenever a client closes its session. ([#491](https://github.com/cmeans/mcp-awareness/pull/491))
