@@ -3765,6 +3765,7 @@ class TestSemanticSearchTool:
         assert "ollama.internal" not in json.dumps(page)
         # An operator can see an outage in the log; a server without a provider isn't one.
         assert ("searching by words only" in caplog.text) is configured
+        assert ("AWARENESS_EMBEDDING_DIMENSIONS is" in caplog.text) is (kind == "short")
 
     @pytest.mark.anyio
     async def test_search_without_embeddings_and_a_cutoff(self, monkeypatch) -> None:

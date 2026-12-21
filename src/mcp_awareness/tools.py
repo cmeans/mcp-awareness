@@ -1620,12 +1620,13 @@ def _embed_query_blocking(
         if len(vector) == provider.dimensions and has_usable_length(vector):
             _srv._embedding_recovered()
             return vector
-        logger.warning(
-            "Query embedding is unusable (%d values; AWARENESS_EMBEDDING_DIMENSIONS is %d); "
-            "searching by words only",
-            len(vector),
-            provider.dimensions,
-        )
+        if len(vector) == provider.dimensions:
+            problem = "its values are all zero, not finite, or too large or small to compare"
+        else:
+            problem = (
+                f"{len(vector)} values; AWARENESS_EMBEDDING_DIMENSIONS is {provider.dimensions}"
+            )
+        logger.warning("Query embedding is unusable (%s); searching by words only", problem)
     except Exception:
         if abandoned.is_set():
             logger.debug("Query embedding failed after its search gave up", exc_info=True)

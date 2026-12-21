@@ -63,7 +63,8 @@ def has_usable_length(vector: list[float]) -> bool:
     """Whether pgvector can score this vector by cosine.
 
     pgvector adds up the squares in 4-byte floats (about 1e-38 to 3e38). Outside that
-    range it refuses the vector, or scores it as NaN or as unrelated to everything.
+    range it refuses the vector, or gives it a meaningless score: NaN, 0 (unrelated)
+    or 1 or -1 (a perfect match or its opposite).
     False too for a vector that is all zeros, or has a NaN or infinite value.
     """
     return 1e-30 < sum(v * v for v in vector) < 1e38

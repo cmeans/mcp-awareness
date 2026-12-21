@@ -30,10 +30,23 @@ from mcp_awareness.embeddings import (
     OllamaEmbedding,
     compose_embedding_text,
     create_provider,
+    has_usable_length,
     should_embed,
     text_hash,
 )
 from mcp_awareness.schema import Entry, EntryType, now_utc
+
+
+@pytest.mark.parametrize("value", [3e17, 1.0, -1.0, 1e-14])
+def test_vectors_pgvector_can_score(value: float) -> None:
+    assert has_usable_length([value] * 768)
+
+
+@pytest.mark.parametrize("value", [1e19, 1e-23, 0.0, float("nan"), float("-inf")])
+def test_vectors_pgvector_cannot_score(value: float) -> None:
+    """Outside this range the squares overflow or vanish in 4-byte floats (#449)."""
+    assert not has_usable_length([value] * 768)
+
 
 # Check if Ollama is available (set by CI or local dev)
 _OLLAMA_URL = os.environ.get("AWARENESS_OLLAMA_URL", "http://localhost:11434")
