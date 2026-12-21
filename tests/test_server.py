@@ -1528,6 +1528,45 @@ class TestUpdateEntryTool:
             assert stored.data["changelog"][-1]["changed"] == {field: None}
 
     @pytest.mark.anyio
+    async def test_content_rejected_on_preference_and_intention(self) -> None:
+        """content on a preference or intention is refused, nothing is written (#503)."""
+        await server_mod.set_preference(key="alert_verbosity", value="one_sentence")
+        pref_id = json.loads(await server_mod.get_knowledge(entry_type="preference"))["entries"][0][
+            "id"
+        ]
+        intention_id = json.loads(
+            await server_mod.remind(goal="Pick up milk", source="personal", tags=[])
+        )["id"]
+        cases = [
+            (pref_id, "set_preference", "value", "one_sentence"),
+            (intention_id, "update_intention", "goal", "Pick up milk"),
+        ]
+        for entry_id, tool, field, original in cases:
+            before = _store().get_entry_by_id(TEST_OWNER, entry_id)
+            assert before is not None
+            with pytest.raises(ToolError) as exc_info:
+                await server_mod.update_entry(
+                    entry_id=entry_id, content="changed", description="also changed"
+                )
+            error = _parse_tool_error(exc_info)["error"]
+            assert error["code"] == "invalid_parameter"
+            assert error["param"] == "content"
+            assert tool in error["suggestion"]
+            after = _store().get_entry_by_id(TEST_OWNER, entry_id)
+            assert after is not None
+            assert after.data == before.data
+            assert after.data[field] == original
+            assert "content" not in after.data
+            assert after.updated == before.updated
+
+    def test_instructions_name_tools_for_preference_value_and_intention_goal(self) -> None:
+        """The server instructions point at set_preference and update_intention (#503)."""
+        flat = " ".join(server_mod._INSTRUCTIONS.split())
+        assert "a preference's value with set_preference" in flat
+        assert "an intention's goal can't be changed" in flat
+        assert "update_intention" in flat
+
+    @pytest.mark.anyio
     async def test_preference_list_mode_shows_key_value_scope(self) -> None:
         """get_knowledge(mode='list') says what a preference is (#456)."""
         await server_mod.set_preference(key="alert_verbosity", value="one_sentence")
