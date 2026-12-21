@@ -1269,6 +1269,27 @@ async def test_get_stats_leaves_out_a_deleted_schema(configured_server):
     assert [(s["family"], s["version"]) for s in schemas] == [("schema:agent", "0.2.0")]
 
 
+@pytest.mark.anyio
+async def test_get_stats_lists_records_whose_schema_is_gone(configured_server):
+    """A bulk delete takes a schema that records still use; they stay findable."""
+    from mcp_awareness.tools import create_record, delete_entry, get_stats
+
+    await _register_two_versions()  # source "test"
+    await create_record(
+        source="records",
+        tags=[],
+        description="r",
+        logical_key="r1",
+        schema_ref="schema:agent",
+        schema_version="0.1.0",
+        content={},
+    )
+    await delete_entry(source="test", confirm=True)
+    assert json.loads(await get_stats())["schemas"] == [
+        {"family": "schema:agent", "version": "0.1.0", "record_count": 1}
+    ]
+
+
 def test_get_knowledge_describes_every_entry_type():
     """An agent only asks for the types the description names."""
     from mcp_awareness.tools import get_knowledge

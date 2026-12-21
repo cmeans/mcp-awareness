@@ -213,7 +213,7 @@ async def get_knowledge(
     entry_type: 'note', 'pattern', 'context', 'preference', 'intention', 'schema',
     'record', 'status', 'alert' or 'suppression'. Without it, only notes, patterns,
     context and preferences are returned; ask for any other type by name. For
-    structured data, get_stats lists the schemas in use, and entry_type='record'
+    structured data, get_stats lists the schemas, and entry_type='record'
     returns the records.
     include_history: omit or 'false' to strip change history, 'true' to include,
     'only' to return only entries with change history.
@@ -991,7 +991,8 @@ async def get_stats(since: str | None = None) -> str:
     """Get summary statistics: entry counts by type, list of sources, total count.
     Call before get_knowledge to decide whether to pull everything or filter.
     schemas lists each registered schema (family and version, including shared
-    built-in ones) with its record_count: how many of your records use it. Get those
+    built-in ones) with its record_count: how many of your records use it. A schema
+    deleted while records still used it stays listed. Get those
     records with get_knowledge(entry_type='record'); each names its schema_ref
     (the family) and schema_version.
     Also returns tool_calls: how often each tool was called, with calls in

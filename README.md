@@ -101,7 +101,7 @@ Soft delete with 30-day trash retention. Bulk deletes show a dry-run count and r
 
 ### Store introspection
 
-`get_stats` shows entry counts by type and lists all sources — so your AI can decide whether to pull everything or filter first. It also counts how often each tool was called in the last 30 days (or since a time you pass), with list-mode and full calls counted separately. `get_tags` lists all tags with usage counts, preventing tag drift across platforms (e.g., one AI tagging `"infrastructure"` while another uses `"infra"`).
+`get_stats` shows entry counts by type and lists all sources — so your AI can decide whether to pull everything or filter first. It lists your registered schemas with their number of records. It also counts how often each tool was called in the last 30 days (or since a time you pass), with list-mode and full calls counted separately. `get_tags` lists all tags with usage counts, preventing tag drift across platforms (e.g., one AI tagging `"infrastructure"` while another uses `"infra"`).
 
 ## Architecture
 
@@ -372,7 +372,7 @@ If you believe you've found a security issue in `mcp-awareness`, please do **not
 - Per-entry language support — optional `language` parameter (ISO 639-1) on write tools, auto-detection via lingua-py, `simple` fallback for unsupported languages
 - `get_knowledge` language filter — query entries by their detected language
 - Unsupported-language alerts — info-level alerts fire when lingua detects a language without a Postgres regconfig, signaling demand for future language support
-- Store introspection: `get_stats` for entry counts and tool-call counts, `get_tags` for tag discovery
+- Store introspection: `get_stats` for entry counts, schemas and tool-call counts, `get_tags` for tag discovery
 - Soft delete with 30-day trash, dry-run confirmation for bulk operations
 - Delete and restore by tags with AND logic
 - Pagination (`limit`/`offset`) on all list queries
