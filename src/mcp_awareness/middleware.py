@@ -23,7 +23,7 @@ import logging
 import pathlib
 import time
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from starlette.responses import JSONResponse, Response
@@ -35,8 +35,28 @@ logger = logging.getLogger(__name__)
 # Bounds memory in long-running deployments; LRU-evicts on overflow.
 _MAX_OWNERS = 10_000
 
-# The health response builder is injected so middleware doesn't depend on server globals.
-HealthBuilder = Callable[[], dict[str, Any]]
+# The /health check is injected so middleware doesn't depend on server globals. It
+# returns the HTTP status and the JSON reply.
+HealthBuilder = Callable[[], Awaitable[tuple[int, dict[str, Any]]]]
+
+HEALTH_PATH = "/health"
+# Liveness: answers as long as the process serves HTTP, without touching the database
+# or the embedding provider, so a database outage can't get the process restarted.
+LIVENESS_PATH = "/livez"
+_NO_STORE = {"Cache-Control": "no-store"}
+
+
+async def _serve_health(
+    kind: str, health_builder: HealthBuilder, scope: Scope, receive: Receive, send: Send
+) -> None:
+    """Answer /health (readiness, checks dependencies) or /livez (liveness, checks nothing)."""
+    if kind == LIVENESS_PATH:
+        resp = JSONResponse({"status": "ok"}, headers=_NO_STORE)
+    else:
+        status_code, payload = await health_builder()
+        resp = JSONResponse(payload, status_code=status_code, headers=_NO_STORE)
+    await resp(scope, receive, send)
+
 
 # Favicon bytes loaded once at import time (~15 KB).
 _FAVICON_PATH = pathlib.Path(__file__).parent / "favicon.ico"
@@ -68,7 +88,7 @@ def _serve_icon(path: str) -> Response | None:
 
 
 class SecretPathMiddleware:
-    """Rewrite /SECRET/mcp -> /mcp, serve /SECRET/health, reject everything else."""
+    """Rewrite /SECRET/mcp -> /mcp, serve /SECRET/health and /SECRET/livez, reject the rest."""
 
     def __init__(
         self,
@@ -94,11 +114,11 @@ class SecretPathMiddleware:
             if icon_resp is not None:
                 await icon_resp(scope, receive, send)
                 return
-            # Health endpoint — served at /SECRET/health
-            if path == f"{self.prefix}/health":
-                health_resp = JSONResponse(self.health_builder())
-                await health_resp(scope, receive, send)
-                return
+            # Health endpoints — served at /SECRET/health and /SECRET/livez only
+            for kind in (HEALTH_PATH, LIVENESS_PATH):
+                if path == f"{self.prefix}{kind}":
+                    await _serve_health(kind, self.health_builder, scope, receive, send)
+                    return
             if path.startswith(self.prefix):
                 scope = dict(scope)
                 scope["path"] = path[len(self.prefix) :] or "/"
@@ -112,7 +132,7 @@ class SecretPathMiddleware:
 
 
 class HealthMiddleware:
-    """Serve /health, pass everything else to the MCP app."""
+    """Serve /health and /livez, pass everything else to the MCP app."""
 
     def __init__(self, app: ASGIApp, health_builder: HealthBuilder) -> None:
         self.app = app
@@ -121,9 +141,8 @@ class HealthMiddleware:
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http":
             path = scope.get("path", "")
-            if path == "/health":
-                health_resp = JSONResponse(self.health_builder())
-                await health_resp(scope, receive, send)
+            if path in (HEALTH_PATH, LIVENESS_PATH):
+                await _serve_health(path, self.health_builder, scope, receive, send)
                 return
             if path == "/favicon.ico" and _FAVICON_BYTES is not None:
                 resp = Response(_FAVICON_BYTES, media_type="image/x-icon")
@@ -242,8 +261,15 @@ class AuthMiddleware:
         auto_provision: bool = False,
         resource_metadata_url: str = "",
         max_concurrent_per_owner: int = 3,
+        mount_path: str = "",
     ) -> None:
         self.app = app
+        # Health and liveness are public: at the root, and under the secret path when
+        # one is set (SecretPathMiddleware runs inside this one and serves them there).
+        prefix = mount_path.rstrip("/")
+        self._public_paths = {"/favicon.ico", HEALTH_PATH, LIVENESS_PATH}
+        if prefix:
+            self._public_paths |= {f"{prefix}{HEALTH_PATH}", f"{prefix}{LIVENESS_PATH}"}
         self.jwt_secret = jwt_secret
         self.algorithm = algorithm
         self.oauth_validator = oauth_validator
@@ -261,7 +287,7 @@ class AuthMiddleware:
         path = scope.get("path", "")
         # Skip auth for health, favicon, well-known, icons, and non-MCP paths
         if (
-            path in ("/health", "/favicon.ico")
+            path in self._public_paths
             or path.startswith("/.well-known/")
             or path.startswith("/icons/")
         ):

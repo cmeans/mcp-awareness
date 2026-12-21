@@ -353,6 +353,33 @@ sequenceDiagram
     WAF-->>You: 403 Forbidden (never reaches server)
 ```
 
+## Health checks
+
+The server answers two unauthenticated health endpoints. With `AWARENESS_MOUNT_PATH` set they're served under it, like `/mcp` (`/<your-secret>/health`, `/<your-secret>/livez`), and at the root they get 404; the WAF rule in Step 5 lets them through only under the secret path too. With sign-in on (`AWARENESS_AUTH_REQUIRED=true`) neither needs a token.
+
+| Endpoint | Checks | Answers | Use it for |
+|----------|--------|---------|------------|
+| `/health` | Postgres (`SELECT 1` through the connection pool) and, when embeddings are on, the embedding provider | `200` with `status` `ok` or `degraded`, or `503` with `status` `failing` | Load balancers, uptime monitors, deploy scripts: whether this server can serve requests |
+| `/livez` | Nothing but the server itself | Always `200` `{"status": "ok"}` while the process serves HTTP | Docker healthchecks and anything that restarts the server when a check fails |
+
+```json
+{
+  "status": "degraded",
+  "components": {"database": "ok", "embeddings": "failing"},
+  "uptime_sec": 3600.2,
+  "timestamp": "2026-12-21T12:00:00+00:00",
+  "transport": "streamable-http"
+}
+```
+
+- **Database down** (or its connection pool exhausted): `503`, `status` `failing`. Nothing can be read or written.
+- **Embedding provider down**, database fine: `200`, `status` `degraded`. Writes and searches still work, matching by words only. Embeddings also count as failing while the server's own embedding attempts fail (the `awareness-server` alert described under [Enable semantic search](#optional-enable-semantic-search)), even if the provider answers.
+- **Embeddings turned off** (`AWARENESS_EMBEDDING_PROVIDER` unset): `embeddings` is `disabled`, and `status` is `ok`.
+
+Both checks run at the same time, and `/health` waits at most 2 seconds for them: a check that takes longer counts as failing, so a hung database can't hang the endpoint. A check still running is reused by the next request rather than started again, the database result is reused for 1 second and the embedding provider's for 30 seconds, so polling `/health` often adds no load. The reply carries only component names and `ok`, `failing` or `disabled`: never error text, host names, model names or versions. The server log has the details, at DEBUG level.
+
+Use `/livez`, not `/health`, for anything that restarts the server: a database outage makes `/health` fail, and restarting the server wouldn't fix the database. The Compose files' healthchecks call `/livez`.
+
 ## Security considerations
 
 **This is important.** The awareness store may contain personal information — infrastructure details, project knowledge, health data, financial context. Securing the endpoint is not optional.

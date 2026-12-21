@@ -60,6 +60,7 @@ from .embeddings import (
     should_embed,
     text_hash,
 )
+from .health import HEALTH_TIMEOUT, Probe, check_components
 from .helpers import (  # noqa: F401 — re-exports for backward compat
     DEFAULT_QUERY_LIMIT,
     VALID_ALERT_LEVELS,
@@ -969,8 +970,40 @@ def _streamable_http_app() -> Any:
     return mcp.streamable_http_app(stateless_http=STATELESS_HTTP, host=HOST)
 
 
+def _ping_database() -> bool:
+    store.ping(HEALTH_TIMEOUT)
+    return True
+
+
+def _embeddings_available() -> bool:
+    return _get_embedding_provider().is_available()
+
+
+def _embeddings_failing() -> bool:
+    """Whether embedding has been failing in use (#484), which a live check can miss."""
+    return _health.get("embeddings", {}).get("state") == "failing"
+
+
+# /health's live checks. The database is checked at most once a second, the embedding
+# provider at most every 30 s, however often /health is polled.
+_database_probe = Probe("database", _ping_database, ttl=1.0)
+_embeddings_probe = Probe("embeddings", _embeddings_available, ttl=30.0)
+
+
+async def _health_check() -> tuple[int, dict[str, Any]]:
+    """/health: the base reply, with each component's state and the HTTP status.
+
+    503 if the database fails; 200 with status "degraded" if only embeddings fail.
+    """
+    embeddings = _embeddings_probe if _get_embedding_provider().model_name else None
+    status_code, checked = await check_components(_database_probe, embeddings, _embeddings_failing)
+    result = _health_response()
+    result.update(checked)
+    return status_code, result
+
+
 def _health_response() -> dict[str, Any]:
-    """Build the health check response payload."""
+    """Build the base of the health check reply: no dependency is checked here."""
     result: dict[str, Any] = {
         "status": "ok",
         "uptime_sec": round(time.monotonic() - _start_time, 1),
@@ -1040,6 +1073,7 @@ def _wrap_with_auth(app: Any) -> Any:
         auto_provision=OAUTH_AUTO_PROVISION,
         resource_metadata_url=_build_resource_metadata_url(),
         max_concurrent_per_owner=MAX_CONCURRENT_PER_OWNER,
+        mount_path=MOUNT_PATH,
     )
 
 
@@ -1128,7 +1162,7 @@ def _run() -> None:
         inner_app = _streamable_http_app()
         inner_app = _wrap_with_session_registry(inner_app)
         logged_app: _ASGIApp = McpRequestLogger(inner_app)
-        app: _ASGIApp = SecretPathMiddleware(logged_app, MOUNT_PATH, _health_response)
+        app: _ASGIApp = SecretPathMiddleware(logged_app, MOUNT_PATH, _health_check)
 
         if OAUTH_ISSUER:
             app = WellKnownMiddleware(
@@ -1161,7 +1195,7 @@ def _run() -> None:
         inner_app = _streamable_http_app()
         inner_app = _wrap_with_session_registry(inner_app)
         mcp_logged: Any = McpRequestLogger(inner_app)
-        health_app: Any = HealthMiddleware(mcp_logged, _health_response)
+        health_app: Any = HealthMiddleware(mcp_logged, _health_check)
 
         if OAUTH_ISSUER:
             from mcp_awareness.middleware import WellKnownMiddleware

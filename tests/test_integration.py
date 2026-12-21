@@ -154,6 +154,12 @@ class TestHealthEndpoint:
         assert body["transport"] == "streamable-http"
         assert "uptime_sec" in body
         assert "timestamp" in body
+        # The database is checked live; embeddings are off in tests.
+        assert body["components"] == {"database": "ok", "embeddings": "disabled"}
+
+        r = httpx2.get(f"{base}/livez", timeout=3.0)
+        assert r.status_code == 200
+        assert r.json() == {"status": "ok"}
 
 
 class TestSecretPathMiddleware:
@@ -187,6 +193,13 @@ class TestSecretPathMiddleware:
         assert r.status_code == 200
         body = r.json()
         assert body["status"] == "ok"
+        assert body["components"]["database"] == "ok"
+
+        # /secret/livez → 200; /livez and /health without the secret → 404
+        r = httpx2.get(f"{base}{mount}/livez", timeout=3.0)
+        assert (r.status_code, r.json()) == (200, {"status": "ok"})
+        for path in ("/livez", "/health"):
+            assert httpx2.get(f"{base}{path}", timeout=3.0).status_code == 404
 
         # /other → 404 (not the secret path)
         r2 = httpx2.get(f"{base}/other", timeout=3.0)
