@@ -591,6 +591,10 @@ class TestUserExport:
                    VALUES (%s, %s, now(), 'dismissed', 'test action')""",
                 ("export-full", entry_id),
             )
+            cur.execute(
+                "INSERT INTO tool_calls (owner_id, tool, mode) VALUES (%s, 'search', 'list')",
+                ("export-full",),
+            )
 
         args = argparse.Namespace(user_id="export-full", output="-")
         _user_export(pg_dsn, args)
@@ -617,6 +621,14 @@ class TestUserExport:
         assert isinstance(action["timestamp"], str)
         assert "T" in action["timestamp"]
 
+        # Tool calls present with ISO timestamp
+        assert len(data["tool_calls"]) == 1
+        call = data["tool_calls"][0]
+        assert (call["tool"], call["mode"]) == ("search", "list")
+        assert "T" in call["timestamp"]
+
+        with psycopg.connect(pg_dsn) as conn, conn.cursor() as cur:
+            cur.execute("DELETE FROM tool_calls WHERE owner_id = %s", ("export-full",))
         _cleanup_user(pg_dsn, "export-full")
 
     def test_export_user_not_found(
@@ -648,7 +660,7 @@ class TestUserDelete:
     def test_delete_with_confirm(
         self, pg_dsn: str, store: object, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """Delete with --confirm removes user, entries, reads, and actions."""
+        """Delete with --confirm removes user, entries, reads, actions, and tool calls."""
         import uuid
 
         import psycopg
@@ -677,6 +689,10 @@ class TestUserDelete:
                    VALUES (%s, %s, now(), 'dismissed', 'test action')""",
                 ("delete-user", entry_id),
             )
+            cur.execute(
+                "INSERT INTO tool_calls (owner_id, tool) VALUES (%s, 'get_stats')",
+                ("delete-user",),
+            )
 
         args = argparse.Namespace(user_id="delete-user", confirm=True)
         _user_delete(pg_dsn, args)
@@ -685,6 +701,7 @@ class TestUserDelete:
         assert "1 entries" in output
         assert "1 reads" in output
         assert "1 actions" in output
+        assert "1 tool calls" in output
 
         with psycopg.connect(pg_dsn, row_factory=dict_row) as conn, conn.cursor() as cur:
             cur.execute("SELECT * FROM users WHERE id = %s", ("delete-user",))
@@ -694,6 +711,8 @@ class TestUserDelete:
             cur.execute("SELECT * FROM reads WHERE entry_id = %s", (entry_id,))
             assert cur.fetchone() is None
             cur.execute("SELECT * FROM actions WHERE entry_id = %s", (entry_id,))
+            assert cur.fetchone() is None
+            cur.execute("SELECT * FROM tool_calls WHERE owner_id = %s", ("delete-user",))
             assert cur.fetchone() is None
 
     def test_delete_nonexistent_user(

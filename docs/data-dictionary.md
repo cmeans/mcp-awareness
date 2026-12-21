@@ -261,6 +261,27 @@ Agent-reported records of concrete actions taken because of an entry. Permanent 
 | `idx_actions_timestamp` | `timestamp` | B-tree | Time-range queries |
 | `idx_actions_tags_gin` | `tags` | GIN | Fast tag containment queries |
 
+## Table: `tool_calls`
+
+One row per MCP tool call, for every tool. `get_stats` reads it as per-tool counts (`tool_calls` section). Written on a background thread — logging failures never fail or delay the call. Rows older than 90 days are deleted by the background cleanup, for every owner (no `auto_cleanup` opt-in needed).
+
+| Column | Type | Nullable | Description |
+|--------|------|----------|-------------|
+| `id` | BIGSERIAL | No | Auto-incrementing primary key. |
+| `owner_id` | TEXT | No | Owner who made the call. Used for query scoping and RLS. |
+| `tool` | TEXT | No | Tool name (e.g., `"get_knowledge"`). |
+| `mode` | TEXT | Yes | `"list"` or `"full"` for tools with a `mode` parameter (a call without `mode='list'` is `"full"`); `NULL` for tools without one. |
+| `timestamp` | TIMESTAMPTZ | No | When the call was made. Default: `now()`. |
+| `platform` | TEXT | Yes | Which platform made the call. Not filled in yet (`NULL`), like `reads.platform`. |
+
+### Indexes
+
+| Index | Columns | Type | Purpose |
+|-------|---------|------|---------|
+| `idx_tool_calls_owner_timestamp` | `owner_id, timestamp` | B-tree | Per-owner counts over a time range, and retention cleanup |
+
+RLS: enabled and forced, with `owner_isolation` and `owner_insert` policies on `owner_id`, like `reads` and `actions`.
+
 ## Table: `embeddings`
 
 Stores vector embeddings for semantic search. One embedding per entry per model.

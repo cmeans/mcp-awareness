@@ -446,6 +446,84 @@ def _log_reads(entries: list[Any], tool_name: str) -> None:
         logger.debug("Read logging failed for %s", tool_name, exc_info=True)
 
 
+# One worker keeps tool-call rows in order and off the request path.
+_tool_call_pool = concurrent.futures.ThreadPoolExecutor(
+    max_workers=1, thread_name_prefix="tool-calls"
+)
+# Rows waiting to be written. Past the limit (a database outage, say) new rows
+# are dropped, so the queue can't grow without bound or hold up shutdown.
+_TOOL_CALL_QUEUE_LIMIT = 1000
+_tool_calls_queued = 0
+_tool_calls_lock = threading.Lock()
+
+
+def _drop_queued_tool_calls() -> None:
+    """At exit, drop rows still waiting instead of writing them one by one."""
+    _tool_call_pool.shutdown(wait=False, cancel_futures=True)
+
+
+# concurrent.futures joins its pools' workers, draining their queues, from a
+# threading atexit hook, which runs before ``atexit``. Those hooks run in reverse
+# order of registration, so this one, registered later, runs before that drain.
+threading._register_atexit(_drop_queued_tool_calls)  # type: ignore[attr-defined]
+
+
+def _queue_tool_call(owner_id: str, tool: str, mode: str | None) -> None:
+    """Queue one tool-call row for the pool, or drop it if the queue is full."""
+    global _tool_calls_queued
+    with _tool_calls_lock:
+        if _tool_calls_queued >= _TOOL_CALL_QUEUE_LIMIT:
+            logger.debug("Tool-call queue full; not recording a call to %s", tool)
+            return
+        _tool_calls_queued += 1
+    try:
+        _tool_call_pool.submit(_write_tool_call, owner_id, tool, mode)
+    except Exception:
+        _tool_call_written()
+        raise
+
+
+def _tool_call_written() -> None:
+    global _tool_calls_queued
+    with _tool_calls_lock:
+        _tool_calls_queued -= 1
+
+
+def _write_tool_call(owner_id: str, tool: str, mode: str | None) -> None:
+    """Save one tool-call row. Runs in the tool-call pool; never raises."""
+    try:
+        store.log_tool_call(owner_id, tool, mode)
+    except Exception:
+        logger.debug("Tool-call logging failed for %s", tool, exc_info=True)
+    finally:
+        _tool_call_written()
+
+
+class _AwarenessMCP(FastMCP):
+    """FastMCP that counts every tool call (#473).
+
+    Each call to a registered tool queues one ``tool_calls`` row on a background
+    thread: the tool, the owner and, for tools with a ``mode`` parameter,
+    ``list`` or ``full``. Queuing it never fails or delays the call.
+    """
+
+    async def call_tool(self, name: str, arguments: dict[str, Any], **kwargs: Any) -> Any:
+        self._record_tool_call(name, arguments)
+        return await super().call_tool(name, arguments, **kwargs)
+
+    def _record_tool_call(self, name: str, arguments: dict[str, Any]) -> None:
+        try:
+            tool = self._tool_manager.get_tool(name)
+            if tool is None:  # FastMCP reports the unknown tool
+                return
+            mode: str | None = None
+            if "mode" in tool.parameters.get("properties", {}):
+                mode = "list" if arguments.get("mode") == "list" else "full"
+            _queue_tool_call(_owner_id(), name, mode)
+        except Exception:
+            logger.debug("Tool-call logging failed for %s", name, exc_info=True)
+
+
 # ---------------------------------------------------------------------------
 # FastMCP instance
 # ---------------------------------------------------------------------------
@@ -455,7 +533,7 @@ _INSTRUCTIONS = _INSTRUCTIONS_PATH.read_text(encoding="utf-8").strip()
 
 _PUBLIC_URL = os.environ.get("AWARENESS_PUBLIC_URL", "")
 
-mcp = FastMCP(
+mcp = _AwarenessMCP(
     name="mcp-awareness",
     host=HOST,
     port=PORT,

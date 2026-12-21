@@ -26,6 +26,7 @@ import threading
 import time
 import urllib.error
 from collections.abc import Iterator
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, ClassVar
 
@@ -41,7 +42,7 @@ from mcp_awareness.embeddings import OllamaEmbedding
 from mcp_awareness.helpers import parse_min_similarity
 from mcp_awareness.language import SIMPLE
 from mcp_awareness.postgres_store import PostgresStore
-from mcp_awareness.schema import Entry, EntryType, make_id, now_utc
+from mcp_awareness.schema import Entry, EntryType, make_id, now_utc, to_iso
 from mcp_awareness.store import Store
 
 
@@ -1713,6 +1714,190 @@ class TestGetStatsTool:
         assert data["entries"]["pattern"] == 1
         assert data["entries"]["context"] == 1
         assert set(data["sources"]) == {"personal", "nas"}
+
+    @pytest.mark.anyio
+    async def test_get_stats_counts_tool_calls(self) -> None:
+        """tool_calls counts the last 30 days by default, list and full separately (#473)."""
+        _store().log_tool_call(TEST_OWNER, "get_knowledge", "list")
+        _store().log_tool_call(TEST_OWNER, "get_knowledge", "full")
+        _store().log_tool_call(TEST_OWNER, "get_stats", None)
+        _store().log_tool_call("stats-other-owner", "get_tags", None)
+        try:
+            data = json.loads(await server_mod.get_stats())
+        finally:
+            _store().clear("stats-other-owner")
+        since = datetime.fromisoformat(data["tool_calls"]["since"])
+        assert abs((now_utc() - since).days - 30) <= 1
+        assert data["tool_calls"]["tools"] == {
+            "get_knowledge": {"list": 1, "full": 1, "other": 0},
+            "get_stats": {"list": 0, "full": 0, "other": 1},
+        }
+
+    @pytest.mark.anyio
+    async def test_get_stats_since(self) -> None:
+        """since moves the start of the tool-call count."""
+        _store().log_tool_call(TEST_OWNER, "get_stats", None)
+        later = to_iso(now_utc() + timedelta(minutes=1))
+        data = json.loads(await server_mod.get_stats(since=later))
+        assert data["tool_calls"] == {"since": later, "tools": {}}
+
+    @pytest.mark.anyio
+    async def test_get_stats_rejects_bad_since(self) -> None:
+        with pytest.raises(ToolError) as exc_info:
+            await server_mod.get_stats(since="not a date")
+        assert _parse_tool_error(exc_info)["error"]["param"] == "since"
+
+
+class TestToolCallLogging:
+    """Every tool call through MCP queues one tool_calls row (#473)."""
+
+    @staticmethod
+    def _server() -> Any:
+        m = server_mod._AwarenessMCP(name="tool-call-test")
+
+        @m.tool()
+        async def listing(mode: str | None = None) -> str:
+            return "listed"
+
+        @m.tool()
+        async def plain() -> str:
+            return "plain"
+
+        return m
+
+    @staticmethod
+    def _counts(owner_id: str = TEST_OWNER) -> dict[str, dict[str, int]]:
+        server_mod._tool_call_pool.submit(lambda: None).result(timeout=10)
+        return _store().get_tool_call_counts(owner_id, now_utc() - timedelta(days=1))
+
+    def test_server_counts_calls(self) -> None:
+        assert isinstance(server_mod.mcp, server_mod._AwarenessMCP)
+
+    def test_real_mode_tools_expose_mode(self) -> None:
+        """Mode is read from the tool's parameters, which include it for list-mode tools."""
+        assert "mode" in Tool.from_function(server_mod.get_knowledge).parameters["properties"]
+        assert "mode" not in Tool.from_function(server_mod.get_stats).parameters["properties"]
+
+    @pytest.mark.anyio
+    async def test_mode_and_no_mode_calls_are_recorded(self) -> None:
+        m = self._server()
+        await m.call_tool("listing", {"mode": "list"})
+        await m.call_tool("listing", {"mode": "full"})
+        await m.call_tool("listing", {})
+        await m.call_tool("plain", {})
+        assert self._counts() == {
+            "listing": {"list": 1, "full": 2, "other": 0},
+            "plain": {"list": 0, "full": 0, "other": 1},
+        }
+
+    @pytest.mark.anyio
+    async def test_calls_are_recorded_for_the_callers_owner(self) -> None:
+        token = server_mod._owner_ctx.set("tool-call-alice")
+        try:
+            await self._server().call_tool("plain", {})
+        finally:
+            server_mod._owner_ctx.reset(token)
+        try:
+            assert self._counts("tool-call-alice") == {"plain": {"list": 0, "full": 0, "other": 1}}
+            assert self._counts() == {}
+        finally:
+            _store().clear("tool-call-alice")
+
+    @pytest.mark.anyio
+    async def test_unknown_tool_is_not_recorded(self) -> None:
+        with pytest.raises(ToolError):
+            await self._server().call_tool("missing", {})
+        assert self._counts() == {}
+
+    @pytest.mark.anyio
+    async def test_failing_write_does_not_fail_the_call(self, monkeypatch) -> None:
+        def boom(*args: Any, **kwargs: Any) -> None:
+            raise RuntimeError("db down")
+
+        monkeypatch.setattr(_store(), "log_tool_call", boom)
+        result = await self._server().call_tool("plain", {})
+        assert "plain" in str(result)
+        server_mod._tool_call_pool.submit(lambda: None).result(timeout=10)
+
+    @pytest.mark.anyio
+    async def test_failing_queue_does_not_fail_the_call(self, monkeypatch) -> None:
+        def boom(*args: Any, **kwargs: Any) -> None:
+            raise RuntimeError("pool shut down")
+
+        monkeypatch.setattr(server_mod._tool_call_pool, "submit", boom)
+        result = await self._server().call_tool("listing", {"mode": "list"})
+        assert "listed" in str(result)
+        assert server_mod._tool_calls_queued == 0
+
+    @pytest.mark.anyio
+    async def test_full_queue_drops_the_row(self, monkeypatch) -> None:
+        """Past the queue limit a call isn't recorded, but still runs."""
+        m = self._server()
+        monkeypatch.setattr(server_mod, "_TOOL_CALL_QUEUE_LIMIT", 0)
+        assert "plain" in str(await m.call_tool("plain", {}))
+        assert self._counts() == {}
+        monkeypatch.setattr(server_mod, "_TOOL_CALL_QUEUE_LIMIT", 1000)
+        await m.call_tool("plain", {})
+        assert self._counts() == {"plain": {"list": 0, "full": 0, "other": 1}}
+        assert server_mod._tool_calls_queued == 0
+
+    def test_exit_hook_cancels_queued_rows(self, monkeypatch) -> None:
+        """The exit hook shuts the pool down and cancels rows not yet started."""
+        import concurrent.futures
+
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        gate = threading.Event()
+        pool.submit(gate.wait, 10)
+        queued = pool.submit(lambda: None)
+        monkeypatch.setattr(server_mod, "_tool_call_pool", pool)
+        server_mod._drop_queued_tool_calls()
+        gate.set()
+        assert queued.cancelled()
+        pool.shutdown()
+
+    def test_exit_drops_queued_rows(self) -> None:
+        """With the database down, exit doesn't wait to write each queued row.
+
+        20 rows at a 1-second connection timeout each would take about 20 s.
+        """
+        import subprocess
+        import sys
+        import textwrap
+        import time
+
+        script = textwrap.dedent(
+            """
+            import time
+            from psycopg_pool import ConnectionPool
+            from mcp_awareness import server
+            from mcp_awareness.postgres_store import PostgresStore
+
+            s = PostgresStore.__new__(PostgresStore)
+            s._pool = ConnectionPool("postgresql://nobody@127.0.0.1:1/none", min_size=1)
+            server.store = s
+            for _ in range(20):
+                server._queue_tool_call("o", "get_stats", None)
+            time.sleep(0.2)
+            """
+        )
+        t0 = time.monotonic()
+        subprocess.run([sys.executable, "-c", script], capture_output=True, timeout=60)
+        assert time.monotonic() - t0 < 8
+
+    @pytest.mark.anyio
+    async def test_calls_over_mcp_are_recorded(self) -> None:
+        """A call through a real MCP client session reaches the override."""
+        from mcp.shared.memory import create_connected_server_and_client_session
+
+        m = self._server()
+        async with create_connected_server_and_client_session(m) as client:
+            result = await client.call_tool("listing", {"mode": "list"})
+            await client.call_tool("plain", {})
+        assert not result.isError
+        assert self._counts() == {
+            "listing": {"list": 1, "full": 0, "other": 0},
+            "plain": {"list": 0, "full": 0, "other": 1},
+        }
 
 
 class TestGetTagsTool:

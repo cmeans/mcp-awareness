@@ -893,12 +893,23 @@ async def update_entry(
 
 @_srv.mcp.tool()
 @_timed
-async def get_stats() -> str:
+async def get_stats(since: str | None = None) -> str:
     """Get summary statistics: entry counts by type, list of sources, total count.
     Call before get_knowledge to decide whether to pull everything or filter.
+    Also returns tool_calls: how often each tool was called, with calls in
+    mode='list' and full calls counted separately ('other' counts tools that
+    have no mode). since: ISO 8601 timestamp to count tool calls from
+    (default: the last 30 days; calls are kept for 90 days).
     This tool always returns structured JSON. If you receive an unstructured
     error, the failure is in the transport or platform layer, not in awareness."""
-    return json.dumps(_srv.store.get_stats(_srv._owner_id()), indent=2)
+    since_dt = _validate_timestamp(since, "since") or now_utc() - timedelta(days=30)
+    owner_id = _srv._owner_id()
+    stats = _srv.store.get_stats(owner_id)
+    stats["tool_calls"] = {
+        "since": to_iso(since_dt),
+        "tools": _srv.store.get_tool_call_counts(owner_id, since_dt),
+    }
+    return json.dumps(stats, indent=2)
 
 
 @_srv.mcp.tool()

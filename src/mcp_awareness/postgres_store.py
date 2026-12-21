@@ -50,6 +50,9 @@ from .validation import SchemaRefMismatchError
 # so inserts without explicit owner_id still work.
 _DEFAULT_OWNER = os.environ.get("AWARENESS_DEFAULT_OWNER", "system")
 
+# How long tool-call rows are kept before the background cleanup deletes them.
+TOOL_CALL_RETENTION_DAYS = 90
+
 logger = logging.getLogger(__name__)
 
 _SQL_DIR = Path(__file__).parent / "sql"
@@ -234,6 +237,26 @@ class PostgresStore:
                         logger.info("Cleanup: removed %d expired entries for %s", deleted, owner_id)
         except Exception as exc:
             logger.error("Cleanup failed: %s: %s", type(exc).__name__, exc)
+        self._cleanup_tool_calls()
+
+    def _cleanup_tool_calls(self) -> None:
+        """Delete tool-call rows older than the retention period, for every owner.
+
+        Same shape as the entry cleanup: find the owners without an owner
+        context, then delete per owner with the RLS context set and an
+        ``owner_id`` filter in the SQL.
+        """
+        try:
+            cutoff = datetime.now(timezone.utc) - timedelta(days=TOOL_CALL_RETENTION_DAYS)
+            with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+                cur.execute(_load_sql("get_tool_call_owners_before"), (cutoff,))
+                owners = [row["owner_id"] for row in cur.fetchall()]
+            for owner_id in owners:
+                with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+                    self._set_rls_context(cur, owner_id)
+                    cur.execute(_load_sql("cleanup_tool_calls"), (cutoff, owner_id))
+        except Exception as exc:
+            logger.error("Tool-call cleanup failed: %s: %s", type(exc).__name__, exc)
 
     _DEFAULT_WHERE: psql.SQL = psql.SQL("1=1")
     _DEFAULT_ORDER: psql.SQL = psql.SQL("COALESCE(updated, created) DESC")
@@ -956,6 +979,42 @@ class PostgresStore:
         except Exception:
             logger.debug("log_read failed", exc_info=True)
 
+    def log_tool_call(
+        self,
+        owner_id: str,
+        tool: str,
+        mode: str | None,
+        platform: str | None = None,
+    ) -> None:
+        """Record one tool call. Fire-and-forget — failures are silent.
+
+        Waits at most a second for a connection, so a database outage can't
+        hold up the queue of calls waiting to be written.
+        """
+        try:
+            with self._pool.connection(timeout=1) as conn, conn.transaction(), conn.cursor() as cur:
+                self._set_rls_context(cur, owner_id)
+                cur.execute(_load_sql("log_tool_call"), (owner_id, tool, mode, platform))
+        except Exception:
+            logger.debug("log_tool_call failed", exc_info=True)
+
+    def get_tool_call_counts(self, owner_id: str, since: datetime) -> dict[str, dict[str, int]]:
+        """Count an owner's tool calls since a time, per tool: list, full and other.
+
+        ``other`` counts calls to tools that have no ``mode`` parameter.
+        """
+        with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+            self._set_rls_context(cur, owner_id)
+            cur.execute(_load_sql("get_tool_call_counts"), (owner_id, since))
+            return {
+                row["tool"]: {
+                    "list": row["list_calls"],
+                    "full": row["full_calls"],
+                    "other": row["other_calls"],
+                }
+                for row in cur.fetchall()
+            }
+
     def log_action(
         self,
         owner_id: str,
@@ -1592,6 +1651,7 @@ class PostgresStore:
         with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             self._set_rls_context(cur, owner_id)
             cur.execute(_load_sql("clear_reads"), (owner_id,))
+            cur.execute(_load_sql("clear_tool_calls"), (owner_id,))
             cur.execute(_load_sql("clear_actions"), (owner_id,))
             cur.execute(_load_sql("clear_embeddings"), (owner_id,))
             cur.execute(_load_sql("clear_entries"), (owner_id,))
