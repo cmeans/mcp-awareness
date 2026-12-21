@@ -660,7 +660,7 @@ class TestUserDelete:
     def test_delete_with_confirm(
         self, pg_dsn: str, store: object, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """Delete with --confirm removes user, entries, reads, and actions."""
+        """Delete with --confirm removes user, entries, reads, actions, and tool calls."""
         import uuid
 
         import psycopg
