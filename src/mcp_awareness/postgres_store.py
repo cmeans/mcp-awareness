@@ -1655,6 +1655,16 @@ class PostgresStore:
                 (email, canon, display_name, user_id),
             )
 
+    def ping(self, timeout: float) -> None:
+        """Run a trivial query; raise if the database can't answer.
+
+        Waits at most ``timeout`` seconds for a pooled connection, so an exhausted
+        pool fails the check rather than queueing it.
+        """
+        with self._pool.connection(timeout=timeout) as conn, conn.cursor() as cur:
+            cur.execute(_load_sql("ping"))
+            cur.fetchone()
+
     def clear(self, owner_id: str) -> None:
         with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             self._set_rls_context(cur, owner_id)

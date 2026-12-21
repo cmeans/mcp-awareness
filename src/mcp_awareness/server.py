@@ -60,6 +60,7 @@ from .embeddings import (
     should_embed,
     text_hash,
 )
+from .health import HEALTH_TIMEOUT, Probe, check_components
 from .helpers import (  # noqa: F401 — re-exports for backward compat
     DEFAULT_QUERY_LIMIT,
     VALID_ALERT_LEVELS,
@@ -263,6 +264,8 @@ class _ProviderBroken(Exception):
 
 
 _SAVING_FAILS = "saving embeddings fails"
+# How _failure_reason names that in the health state.
+_SAVE_REFUSED = "the database won't save embeddings"
 
 
 # Server health (#484). The server reports failures of what it depends on into
@@ -331,7 +334,7 @@ def _failure_reason(exc: BaseException) -> str:
     """Say what failed without the exception's text, which can name hosts or users."""
     if isinstance(exc, _ProviderBroken):
         if str(exc).startswith(_SAVING_FAILS):
-            return f"the database won't save embeddings: {type(exc.__cause__).__name__}"
+            return f"{_SAVE_REFUSED}: {type(exc.__cause__).__name__}"
         if exc.__cause__ is None:
             return "the provider is unavailable"
         exc = exc.__cause__
@@ -379,26 +382,44 @@ def _health_failed(component: str, exc: BaseException, owner_id: str = "") -> No
         if component == "index_check":
             _index_failing.add(owner_id)
         now = time.monotonic()
-        news = _health.get(component, {}).get("state") != "failing"
+        current = _health.get(component, {})
+        news = current.get("state") != "failing"
+        reason = _failure_reason(exc)
+        # Failing for another reason (the provider came back but saving fails): the
+        # state says so, keeping when the outage began. A new dict, so a check that
+        # read the old one (_embeddings_available) can tell it changed.
+        changed = not news and current.get("error") != reason
         again = not news and now >= _health_reassert_at.get(component, 0.0)
         if news:
-            state = {"state": "failing", "since": to_iso(now_utc()), "error": _failure_reason(exc)}
+            state = {"state": "failing", "since": to_iso(now_utc()), "error": reason}
             if component == "embeddings":
                 state["model"] = _get_embedding_provider().model_name
             _health[component] = state
+        elif changed:
+            _health[component] = {**current, "error": reason}
         if news or again:
             _health_reassert_at[component] = now + _HEALTH_STATUS_INTERVAL
-        _health_submit((component,), news or again)
+        _health_submit((component,), news or again or changed)
 
 
-def _health_ok(component: str, checked: bool = False, owner_id: str = "") -> None:
+def _health_ok(
+    component: str,
+    checked: bool = False,
+    owner_id: str = "",
+    expected: dict[str, str] | None = None,
+) -> bool:
     """Note that a component works. Cheap unless that's news; never blocks.
 
     `checked` records an owner's index check, and writes the status if it's due. The
     check's alert ends only once no owner's check is failing.
+
+    With `expected`, only if the component's state is still that one (compare-and-set):
+    returns False, changing nothing, if a failure was recorded since it was read.
     """
     global _health_status_due
     with _health_lock:
+        if expected is not None and _health.get(component) is not expected:
+            return False
         if checked:
             _index_failing.discard(owner_id)
             _health_checked["last_index_check"] = to_iso(now_utc())
@@ -409,7 +430,7 @@ def _health_ok(component: str, checked: bool = False, owner_id: str = "") -> Non
         # Every write is a new status entry for the index check to embed, so writing
         # on every embed that works would keep the check going forever.
         if not news and not due and component not in _health_unwritten:
-            return
+            return True
         if news:
             _health[component] = {"state": "ok", "since": to_iso(now_utc())}
         if news or due:
@@ -417,6 +438,7 @@ def _health_ok(component: str, checked: bool = False, owner_id: str = "") -> Non
         # A status that's only due leaves the alerts alone.
         retrying = component in _health_unwritten
         _health_submit((component,) if news or retrying else (), news or due)
+    return True
 
 
 def _health_startup() -> None:
@@ -504,14 +526,20 @@ def _embedding_outage(
         _health_failed(component, exc, owner_id)
 
 
-def _embedding_recovered() -> None:
+def _embedding_recovered(expected: dict[str, str] | None = None) -> bool:
+    """Note that embeddings work again. With `expected`, only if the health state is
+    still that one (see _health_ok); returns whether the recovery was recorded."""
     global _embedding_down, _query_retry_at
+    if expected is not None and not _health_ok("embeddings", expected=expected):
+        return False
     with _index_lock:
         was_down, _embedding_down = _embedding_down, False
         _query_retry_at = 0.0
     if was_down:
         logger.info("Embeddings are working again")
-    _health_ok("embeddings")
+    if expected is None:
+        _health_ok("embeddings")
+    return True
 
 
 def _embedding_worked(owner_id: str) -> None:
@@ -969,15 +997,82 @@ def _streamable_http_app() -> Any:
     return mcp.streamable_http_app(stateless_http=STATELESS_HTTP, host=HOST)
 
 
-def _health_response() -> dict[str, Any]:
-    """Build the health check response payload."""
+def _ping_database() -> bool:
+    store.ping(HEALTH_TIMEOUT)
+    return True
+
+
+def _embeddings_available() -> bool:
+    """The provider answers; and, after embedding failed in use, it embeds again.
+
+    Without that tiny embed, an idle server would show embeddings as failing until
+    some write or search happened to embed something. One that works ends the outage
+    here, alert included. An outage in saving embeddings isn't the provider's, so the
+    embed can't prove it over: that waits for a real save.
+    """
+    provider = _get_embedding_provider()
+    if not provider.is_available():
+        return False
+    state = _health.get("embeddings")
+    if (
+        state is not None
+        and state.get("state") == "failing"
+        and not state.get("error", "").startswith(_SAVE_REFUSED)
+    ):
+        _embed_text(provider, "test")  # raises while it still fails
+        # Recover only from the outage read above: one recorded during the embed
+        # (saving fails, say) isn't the embed's to end.
+        return _embedding_recovered(expected=state)
+    return True
+
+
+def _embeddings_failing() -> bool:
+    """Whether embedding has been failing in use (#484), which a live check can miss."""
+    return _health.get("embeddings", {}).get("state") == "failing"
+
+
+# /health's live checks. The database is checked at most once a second, the embedding
+# provider at most every 30 s, however often /health is polled.
+_database_probe = Probe("database", _ping_database, ttl=1.0)
+_embeddings_probe = Probe("embeddings", _embeddings_available, ttl=30.0)
+
+
+async def _health_check(
+    scope: Any = None, include_proxy_stats: bool = True
+) -> tuple[int, dict[str, Any]]:
+    """/health: the base reply, with each component's state and the HTTP status.
+
+    503 if the database fails; 200 with status "degraded" if only embeddings fail.
+    """
+    embeddings = _embeddings_probe if _get_embedding_provider().model_name else None
+    status_code, checked = await check_components(_database_probe, embeddings, _embeddings_failing)
+    result = _health_response(include_proxy_stats)
+    result.update(checked)
+    return status_code, result
+
+
+async def _public_health_check(scope: Any) -> tuple[int, dict[str, Any]]:
+    """/health with the OAuth proxy's counts only for a caller whose token is accepted.
+
+    Served at /<mount>/health when sign-in is on: that path asked for a token until
+    #485 made it public, so the counts it showed only to signed-in callers still are.
+    AuthMiddleware checks a token sent there and marks the request; any other request
+    gets the reply without them.
+    """
+    from .middleware import is_authenticated
+
+    return await _health_check(scope, include_proxy_stats=is_authenticated(scope))
+
+
+def _health_response(include_proxy_stats: bool = True) -> dict[str, Any]:
+    """Build the base of the health check reply: no dependency is checked here."""
     result: dict[str, Any] = {
         "status": "ok",
         "uptime_sec": round(time.monotonic() - _start_time, 1),
         "timestamp": datetime.now(UTC).isoformat(),
         "transport": TRANSPORT,
     }
-    if _oauth_proxy is not None:
+    if include_proxy_stats and _oauth_proxy is not None:
         result["oauth_proxy"] = _oauth_proxy.health_stats()
     return result
 
@@ -1040,6 +1135,7 @@ def _wrap_with_auth(app: Any) -> Any:
         auto_provision=OAUTH_AUTO_PROVISION,
         resource_metadata_url=_build_resource_metadata_url(),
         max_concurrent_per_owner=MAX_CONCURRENT_PER_OWNER,
+        mount_path=MOUNT_PATH,
     )
 
 
@@ -1128,7 +1224,9 @@ def _run() -> None:
         inner_app = _streamable_http_app()
         inner_app = _wrap_with_session_registry(inner_app)
         logged_app: _ASGIApp = McpRequestLogger(inner_app)
-        app: _ASGIApp = SecretPathMiddleware(logged_app, MOUNT_PATH, _health_response)
+        app: _ASGIApp = SecretPathMiddleware(
+            logged_app, MOUNT_PATH, _public_health_check if AUTH_REQUIRED else _health_check
+        )
 
         if OAUTH_ISSUER:
             app = WellKnownMiddleware(
@@ -1161,7 +1259,7 @@ def _run() -> None:
         inner_app = _streamable_http_app()
         inner_app = _wrap_with_session_registry(inner_app)
         mcp_logged: Any = McpRequestLogger(inner_app)
-        health_app: Any = HealthMiddleware(mcp_logged, _health_response)
+        health_app: Any = HealthMiddleware(mcp_logged, _health_check)
 
         if OAUTH_ISSUER:
             from mcp_awareness.middleware import WellKnownMiddleware

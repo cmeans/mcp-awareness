@@ -23,11 +23,13 @@ import logging
 import pathlib
 import time
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from .health import HEALTH_TIMEOUT
 
 logger = logging.getLogger(__name__)
 
@@ -35,8 +37,36 @@ logger = logging.getLogger(__name__)
 # Bounds memory in long-running deployments; LRU-evicts on overflow.
 _MAX_OWNERS = 10_000
 
-# The health response builder is injected so middleware doesn't depend on server globals.
-HealthBuilder = Callable[[], dict[str, Any]]
+# The /health check is injected so middleware doesn't depend on server globals. It
+# gets the request's scope and returns the HTTP status and the JSON reply.
+HealthBuilder = Callable[[Scope], Awaitable[tuple[int, dict[str, Any]]]]
+
+HEALTH_PATH = "/health"
+# Liveness: answers as long as the process serves HTTP, without touching the database
+# or the embedding provider, so a database outage can't get the process restarted.
+LIVENESS_PATH = "/livez"
+_NO_STORE = {"Cache-Control": "no-store"}
+# Set in scope["state"] by AuthMiddleware when a request to a public /health path
+# carries a token it accepts. The path answers either way.
+_AUTHENTICATED = "awareness_authenticated"
+
+
+def is_authenticated(scope: Scope) -> bool:
+    """Whether AuthMiddleware accepted this request's token on a public /health path."""
+    return bool(scope.get("state", {}).get(_AUTHENTICATED))
+
+
+async def _serve_health(
+    kind: str, health_builder: HealthBuilder, scope: Scope, receive: Receive, send: Send
+) -> None:
+    """Answer /health (readiness, checks dependencies) or /livez (liveness, checks nothing)."""
+    if kind == LIVENESS_PATH:
+        resp = JSONResponse({"status": "ok"}, headers=_NO_STORE)
+    else:
+        status_code, payload = await health_builder(scope)
+        resp = JSONResponse(payload, status_code=status_code, headers=_NO_STORE)
+    await resp(scope, receive, send)
+
 
 # Favicon bytes loaded once at import time (~15 KB).
 _FAVICON_PATH = pathlib.Path(__file__).parent / "favicon.ico"
@@ -68,7 +98,7 @@ def _serve_icon(path: str) -> Response | None:
 
 
 class SecretPathMiddleware:
-    """Rewrite /SECRET/mcp -> /mcp, serve /SECRET/health, reject everything else."""
+    """Rewrite /SECRET/mcp -> /mcp, serve /SECRET/health and /SECRET/livez, reject the rest."""
 
     def __init__(
         self,
@@ -94,11 +124,11 @@ class SecretPathMiddleware:
             if icon_resp is not None:
                 await icon_resp(scope, receive, send)
                 return
-            # Health endpoint — served at /SECRET/health
-            if path == f"{self.prefix}/health":
-                health_resp = JSONResponse(self.health_builder())
-                await health_resp(scope, receive, send)
-                return
+            # Health endpoints — served at /SECRET/health and /SECRET/livez only
+            for kind in (HEALTH_PATH, LIVENESS_PATH):
+                if path == f"{self.prefix}{kind}":
+                    await _serve_health(kind, self.health_builder, scope, receive, send)
+                    return
             if path.startswith(self.prefix):
                 scope = dict(scope)
                 scope["path"] = path[len(self.prefix) :] or "/"
@@ -112,7 +142,7 @@ class SecretPathMiddleware:
 
 
 class HealthMiddleware:
-    """Serve /health, pass everything else to the MCP app."""
+    """Serve /health and /livez, pass everything else to the MCP app."""
 
     def __init__(self, app: ASGIApp, health_builder: HealthBuilder) -> None:
         self.app = app
@@ -121,9 +151,8 @@ class HealthMiddleware:
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http":
             path = scope.get("path", "")
-            if path == "/health":
-                health_resp = JSONResponse(self.health_builder())
-                await health_resp(scope, receive, send)
+            if path in (HEALTH_PATH, LIVENESS_PATH):
+                await _serve_health(path, self.health_builder, scope, receive, send)
                 return
             if path == "/favicon.ico" and _FAVICON_BYTES is not None:
                 resp = Response(_FAVICON_BYTES, media_type="image/x-icon")
@@ -242,8 +271,19 @@ class AuthMiddleware:
         auto_provision: bool = False,
         resource_metadata_url: str = "",
         max_concurrent_per_owner: int = 3,
+        mount_path: str = "",
     ) -> None:
         self.app = app
+        # Health and liveness are public: at the root, and under the secret path when
+        # one is set (SecretPathMiddleware runs inside this one and serves them there).
+        prefix = mount_path.rstrip("/")
+        self._public_paths = {"/favicon.ico", HEALTH_PATH, LIVENESS_PATH}
+        # /<mount>/health answers without a token, but a token it accepts shows more
+        # (the server's _public_health_check). Root /health shows the same either way.
+        self._health_paths: set[str] = set()
+        if prefix:
+            self._public_paths |= {f"{prefix}{HEALTH_PATH}", f"{prefix}{LIVENESS_PATH}"}
+            self._health_paths.add(f"{prefix}{HEALTH_PATH}")
         self.jwt_secret = jwt_secret
         self.algorithm = algorithm
         self.oauth_validator = oauth_validator
@@ -259,51 +299,48 @@ class AuthMiddleware:
             return
 
         path = scope.get("path", "")
+        headers = dict(scope.get("headers", []))
+        # latin-1 decodes any bytes: a malformed header is refused below, not a 500.
+        auth_header = headers.get(b"authorization", b"").decode("latin-1")
+        # RFC 7235: auth scheme is case-insensitive
+        has_bearer = auth_header.lower().startswith("bearer ")
+        token = auth_header[7:]  # Strip "Bearer " (or "bearer ", etc.)
+
+        # /health is public, but a token it accepts marks the request, so the reply
+        # can include what only signed-in callers see. Never refused for the token.
+        if path in self._health_paths:
+            if has_bearer and await self._token_valid(token):
+                scope = dict(scope)
+                scope["state"] = {**scope.get("state", {}), _AUTHENTICATED: True}
+            await self.app(scope, receive, send)
+            return
+
         # Skip auth for health, favicon, well-known, icons, and non-MCP paths
         if (
-            path in ("/health", "/favicon.ico")
+            path in self._public_paths
             or path.startswith("/.well-known/")
             or path.startswith("/icons/")
         ):
             await self.app(scope, receive, send)
             return
 
-        # Extract Bearer token
-        headers = dict(scope.get("headers", []))
-        auth_header = headers.get(b"authorization", b"").decode()
-        # RFC 7235: auth scheme is case-insensitive
-        if not auth_header.lower().startswith("bearer "):
+        if not has_bearer:
             resp = self._unauthorized("Missing or invalid Authorization header")
             await resp(scope, receive, send)
             return
 
-        token = auth_header[7:]  # Strip "Bearer " (or "bearer ", etc.)
-
-        # Try self-signed JWT first
-        owner_id, error = self._try_self_signed(token)
-
-        # Fall back to OAuth provider validation. A self-signed (HS*) token
-        # that failed above is never an OAuth token: don't send it there, or
-        # an expired one would get a retryable 503 during a provider outage.
-        if (
-            owner_id is None
-            and self.oauth_validator is not None
-            and not _is_self_signed_token(token)
-        ):
-            try:
-                owner_id = await self._try_oauth(token)
-            except _SigningKeysUnavailable:
-                # Our side can't check the token right now. A 401 would make the
-                # client throw away a token that may well be valid (#420).
-                resp = JSONResponse(
-                    {"error": "Can't verify the token right now; try again shortly"},
-                    status_code=503,
-                    headers={"Retry-After": str(_KEYS_UNAVAILABLE_RETRY_AFTER)},
-                )
-                await resp(scope, receive, send)
-                return
-            if owner_id is not None:
-                error = None
+        try:
+            owner_id, error = await self._authenticate(token)
+        except _SigningKeysUnavailable:
+            # Our side can't check the token right now. A 401 would make the
+            # client throw away a token that may well be valid (#420).
+            resp = JSONResponse(
+                {"error": "Can't verify the token right now; try again shortly"},
+                status_code=503,
+                headers={"Retry-After": str(_KEYS_UNAVAILABLE_RETRY_AFTER)},
+            )
+            await resp(scope, receive, send)
+            return
 
         if owner_id is None:
             resp = self._unauthorized(error or "Invalid token")
@@ -340,6 +377,46 @@ class AuthMiddleware:
                     self._owner_inflight.pop(owner_id, None)
                 else:
                     self._owner_inflight[owner_id] = new_count
+
+    async def _token_valid(self, token: str) -> bool:
+        """Whether a token is valid, for /<mount>/health: no user lookup, no writes.
+
+        Unlike _authenticate it never touches the store or the provider's userinfo
+        (accepting a token never depended on them), and an OAuth check is given up
+        after HEALTH_TIMEOUT, so a hung database or provider can't hold up /health.
+        """
+        if self._try_self_signed(token)[0] is not None:
+            return True
+        if self.oauth_validator is None or _is_self_signed_token(token):
+            return False
+        validate = self.oauth_validator.validate  # type: ignore[attr-defined]
+        try:
+            await asyncio.wait_for(asyncio.to_thread(validate, token), HEALTH_TIMEOUT)
+        except Exception:
+            logger.debug("Token sent to /health not accepted", exc_info=True)
+            return False
+        return True
+
+    async def _authenticate(self, token: str) -> tuple[str | None, str | None]:
+        """Validate a token: (owner_id, None) if accepted, else (None, error or None).
+
+        Raises _SigningKeysUnavailable when the OAuth provider's keys can't be had.
+        """
+        # Try self-signed JWT first
+        owner_id, error = self._try_self_signed(token)
+
+        # Fall back to OAuth provider validation. A self-signed (HS*) token
+        # that failed above is never an OAuth token: don't send it there, or
+        # an expired one would get a retryable 503 during a provider outage.
+        if (
+            owner_id is None
+            and self.oauth_validator is not None
+            and not _is_self_signed_token(token)
+        ):
+            owner_id = await self._try_oauth(token)
+            if owner_id is not None:
+                error = None
+        return owner_id, error
 
     def _try_self_signed(self, token: str) -> tuple[str | None, str | None]:
         """Validate a self-signed JWT (from mcp-awareness-token CLI).

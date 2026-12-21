@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
+import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -37,14 +39,23 @@ from mcp_awareness.middleware import (
 )
 
 
-def _health_builder() -> dict[str, Any]:
+async def _health_builder(_scope: Any = None) -> tuple[int, dict[str, Any]]:
     """Stable health response for testing."""
-    return {
+    return 200, {
         "status": "ok",
         "uptime_sec": 42.0,
         "timestamp": "2026-03-26T00:00:00+00:00",
         "transport": "streamable-http",
     }
+
+
+async def _health_down(_scope: Any = None) -> tuple[int, dict[str, Any]]:
+    """The database is down."""
+    return 503, {"status": "failing", "components": {"database": "failing"}}
+
+
+async def _health_unused(_scope: Any = None) -> tuple[int, dict[str, Any]]:
+    raise AssertionError("liveness must not run the health checks")
 
 
 async def _dummy_app(scope: dict[str, Any], receive: Any, send: Any) -> None:
@@ -135,6 +146,32 @@ class TestSecretPathMiddleware:
         assert data["uptime_sec"] == 42.0
         assert data["transport"] == "streamable-http"
         assert "timestamp" in data
+
+    @pytest.mark.anyio
+    async def test_health_endpoint_passes_status_code(self) -> None:
+        """/secret/health answers with the check's status code (503: database down)."""
+        app = SecretPathMiddleware(_dummy_app, "/secret", _health_down)
+        scope = {"type": "http", "path": "/secret/health", "method": "GET"}
+        status, body = await _collect_response(app, scope)
+        assert status == 503
+        assert json.loads(body)["status"] == "failing"
+
+    @pytest.mark.anyio
+    async def test_liveness_under_secret_path(self) -> None:
+        """/secret/livez answers ok without running the health checks."""
+        app = SecretPathMiddleware(_dummy_app, "/secret", _health_unused)
+        scope = {"type": "http", "path": "/secret/livez", "method": "GET"}
+        status, body = await _collect_response(app, scope)
+        assert status == 200
+        assert json.loads(body) == {"status": "ok"}
+
+    @pytest.mark.anyio
+    async def test_health_paths_without_secret_return_404(self) -> None:
+        """/health and /livez outside the secret path are 404, like everything else."""
+        app = SecretPathMiddleware(_dummy_app, "/secret", _health_unused)
+        for path in ("/health", "/livez"):
+            status, _body = await _collect_response(app, {"type": "http", "path": path})
+            assert status == 404
 
     @pytest.mark.anyio
     async def test_non_secret_path_returns_404(self) -> None:
@@ -246,6 +283,25 @@ class TestHealthMiddleware:
         assert data["uptime_sec"] == 42.0
         assert data["transport"] == "streamable-http"
         assert "timestamp" in data
+
+    @pytest.mark.anyio
+    async def test_health_endpoint_passes_status_code(self) -> None:
+        """/health answers with the check's status code (503: database down)."""
+        app = HealthMiddleware(_dummy_app, _health_down)
+        scope = {"type": "http", "path": "/health", "method": "GET"}
+        status, body, headers = await _collect_response_with_headers(app, scope)
+        assert status == 503
+        assert json.loads(body)["components"] == {"database": "failing"}
+        assert (b"cache-control", b"no-store") in headers
+
+    @pytest.mark.anyio
+    async def test_liveness(self) -> None:
+        """/livez answers ok without running the health checks."""
+        app = HealthMiddleware(_dummy_app, _health_unused)
+        scope = {"type": "http", "path": "/livez", "method": "GET"}
+        status, body = await _collect_response(app, scope)
+        assert status == 200
+        assert json.loads(body) == {"status": "ok"}
 
     @pytest.mark.anyio
     async def test_other_paths_pass_through(self) -> None:
@@ -496,6 +552,8 @@ class TestRunTransportWiring:
         assert len(captured_app) == 1
         assert isinstance(captured_app[0], GZipMiddleware)
         assert isinstance(captured_app[0].app, AuthMiddleware)
+        # The secret path's health endpoints stay public with auth on.
+        assert {"/secret/health", "/secret/livez"} <= captured_app[0].app._public_paths
 
     def test_http_auth_required_no_secret_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """AUTH_REQUIRED without JWT_SECRET raises ValueError."""
@@ -701,6 +759,206 @@ class TestAuthMiddleware:
         }
         status, _body = await _collect_response(app, scope)
         assert status == 200
+
+    @pytest.mark.anyio
+    async def test_liveness_path_skips_auth(self) -> None:
+        """/livez bypasses JWT auth."""
+        app = self._make_app()
+        scope = {"type": "http", "path": "/livez", "method": "GET", "headers": []}
+        status, _body = await _collect_response(app, scope)
+        assert status == 200
+
+    @pytest.mark.anyio
+    async def test_mount_health_marks_accepted_token(self) -> None:
+        """/<mount>/health checks a token it's sent, marks it if accepted, never refuses."""
+        from mcp_awareness.middleware import is_authenticated
+
+        seen: list[bool] = []
+
+        async def app_(scope: dict[str, Any], receive: Any, send: Any) -> None:
+            seen.append(is_authenticated(scope))
+            await _dummy_app(scope, receive, send)
+
+        app = AuthMiddleware(app_, _JWT_SECRET, mount_path="/secret")
+        for headers in (
+            [(b"authorization", f"Bearer {self._make_token()}".encode())],
+            [(b"authorization", b"Bearer not-a-jwt")],
+            [(b"authorization", b"Basic abc")],
+            [],
+        ):
+            scope = {"type": "http", "path": "/secret/health", "method": "GET", "headers": headers}
+            status, _body = await _collect_response(app, scope)
+            assert status == 200
+        # Root /health and /<mount>/livez don't check tokens: they show the same to all.
+        for path in ("/health", "/secret/livez"):
+            headers = [(b"authorization", f"Bearer {self._make_token()}".encode())]
+            scope = {"type": "http", "path": path, "method": "GET", "headers": headers}
+            await _collect_response(app, scope)
+        assert seen == [True, False, False, False, False, False]
+
+    @pytest.mark.anyio
+    async def test_mount_health_answers_when_keys_unavailable(self) -> None:
+        """Can't check an OAuth token on /<mount>/health: answer, unmarked, not 503."""
+        from jwt import PyJWKClientConnectionError
+
+        from mcp_awareness.middleware import is_authenticated
+
+        validator = MagicMock()
+        validator.validate.side_effect = PyJWKClientConnectionError("down")
+        seen: list[bool] = []
+
+        async def app_(scope: dict[str, Any], receive: Any, send: Any) -> None:
+            seen.append(is_authenticated(scope))
+            await _dummy_app(scope, receive, send)
+
+        app = AuthMiddleware(app_, _JWT_SECRET, oauth_validator=validator, mount_path="/secret")
+        rs256 = "eyJhbGciOiJSUzI1NiJ9.e30.c2ln"  # header {"alg": "RS256"}
+        scope = {
+            "type": "http",
+            "path": "/secret/health",
+            "method": "GET",
+            "headers": [(b"authorization", f"Bearer {rs256}".encode())],
+        }
+        status, _body = await _collect_response(app, scope)
+        assert status == 200
+        assert seen == [False]
+        assert validator.validate.called
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize(
+        ("path", "expected"),
+        [
+            ("/health", 200),
+            ("/livez", 200),
+            ("/secret/health", 200),
+            ("/favicon.ico", 200),
+            ("/icons/awareness-64.svg", 200),
+            ("/.well-known/oauth-protected-resource", 200),
+            ("/mcp", 401),
+        ],
+    )
+    async def test_undecodable_authorization_header(self, path: str, expected: int) -> None:
+        """Bytes that aren't UTF-8 in Authorization are a bad token, never a 500."""
+        app = AuthMiddleware(_dummy_app, _JWT_SECRET, mount_path="/secret")
+        scope = {
+            "type": "http",
+            "path": path,
+            "method": "GET",
+            "headers": [(b"authorization", b"Bearer \xff\xfe")],
+        }
+        status, _body = await _collect_response(app, scope)
+        assert status == expected
+
+    @pytest.mark.anyio
+    async def test_mount_health_token_check_touches_no_user_data(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A valid token on /<mount>/health marks the request without a user lookup,
+        the userinfo endpoint or auto-provisioning."""
+        from mcp_awareness.middleware import is_authenticated
+
+        def forbidden(*args: Any, **kwargs: Any) -> Any:
+            raise AssertionError("the health path looked up the user")
+
+        monkeypatch.setattr(AuthMiddleware, "_resolve_user", forbidden)
+        validator = MagicMock()
+        validator.validate.return_value = {"owner_id": "alice"}
+        validator.fetch_userinfo.side_effect = forbidden
+        seen: list[bool] = []
+
+        async def app_(scope: dict[str, Any], receive: Any, send: Any) -> None:
+            seen.append(is_authenticated(scope))
+            await _dummy_app(scope, receive, send)
+
+        app = AuthMiddleware(
+            app_, _JWT_SECRET, oauth_validator=validator, auto_provision=True, mount_path="/secret"
+        )
+        rs256 = "eyJhbGciOiJSUzI1NiJ9.e30.c2ln"  # header {"alg": "RS256"}
+        for token in (rs256, self._make_token()):
+            scope = {
+                "type": "http",
+                "path": "/secret/health",
+                "method": "GET",
+                "headers": [(b"authorization", f"Bearer {token}".encode())],
+            }
+            status, _body = await _collect_response(app, scope)
+            assert status == 200
+        assert seen == [True, True]
+        validator.validate.assert_called_once_with(rs256)
+
+    @pytest.mark.anyio
+    async def test_mount_health_with_a_hung_token_check_answers_in_time(self) -> None:
+        """An OAuth check that hangs is given up after HEALTH_TIMEOUT; still 200."""
+        from mcp_awareness.health import HEALTH_TIMEOUT
+        from mcp_awareness.middleware import is_authenticated
+
+        release = threading.Event()
+        validator = MagicMock()
+        validator.validate.side_effect = lambda _token: release.wait(30)
+        seen: list[bool] = []
+
+        async def app_(scope: dict[str, Any], receive: Any, send: Any) -> None:
+            seen.append(is_authenticated(scope))
+            await _dummy_app(scope, receive, send)
+
+        app = AuthMiddleware(app_, _JWT_SECRET, oauth_validator=validator, mount_path="/secret")
+        scope = {
+            "type": "http",
+            "path": "/secret/health",
+            "method": "GET",
+            "headers": [(b"authorization", b"Bearer eyJhbGciOiJSUzI1NiJ9.e30.c2ln")],
+        }
+        try:
+            started = time.monotonic()
+            status, _body = await _collect_response(app, scope)
+            elapsed = time.monotonic() - started
+        finally:
+            release.set()
+        assert status == 200
+        assert seen == [False]
+        assert elapsed < HEALTH_TIMEOUT + 1.0
+
+    @pytest.mark.anyio
+    async def test_health_paths_under_mount_path_skip_auth(self) -> None:
+        """With a secret path, /SECRET/health and /SECRET/livez bypass auth too."""
+        app = AuthMiddleware(_dummy_app, _JWT_SECRET, mount_path="/secret/")
+        for path in ("/secret/health", "/secret/livez", "/health", "/livez"):
+            scope = {"type": "http", "path": path, "method": "GET", "headers": []}
+            status, _body = await _collect_response(app, scope)
+            assert status == 200, path
+        scope = {"type": "http", "path": "/secret/mcp", "method": "POST", "headers": []}
+        status, _body = await _collect_response(app, scope)
+        assert status == 401
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize(
+        ("mount", "path"),
+        [
+            ("/secret", "/secret/health/"),
+            ("/secret", "/secret/healthz"),
+            ("/secret", "/secret/health/../mcp"),
+            ("/secret", "//secret/health"),
+            ("/secret", "/secret/HEALTH"),
+            ("/secret", "/secret/livez/"),
+            ("", "/health/"),
+            ("", "/livez/x"),
+            ("", "/healthz"),
+        ],
+    )
+    async def test_only_exact_health_paths_skip_auth(self, mount: str, path: str) -> None:
+        """The public paths match exactly: no prefix, suffix, case or slash variants."""
+        app = AuthMiddleware(_dummy_app, _JWT_SECRET, mount_path=mount)
+        scope = {"type": "http", "path": path, "method": "GET", "headers": []}
+        status, _body = await _collect_response(app, scope)
+        assert status == 401
+
+    @pytest.mark.anyio
+    async def test_prefixed_health_paths_need_auth_without_mount_path(self) -> None:
+        """Without a secret path, only the root health paths are public."""
+        app = self._make_app()
+        scope = {"type": "http", "path": "/secret/health", "method": "GET", "headers": []}
+        status, _body = await _collect_response(app, scope)
+        assert status == 401
 
     @pytest.mark.anyio
     async def test_favicon_path_skips_auth(self) -> None:
