@@ -23,6 +23,8 @@ briefing is pre-filtered. Raw data remains available via drill-down resources.
 
 from __future__ import annotations
 
+import re
+import string
 from datetime import UTC, datetime
 from typing import Any
 
@@ -31,6 +33,52 @@ from .store import Store
 
 _URGENCY_RANK = {"low": 0, "normal": 1, "high": 2}
 _MAX_FIRED_IN_BRIEFING = 10
+
+# Pattern conditions that must equal the alert's own values. The specific ones are enough
+# to match an alert; the broad ones cover many, so the pattern's effect must match too.
+_SPECIFIC_FIELDS = ("alert_id", "metric")
+_ALERT_FIELDS = ("source", "alert_type", *_SPECIFIC_FIELDS)
+
+# Every condition the collator reads; it ignores any other.
+PATTERN_CONDITIONS = (*_ALERT_FIELDS, "day_of_week", "hour_range")
+
+WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+
+# Words in a pattern's effect or an alert that say nothing about which alert it is.
+_STOP_WORDS = frozenset(
+    ("suppress", "ignore", "skip", "the", "a", "an", "on", "in", "for", "and", "or", "is", "at")
+)
+
+# Words that don't count as shared, but do count towards the length of an effect, so
+# "high memory for 10 minutes" isn't half matched by "high". Words that
+# don't start with a letter (10, 1.5, 10:00, 5m) are treated alike.
+_FILLER_WORDS = frozenset(
+    (
+        *("to", "of", "with", "from", "by", "as", "be", "been", "are", "was", "were", "has"),
+        *("have", "it", "its", "this", "that", "these", "no", "not", "will", "should", "may"),
+        *(
+            "when",
+            "while",
+            "if",
+            "do",
+            "but",
+            "above",
+            "below",
+            "over",
+            "under",
+            "after",
+            "before",
+            "during",
+            "until",
+            "than",
+            "then",
+            "every",
+        ),
+        *("expect", "expected", "alert", "alerts"),
+        *("second", "seconds", "minute", "minutes", "min", "hour", "hours", "day", "days"),
+        *("week", "weeks", "month", "months"),
+    )
+)
 
 
 def _suppression_tags_match(s_tags: list[str], alert: Entry) -> bool:
@@ -101,19 +149,26 @@ def is_suppressed(alert: Entry, suppressions: list[Entry]) -> bool:
 def matches_pattern(alert: Entry, patterns: list[Entry]) -> bool:
     """Check if an alert matches a learned pattern (expected anomaly).
 
-    Evaluates pattern conditions (day_of_week, hour_range) and checks if
-    the pattern's effect is relevant to the alert via keyword matching.
+    The alert must equal the pattern in every alert field its conditions name (source,
+    alert_type, alert_id, metric); a null or blank one doesn't count as named. Unless they
+    name alert_id or metric, the words of its effect must match too: a source or
+    alert_type alone would hide unrelated alerts. The time conditions (day_of_week,
+    hour_range) must hold in every case.
     """
     now = datetime.now(UTC)
-    alert_data = alert.data
 
     for p in patterns:
-        p_data = p.data
-        conditions = p_data.get("conditions", {})
-        effect = p_data.get("effect", "")
+        # Conditions written straight to the database may not be an object.
+        conditions = p.data.get("conditions")
+        if not isinstance(conditions, dict):
+            conditions = {}
+        named = {f: conditions[f] for f in _ALERT_FIELDS if conditions.get(f) not in (None, "")}
 
-        # Check if the pattern's effect is relevant to this alert
-        if not _effect_matches_alert(effect, alert_data):
+        if not _fields_match(named, alert):
+            continue
+        if not any(f in named for f in _SPECIFIC_FIELDS) and not _effect_matches_alert(
+            str(p.data.get("effect") or ""), alert.data
+        ):
             continue
 
         # Evaluate conditions — all must match
@@ -125,74 +180,63 @@ def matches_pattern(alert: Entry, patterns: list[Entry]) -> bool:
     return False
 
 
+def _fields_match(named: dict[str, Any], alert: Entry) -> bool:
+    """Check that an alert has exactly the value a pattern names for each field."""
+    return all(
+        (alert.source if field == "source" else alert.data.get(field)) == value
+        for field, value in named.items()
+    )
+
+
+def _words(text: str) -> set[str]:
+    """The words of a text that can tell alerts apart: lowercase, no punctuation around
+    them, split at hyphens and dashes but not at underscores (cpu_pct is one word)."""
+    parts = re.split(r"[\s\-\u2013\u2014]+", text.lower())
+    return {w for part in parts if (w := part.strip(string.punctuation))} - _STOP_WORDS
+
+
 def _effect_matches_alert(effect: str, alert_data: dict[str, Any]) -> bool:
-    """Check if a pattern's effect string is relevant to an alert.
+    """Check if a pattern's effect string is relevant to an alert, by shared words.
 
-    Uses word-overlap matching: splits both the effect and alert fields into
-    words and checks for significant overlap (ignoring common stop words).
+    One word in common isn't enough: a false match hides a real alert. The alert has to
+    share two of the effect's words, or at least half of them.
     """
-    if not effect:
+    effect_words = _words(effect)
+    if not effect_words:
         return False
-    stop_words = {
-        "suppress",
-        "ignore",
-        "skip",
-        "the",
-        "a",
-        "an",
-        "on",
-        "in",
-        "for",
-        "and",
-        "or",
-        "is",
-        "at",
-    }
-    effect_words = set(effect.lower().replace("—", " ").replace("-", " ").split()) - stop_words
+    fields = ("alert_id", "alert_type", "metric", "message")
+    alert_words = _words(" ".join(str(alert_data.get(f) or "") for f in fields))
+    shared = sum(1 for w in effect_words & alert_words if w not in _FILLER_WORDS and w[0].isalpha())
+    return shared >= 2 or (shared == 1 and len(effect_words) <= 2)
 
-    tokens = [
-        alert_data.get("alert_id", ""),
-        alert_data.get("alert_type", ""),
-        alert_data.get("metric", ""),
-        alert_data.get("message", ""),
-    ]
-    for token in tokens:
-        if not token:
-            continue
-        token_words = set(token.lower().replace("—", " ").replace("-", " ").split()) - stop_words
-        # Match if any effect word appears in the token or vice versa
-        if effect_words & token_words:
-            return True
-    return False
+
+def valid_hour_range(value: Any) -> bool:
+    """Whether a pattern's hour_range is usable: two hours from 0 to 24."""
+    return (
+        isinstance(value, list)
+        and len(value) == 2
+        and all(type(h) in (int, float) and 0 <= h <= 24 for h in value)
+    )
 
 
 def _conditions_match(conditions: dict[str, Any], now: datetime) -> bool:
-    """Evaluate all conditions against current time. Empty conditions = always match."""
-    if not conditions:
+    """Whether the time conditions hold now. A null one counts as not given.
+
+    One that can't be read doesn't hold: the alert shows, instead of staying hidden at
+    every hour.
+    """
+    day = conditions.get("day_of_week")
+    if day is not None and str(day).lower() != WEEKDAYS[now.weekday()]:
+        return False
+    hours = conditions.get("hour_range")
+    if hours is None:
         return True
-    for key, value in conditions.items():
-        if key == "day_of_week":
-            day_names = [
-                "monday",
-                "tuesday",
-                "wednesday",
-                "thursday",
-                "friday",
-                "saturday",
-                "sunday",
-            ]
-            current_day = day_names[now.weekday()]
-            if current_day != str(value).lower():
-                return False
-        elif key == "hour_range" and isinstance(value, list) and len(value) == 2:
-            if value[0] > value[1]:
-                # Overnight wraparound (e.g., [22, 6] = 10 PM to 6 AM)
-                if not (now.hour >= value[0] or now.hour < value[1]):
-                    return False
-            else:
-                if not (value[0] <= now.hour < value[1]):
-                    return False
-    return True
+    if not valid_hour_range(hours):
+        return False
+    start, end = hours
+    if start > end:  # overnight: [22, 6] is 10 PM to 6 AM
+        return bool(now.hour >= start or now.hour < end)
+    return bool(start <= now.hour < end)
 
 
 def compose_summary(briefing: dict[str, Any]) -> str:

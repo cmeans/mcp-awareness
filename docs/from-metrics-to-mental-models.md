@@ -207,7 +207,8 @@ async def report_alert(
     message: str,
     details: dict = None,  # Source-specific details
     diagnostics: dict = None,  # Captured at detection time
-    resolved: bool = False # Set True to resolve an existing alert
+    resolved: bool = False, # Set True to resolve an existing alert
+    metric: str = None     # "cpu_pct"; suppressions and patterns can name it
 ) -> str:
     """Report an alert or resolve an existing one. Diagnostics should
     be captured at detection time — evidence may be transient."""
@@ -224,8 +225,8 @@ async def learn_pattern(
     source: str,           # Which system this applies to
     tags: list[str],
     description: str,      # "qBittorrent sometimes stopped for maintenance on Fridays"
-    conditions: dict = None,  # {"day_of_week": "friday"}
-    effect: str = None,    # "suppress qbittorrent_stopped alerts"
+    conditions: dict = None,  # {"alert_id": "qbittorrent_stopped", "day_of_week": "friday"}
+    effect: str = None,    # "qBittorrent is stopped on purpose"
     learned_from: str = "conversation"
 ) -> str:
     """Record an operational pattern learned from conversation.
@@ -336,8 +337,8 @@ All entries in the store share a common envelope:
 ```json
 {
   "description": "qBittorrent sometimes stopped for maintenance on Fridays",
-  "conditions": { "day_of_week": "friday" },
-  "effect": "suppress qbittorrent_stopped alerts",
+  "conditions": { "alert_id": "qbittorrent_stopped", "day_of_week": "friday" },
+  "effect": "qBittorrent is stopped on purpose",
   "learned_from": "conversation"
 }
 ```
@@ -407,7 +408,7 @@ User: "Stop bugging me about disk I/O for an hour"
 
 1. Agent alerts: "qBittorrent isn't running"
 2. User: "yeah, I stopped it for maintenance"
-3. Agent calls `learn_pattern(source="synology-nas", description="qBittorrent sometimes stopped for maintenance on Fridays", conditions={"day_of_week": "friday"}, effect="suppress qbittorrent_stopped")`
+3. Agent calls `learn_pattern(source="synology-nas", description="qBittorrent sometimes stopped for maintenance on Fridays", conditions={"alert_id": "qbittorrent_stopped", "day_of_week": "friday"}, effect="qBittorrent is stopped on purpose")`
 4. Pattern is now in the store — any agent, any platform, reads it
 5. Future Fridays: any agent sees qBittorrent stopped + reads the pattern + doesn't alert
 

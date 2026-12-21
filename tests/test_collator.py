@@ -17,9 +17,13 @@
 """Tests for collation logic: suppression evaluation, pattern matching, briefing generation."""
 
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 from mcp_awareness.collator import (
+    PATTERN_CONDITIONS,
     compose_mention,
     compose_summary,
     generate_briefing,
@@ -287,6 +291,185 @@ class TestMatchesPattern:
         alert = _make_alert(message="qBittorrent stopped — should always be running")
         pattern = _make_pattern(effect="suppress qbittorrent stopped")
         assert matches_pattern(alert, [pattern])
+
+    @pytest.mark.parametrize(
+        ("effect", "matches"),
+        [
+            ("high memory during nightly backup", False),  # 1 of 5 words
+            ("high memory backup", False),  # 1 of 3
+            ("high memory", True),  # 1 of 2, half
+            ("CPU", True),  # its only word
+            ("high load during nightly backup, cpu", True),  # 2 of 6
+            ("Expect (high) CPU, briefly, during scrubs.", True),  # punctuation
+            ("cpu-usage above normal limits", True),  # hyphens split words
+            ("the for a", False),  # only stop words
+            ("threshold crossed nightly, cpu_pct", True),  # alert_type and metric
+            ("high\u2013cpu load all night", True),  # en dash
+            ("high\u2014cpu load all night", True),  # em dash
+            ("", False),
+        ],
+    )
+    def test_effect_word_threshold(self, effect, matches):
+        alert = _make_alert(
+            alert_id="a1", alert_type="threshold", metric="cpu_pct", message="High CPU usage"
+        )
+        assert matches_pattern(alert, [_make_pattern(effect=effect)]) is matches
+
+    @pytest.mark.parametrize(
+        ("effect", "message"),
+        [
+            ("expect high CPU for 10 minutes", "Backup failed 10 minutes ago"),
+            ("usage expected to rise after the backup", "Disk failed to respond after reboot"),
+            ("router drops with loss of signal", "CPU at 95% of limit, with no recovery"),
+            ("high memory for 10 minutes", "High CPU"),  # filler still counts as length
+            ("dropped 443 of 8080 packets", "8080 requests, 443 slow"),  # numbers
+            ("backup 10:00", "Disk failed at 10:00"),
+            ("high cpu for 5m after 2am", "Backup failed 5m after 2am"),
+            ("if disks do spin but slowly", "If backups do fail but quietly"),
+            ("load over eight, under nine, below ten", "Heat over limit, under fan, below roof"),
+            ("network latency rises above limit at weekends", "Disk usage above limit"),
+            ("noise on the attic sensor", "Fan on the roof failed"),  # stop words
+        ],
+    )
+    def test_filler_words_hide_nothing(self, effect, message):
+        alert = _make_alert(alert_id="x1", alert_type="structural", metric="", message=message)
+        assert not matches_pattern(alert, [_make_pattern(effect=effect)])
+
+    @pytest.mark.parametrize("conditions", ["CPU above 80%", None, ["cpu_pct"], 3])
+    def test_conditions_that_arent_an_object(self, conditions):
+        """The demo data used to have such a pattern; it mustn't break the briefing."""
+        alert = _make_alert(metric="cpu_pct")
+        for effect, matches in (("", False), ("suppress cpu_pct", True)):
+            pattern = _make_pattern(effect=effect)
+            pattern.data["conditions"] = conditions
+            assert matches_pattern(alert, [pattern]) is matches
+
+    @pytest.mark.parametrize("effect", [None, 7, ["suppress cpu_pct"]])
+    def test_effect_that_isnt_text(self, effect):
+        pattern = _make_pattern()
+        pattern.data["effect"] = effect
+        matches_pattern(_make_alert(), [pattern])  # doesn't raise
+
+    @pytest.mark.parametrize(
+        "hours", ["02:00-04:00", ["0", "24"], [None, 24], [0], [0, 12, 24], [True, 24], [-1, 24]]
+    )
+    def test_unreadable_hour_range_never_holds(self, hours):
+        """It neither breaks the briefing nor hides the alert at every hour."""
+        for conditions in ({"alert_id": "a1"}, {}):
+            pattern = _make_pattern(conditions={**conditions, "hour_range": hours})
+            assert not matches_pattern(_make_alert(), [pattern])
+
+    def test_null_time_conditions_count_as_not_given(self):
+        conditions = {"alert_id": "a1", "hour_range": None, "day_of_week": None}
+        assert matches_pattern(_make_alert(), [_make_pattern(conditions=conditions)])
+
+    @pytest.mark.parametrize(
+        ("hours", "hour", "matches"),
+        [
+            ([22, 6], 22, True),
+            ([22, 6], 5, True),
+            ([22, 6], 6, False),
+            ([2, 6], 2, True),
+            ([2, 6], 6, False),
+        ],
+    )
+    def test_hour_range_ends_before_its_last_hour(self, hours, hour, matches):
+        with patch("mcp_awareness.collator.datetime") as mock_dt:
+            mock_dt.now.return_value = datetime(2026, 3, 19, hour, 0, tzinfo=UTC)
+            pattern = _make_pattern(conditions={"hour_range": hours})
+            assert matches_pattern(_make_alert(), [pattern]) is matches
+
+    def test_whole_day_hour_range(self):
+        assert matches_pattern(_make_alert(), [_make_pattern(conditions={"hour_range": [0, 24]})])
+
+    def test_shared_words_count_across_fields(self):
+        alert = _make_alert(alert_id="scrub", metric="disk_busy", message="Slow")
+        pattern = _make_pattern(effect="monthly scrub makes disk_busy climb")
+        assert matches_pattern(alert, [pattern])
+
+    @pytest.mark.parametrize(
+        ("conditions", "matches"),
+        [
+            ({"alert_id": "cpu-1"}, True),
+            ({"metric": "cpu_pct"}, True),
+            (
+                {
+                    "source": "nas",
+                    "alert_type": "threshold",
+                    "alert_id": "cpu-1",
+                    "metric": "cpu_pct",
+                },
+                True,
+            ),
+            ({"source": "router"}, False),
+            ({"alert_type": "structural"}, False),
+            ({"alert_id": "cpu"}, False),  # no partial match
+            ({"metric": "CPU_PCT"}, False),  # nor another case
+            ({"alert_id": "cpu-1", "metric": "mem_pct"}, False),  # every one must match
+            ({"metric": ["cpu_pct"]}, False),
+        ],
+    )
+    def test_named_fields_match_exactly(self, conditions, matches):
+        alert = _make_alert(
+            source="nas", alert_id="cpu-1", alert_type="threshold", metric="cpu_pct"
+        )
+        # Words alone would say the opposite in every case.
+        effect = "unrelated words entirely" if matches else "suppress cpu_pct"
+        pattern = _make_pattern(effect=effect, conditions=conditions)
+        assert matches_pattern(alert, [pattern]) is matches
+
+    @pytest.mark.parametrize(
+        "conditions",
+        [
+            {"source": "nas"},
+            {"alert_type": "structural"},
+            {"source": "nas", "alert_type": "structural"},
+            {"source": "nas", "alert_id": None},
+        ],
+    )
+    def test_broad_fields_need_the_effect_too(self, conditions):
+        """Naming only a source or a type doesn't hide everything it covers."""
+        raid = _make_alert(
+            alert_id="raid", alert_type="structural", metric="", message="RAID array degraded"
+        )
+        stopped = _make_alert(alert_id="qbittorrent_stopped", alert_type="structural", metric="")
+        elsewhere = _make_alert(
+            source="ci", alert_id="qbittorrent_stopped", alert_type="threshold", metric=""
+        )
+        pattern = _make_pattern(effect="qbittorrent_stopped is normal", conditions=conditions)
+        assert not matches_pattern(raid, [pattern])
+        assert matches_pattern(stopped, [pattern])
+        assert not matches_pattern(elsewhere, [pattern])  # the fields still have to match
+        assert not matches_pattern(raid, [_make_pattern(effect="", conditions=conditions)])
+
+    def test_named_field_the_alert_lacks(self):
+        alert = _make_alert(metric="cpu_pct")
+        del alert.data["metric"]
+        pattern = _make_pattern(effect="", conditions={"metric": "cpu_pct"})
+        assert not matches_pattern(alert, [pattern])
+
+    @pytest.mark.parametrize("blank", [None, ""])
+    def test_null_or_blank_field_counts_as_not_named(self, blank):
+        alert = _make_alert(metric="cpu_pct")
+        conditions = {"metric": blank, "alert_id": blank, "source": blank}
+        assert matches_pattern(
+            alert, [_make_pattern(effect="suppress cpu_pct", conditions=conditions)]
+        )
+        assert not matches_pattern(
+            alert, [_make_pattern(effect="suppress disk_pct", conditions=conditions)]
+        )
+        alert.data["metric"] = ""  # a cleared metric isn't what a blank condition names
+        assert not matches_pattern(
+            alert, [_make_pattern(effect="suppress disk_pct", conditions=conditions)]
+        )
+
+    def test_named_fields_and_time_must_both_hold(self):
+        alert = _make_alert(metric="cpu_pct")
+        pattern = _make_pattern(effect="", conditions={"metric": "cpu_pct", "hour_range": [2, 6]})
+        for hour, matches in ((3, True), (12, False)):
+            with patch("mcp_awareness.collator.datetime") as mock_dt:
+                mock_dt.now.return_value = datetime(2026, 3, 19, hour, 0, tzinfo=UTC)
+                assert matches_pattern(alert, [pattern]) is matches
 
 
 # ---------------------------------------------------------------------------
@@ -763,6 +946,21 @@ class TestGenerateBriefing:
         assert ev["alerts_checked"] == 1
         assert ev["pattern_matched"] == 1
         assert ev["surfaced"] == 0
+
+    def test_demo_data_gives_a_briefing(self, store):
+        """The data seeded into an empty database works, and its pattern can match."""
+        seed = (Path(__file__).parent.parent / "seed-demo.sql").read_text()
+        with store._pool.connection() as conn:
+            conn.execute(seed)
+            row = conn.execute(
+                "UPDATE entries SET owner_id = %s WHERE id LIKE 'demo-%%' RETURNING id",
+                (TEST_OWNER,),
+            ).fetchone()
+        assert row
+        assert generate_briefing(store, TEST_OWNER)["evaluation"]["alerts_checked"] == 1
+        pattern = store.get_patterns(TEST_OWNER, "mcp-awareness")[0]
+        assert set(pattern.data["conditions"]) <= set(PATTERN_CONDITIONS)
+        assert pattern.data["effect"]
 
     def test_evaluation_stale_source_alerts_not_counted(self, store):
         """Alerts from stale sources are not counted in alerts_checked."""

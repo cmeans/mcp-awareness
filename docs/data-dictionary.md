@@ -94,6 +94,7 @@ Written by edge processes via `report_alert`. Keyed by `source` + `alert_id` (up
 | `alert_type` | string | Yes | Detection method: `"threshold"`, `"structural"`, or `"baseline"`. |
 | `message` | string | Yes | Human-readable alert description. Used in briefing summaries and suppression matching. |
 | `resolved` | boolean | Yes | `false` = active, `true` = resolved. Resolved alerts are excluded from the briefing. |
+| `metric` | string | No | The metric the alert is about (e.g., `"cpu_pct"`). Suppressions and patterns can name it. A later report that leaves it out keeps it; `""` clears it. |
 | `details` | object | No | Additional structured context (e.g., affected resources, thresholds). |
 | `diagnostics` | object | No | Evidence captured at detection time. Should be recorded when the alert fires — the evidence may be transient. |
 
@@ -106,8 +107,8 @@ Written by agents via `learn_pattern`. Use ONLY for knowledge with conditions an
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `description` | string | Yes | Human-readable description of the operational pattern. |
-| `conditions` | object | No | When this pattern applies. Temporal conditions: `{"day_of_week": "friday"}`, `{"hour_range": [2, 6]}`. Default: `{}`. |
-| `effect` | string | No | What this pattern implies for alerting (e.g., `"suppress qbittorrent_stopped"`). Used by the collator for pattern-based suppression. Default: `""`. |
+| `conditions` | object | No | Which alerts this pattern covers, and when. Alert fields: any of `source`, `alert_type`, `alert_id` and `metric`; each one named must equal the alert's. The collator only checks a pattern against alerts from the pattern's own `source`, or from every source if that is `""`. Time (UTC): `{"day_of_week": "friday"}`, `{"hour_range": [2, 6]}`. All must hold; other keys, and null or blank alert fields, are ignored. An `hour_range` that isn't two hours from 0 to 24 never holds. Default: `{}`. |
+| `effect` | string | No | What this pattern implies for alerting (e.g., `"suppress qbittorrent_stopped"`). When `conditions` names neither `alert_id` nor `metric`, its words must match the alert too: the alert must share two of them (not counting filler words, numbers and times), or one of an effect of one or two words. Default: `""`. |
 | `learned_from` | string | No | Platform that recorded this (e.g., `"claude-code"`, `"claude-ai"`). Default: `"conversation"`. |
 
 ### `note` — General-purpose knowledge

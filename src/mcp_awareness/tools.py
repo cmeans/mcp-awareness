@@ -38,7 +38,7 @@ from datetime import timedelta
 from typing import Any, NamedTuple, NoReturn
 
 from . import server as _srv
-from .collator import generate_briefing
+from .collator import PATTERN_CONDITIONS, WEEKDAYS, generate_briefing, valid_hour_range
 from .embeddings import EmbeddingProvider
 from .helpers import (
     DEFAULT_QUERY_LIMIT,
@@ -395,11 +395,14 @@ async def report_alert(
     details: dict[str, Any] | None = None,
     diagnostics: dict[str, Any] | None = None,
     resolved: bool = False,
+    metric: str | None = None,
 ) -> str:
     """Report an alert or resolve an existing one. Diagnostics should be
     captured at detection time — evidence may be transient. Use resolved=True
     to mark an existing alert as resolved. Alert levels: 'warning', 'critical'.
-    Alert types: 'threshold', 'structural', 'baseline'."""
+    Alert types: 'threshold', 'structural', 'baseline'.
+    metric: the metric the alert is about (e.g. 'cpu_pct'), so a suppression or a
+    learned pattern can name it. Leaving it out of a later report keeps it; "" clears it."""
     _validate_enum(level, "level", VALID_ALERT_LEVELS)
     _validate_enum(alert_type, "alert_type", VALID_ALERT_TYPES)
     data: dict[str, Any] = {
@@ -409,6 +412,8 @@ async def report_alert(
         "message": message,
         "resolved": resolved,
     }
+    if metric is not None:
+        data["metric"] = metric
     if details:
         data["details"] = details
     if diagnostics:
@@ -433,17 +438,42 @@ async def learn_pattern(
     """Record an if/then operational rule that the alert collator uses for matching.
     Use ONLY when there is a clear condition -> effect relationship:
     e.g., 'When qBittorrent restarts on Fridays, expect high CPU for 10 minutes'.
-    The conditions and effect fields drive automatic alert suppression and pattern
-    matching — they are not just metadata.
+    The conditions and effect fields decide which alerts the briefing leaves out as
+    expected — they are not just metadata, and a pattern that matches too much hides
+    real alerts.
+    source: the source of the alerts it's about, or "" for every source.
+    conditions: name the alert with "alert_id" and/or "metric"; "alert_type" and
+    "source" can narrow it further. Every one named must equal the alert's exactly.
+    Limit when it applies with "day_of_week" ("friday") and "hour_range" ([2, 6], UTC).
+    Other keys, and null or blank values, do nothing and come back in
+    ignored_conditions. Example:
+    {"alert_id": "qbittorrent_stopped", "day_of_week": "friday"}.
+    effect: what to expect. If conditions names neither alert_id nor metric, effect's
+    words must match the alert too: it must share two of them, or half. Prefer naming
+    the alert.
     NOT for general facts, project notes, or personal knowledge — use remember for those.
     Quick test: does it have a "when X happens, expect Y"? -> learn_pattern. Otherwise -> remember.
     Any agent can write; any agent can read. Knowledge is portable across platforms.
 
     Returns:
-        JSON: {"status": "ok", "id": "<uuid>"}
+        JSON: {"status": "ok", "id": "<uuid>"}, plus "ignored_conditions": [...]
+        if conditions had keys that do nothing.
 
     If you receive an unstructured error, the failure is in the transport
     or platform layer, not in awareness."""
+    day = (conditions or {}).get("day_of_week")
+    if day is not None:
+        _validate_enum(str(day).lower(), "conditions.day_of_week", WEEKDAYS)
+    hours = (conditions or {}).get("hour_range")
+    if hours is not None and (not valid_hour_range(hours) or hours[0] == hours[1]):
+        _error_response(
+            "invalid_parameter",
+            "Invalid conditions.hour_range: give two different hours from 0 to 24 in UTC, such as "
+            "[2, 6], or [22, 6] for overnight.",
+            retryable=False,
+            param="conditions.hour_range",
+            value=hours,
+        )
     now = now_utc()
     _data = {"description": description, "effect": effect}
     text_for_detect = compose_detection_text("pattern", _data)
@@ -466,7 +496,13 @@ async def learn_pattern(
     )
     _srv.store.add(_srv._owner_id(), entry)
     _srv._generate_embedding(entry)
-    return json.dumps({"status": "ok", "id": entry.id})
+    reply: dict[str, Any] = {"status": "ok", "id": entry.id}
+    ignored = sorted(
+        k for k, v in (conditions or {}).items() if k not in PATTERN_CONDITIONS or v in (None, "")
+    )
+    if ignored:
+        reply["ignored_conditions"] = ignored
+    return json.dumps(reply)
 
 
 # The tool that updates each type of entry by logical_key, for type_mismatch hints.

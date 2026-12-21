@@ -757,6 +757,108 @@ class TestLearnPatternTool:
         assert patterns[0].data["conditions"] == {}
         assert patterns[0].data["effect"] == ""
 
+    @pytest.mark.anyio
+    async def test_learn_pattern_reports_ignored_conditions(self) -> None:
+        async def learn(conditions: dict[str, Any]) -> dict[str, Any]:
+            reply: dict[str, Any] = json.loads(
+                await server_mod.learn_pattern(
+                    source="nas", tags=[], description="d", conditions=conditions
+                )
+            )
+            return reply
+
+        every_condition = {
+            "source": "nas",
+            "alert_type": "threshold",
+            "alert_id": "a",
+            "metric": "m",
+            "day_of_week": "friday",
+            "hour_range": [2, 6],
+        }
+        assert "ignored_conditions" not in await learn(every_condition)
+        reply = await learn({"level": "warning", "alertid": "a", "metric": "m"})
+        assert reply["status"] == "ok"
+        assert reply["ignored_conditions"] == ["alertid", "level"]
+        reply = await learn({"alert_id": None, "source": "", "metric": "m"})
+        assert reply["ignored_conditions"] == ["alert_id", "source"]
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize(
+        ("conditions", "named"),
+        [
+            ({"hour_range": "02:00-04:00"}, "hour_range"),
+            ({"hour_range": ["2", "6"]}, "hour_range"),
+            ({"hour_range": [2, 25]}, "hour_range"),
+            ({"hour_range": [5, 5]}, "hour_range"),
+            ({"day_of_week": "fridya"}, "Did you mean 'friday'"),
+            ({"day_of_week": ["friday"]}, "day_of_week"),
+        ],
+    )
+    async def test_learn_pattern_refuses_unreadable_times(
+        self, conditions: dict[str, Any], named: str
+    ) -> None:
+        with pytest.raises(ToolError, match=named):
+            await server_mod.learn_pattern(
+                source="nas", tags=[], description="d", conditions=conditions
+            )
+        assert _store().get_patterns(TEST_OWNER, "nas") == []
+
+    @pytest.mark.anyio
+    async def test_learn_pattern_accepts_readable_times(self) -> None:
+        for conditions in ({"day_of_week": "Friday"}, {"hour_range": [22, 6]}):
+            await server_mod.learn_pattern(
+                source="nas", tags=[], description="d", conditions=conditions
+            )
+        assert len(_store().get_patterns(TEST_OWNER, "nas")) == 2
+
+
+class TestAlertMetric:
+    """A metric set by report_alert is one suppressions and patterns can name."""
+
+    async def _report(self, metric: str | None) -> None:
+        await server_mod.report_status(source="nas", tags=[], metrics={}, ttl_sec=3600)
+        await server_mod.report_alert(
+            source="nas",
+            tags=[],
+            alert_id="a1",
+            level="warning",
+            alert_type="threshold",
+            message="Load is up",
+            metric=metric,
+        )
+
+    async def _evaluation(self) -> dict[str, Any]:
+        evaluation: dict[str, Any] = json.loads(await server_mod.get_briefing())["evaluation"]
+        return evaluation
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize(("metric", "hidden"), [("cpu_pct", 1), ("mem_pct", 0), (None, 0)])
+    async def test_pattern_names_the_metric(self, metric: str | None, hidden: int) -> None:
+        await self._report(metric)
+        await server_mod.learn_pattern(
+            source="nas", tags=[], description="d", conditions={"metric": "cpu_pct"}
+        )
+        assert (await self._evaluation())["pattern_matched"] == hidden
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize(("metric", "hidden"), [("cpu_pct", 1), ("mem_pct", 0), (None, 0)])
+    async def test_suppression_names_the_metric(self, metric: str | None, hidden: int) -> None:
+        await self._report(metric)
+        await server_mod.suppress_alert(source="nas", metric="cpu_pct")
+        assert (await self._evaluation())["suppressed"] == hidden
+
+    @pytest.mark.anyio
+    async def test_metric_is_left_out_when_not_given(self) -> None:
+        await self._report(None)
+        assert "metric" not in _store().get_active_alerts(TEST_OWNER, "nas")[0].data
+
+    @pytest.mark.anyio
+    async def test_later_reports_keep_change_or_clear_the_metric(self) -> None:
+        for reported, stored in (("a", "a"), (None, "a"), ("b", "b"), ("", "")):
+            await self._report(reported)
+            [alert] = _store().get_active_alerts(TEST_OWNER, "nas")
+            assert alert.data["metric"] == stored
+
 
 class TestInputValidation:
     @pytest.mark.anyio
@@ -2475,7 +2577,14 @@ class TestPrompts:
         assert "warning" in result
         assert "Disk usage above 90%" in result
         assert "Known Patterns" in result
-        assert "performance degrades" in result
+        assert '- When: {"metric": "disk", "threshold": 90} -> performance degrades' in result
+
+    @pytest.mark.anyio
+    async def test_system_status_pattern_without_conditions(self) -> None:
+        await server_mod.report_status(source="bare", tags=[], metrics={})
+        await server_mod.learn_pattern(source="bare", tags=[], description="Noisy on boot")
+        result = await server_mod.system_status(source="bare")
+        assert "- When: any time -> Noisy on boot" in result
 
     @pytest.mark.anyio
     async def test_write_guide(self) -> None:
