@@ -300,22 +300,25 @@ class TestProbe:
                 raise r
             return bool(r)
 
-        probe = Probe("database", check, ttl=0.0, max_stale=0.0)
+        probe = Probe("outage-log", check, ttl=0.0, max_stale=0.0)
         with caplog.at_level(logging.INFO, logger="mcp_awareness.health"):
             for _ in range(6):
                 await probe.ok(1.0)
-        lines = [(r.levelname, r.getMessage()) for r in caplog.records]
+        # Only this probe's: a check an earlier test left hanging can log late.
+        lines = [
+            (r.levelname, r.getMessage()) for r in caplog.records if "outage-log" in r.getMessage()
+        ]
         assert lines == [
-            ("WARNING", "Health check: database is failing (RuntimeError)"),
-            ("INFO", "Health check: database is working again"),
-            ("WARNING", "Health check: database is failing (ValueError)"),
+            ("WARNING", "Health check: outage-log is failing (RuntimeError)"),
+            ("INFO", "Health check: outage-log is working again"),
+            ("WARNING", "Health check: outage-log is failing (ValueError)"),
         ]
         assert "secret-host" not in caplog.text
 
     @pytest.mark.anyio
     async def test_logs_timeout_and_stuck(self, caplog: pytest.LogCaptureFixture) -> None:
         hang = _Hang()
-        probe = Probe("database", hang, ttl=0.0, abandon_after=0.05)
+        probe = Probe("stuck-log", hang, ttl=0.0, abandon_after=0.05)
         try:
             with caplog.at_level(logging.INFO, logger="mcp_awareness.health"):
                 await probe.ok(0.01)
@@ -324,11 +327,20 @@ class TestProbe:
                 await probe.ok(0.01)  # abandoned
         finally:
             hang.release.set()
-        warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
-        assert warnings == [
-            "Health check: database is failing (took longer than 0.01 s)",
-            "Health check: database has been stuck for more than 0.05 s; starting another",
+        warnings = [
+            r.getMessage()
+            for r in caplog.records
+            if r.levelname == "WARNING" and "stuck-log" in r.getMessage()
         ]
+        assert warnings == [
+            "Health check: stuck-log is failing (took longer than 0.01 s)",
+            "Health check: stuck-log has been stuck for more than 0.05 s; starting another",
+        ]
+
+    def test_check_runs_on_a_daemon_thread(self) -> None:
+        """So a check that hangs can't hold up exit."""
+        probe = Probe("c", lambda: threading.current_thread().daemon, ttl=0.0)
+        assert asyncio.run(probe.ok(1.0)) is True
 
     def test_max_stale_defaults_to_twice_ttl(self) -> None:
         assert Probe("c", lambda: True, ttl=30.0)._max_stale == 60.0
@@ -656,7 +668,7 @@ class TestServerHealth:
         assert (code, body["status"]) == (200, "degraded")
         assert server._health["embeddings"]["state"] == "failing"
         assert server._embedding_down is True
-        assert "working again" not in caplog.text
+        assert "Embeddings are working again" not in caplog.text
 
     @pytest.mark.anyio
     async def test_failure_during_the_recovery_embed_stands(
