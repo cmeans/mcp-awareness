@@ -188,7 +188,7 @@ class Store(Protocol):
         ...
 
     def get_stats(self, owner_id: str) -> dict[str, Any]:
-        """Get entry counts by type, list of sources, and total count."""
+        """Get entry counts by type, sources, total count, and schemas with record counts."""
         ...
 
     def get_tags(self, owner_id: str) -> list[dict[str, Any]]:

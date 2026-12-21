@@ -297,6 +297,9 @@ class TestRLSSystemSchemaFallback:
         assert found is not None
         assert found.id == schema_entry.id
         assert found.data["family"] == "schema:shared-thing"
+        assert rls_store.get_stats("alice")["schemas"] == [
+            {"family": "schema:shared-thing", "version": "1.0.0", "record_count": 0}
+        ]
 
     def test_caller_schema_wins_over_system(self, rls_store: PostgresStore) -> None:
         """If alice has her own copy, find_schema returns that instead of _system's."""

@@ -101,7 +101,7 @@ Soft delete with 30-day trash retention. Bulk deletes show a dry-run count and r
 
 ### Store introspection
 
-`get_stats` shows entry counts by type and lists all sources — so your AI can decide whether to pull everything or filter first. It also counts how often each tool was called in the last 30 days (or since a time you pass), with list-mode and full calls counted separately. `get_tags` lists all tags with usage counts, preventing tag drift across platforms (e.g., one AI tagging `"infrastructure"` while another uses `"infra"`).
+`get_stats` shows entry counts by type and lists all sources — so your AI can decide whether to pull everything or filter first. It lists your registered schemas with their number of records. It also counts how often each tool was called in the last 30 days (or since a time you pass), with list-mode and full calls counted separately. `get_tags` lists all tags with usage counts, preventing tag drift across platforms (e.g., one AI tagging `"infrastructure"` while another uses `"infra"`).
 
 ## Architecture
 
@@ -295,9 +295,9 @@ The server exposes 32 MCP tools. Clients that support MCP resources also get 6 r
 | `get_briefing` | Compact awareness summary (~200 tokens all-clear, ~500 with issues). Call at conversation start. Pre-filtered through patterns and suppressions. |
 | `get_alerts` | Active alerts, optionally filtered by source. Drill-down from briefing. |
 | `get_status` | Full status for a specific source including metrics and inventory. |
-| `get_knowledge` | Knowledge entries (patterns, context, preferences, notes). Filter by source, tags, entry_type, since/until, created_after/created_before, learned_from. `hint` param re-ranks each page of results by semantic similarity (within the page, not across all results). |
+| `get_knowledge` | Knowledge entries: patterns, context, preferences and notes, or any other type named in `entry_type` (such as `record`). Filter by source, tags, entry_type, since/until, created_after/created_before, learned_from. `hint` param re-ranks each page of results by semantic similarity (within the page, not across all results). |
 | `get_suppressions` | Active alert suppressions with expiry times and escalation settings. |
-| `get_stats` | Entry counts by type, list of sources, total count, and per-tool call counts (list and full separately; `since` sets the start, default 30 days). Call before `get_knowledge` to decide whether to filter. |
+| `get_stats` | Entry counts by type, list of sources, total count, registered schemas with their number of records, and per-tool call counts (list and full separately; `since` sets the start, default 30 days). Call before `get_knowledge` to decide whether to filter. |
 | `get_tags` | All tags in use with usage counts. Use to discover existing tags and prevent drift. |
 | `get_intentions` | Pending/active intentions, optionally filtered by state, source, or tags. |
 | `get_reads` | Read history for entries — who read what, when, from which platform. |
@@ -372,7 +372,7 @@ If you believe you've found a security issue in `mcp-awareness`, please do **not
 - Per-entry language support — optional `language` parameter (ISO 639-1) on write tools, auto-detection via lingua-py, `simple` fallback for unsupported languages
 - `get_knowledge` language filter — query entries by their detected language
 - Unsupported-language alerts — info-level alerts fire when lingua detects a language without a Postgres regconfig, signaling demand for future language support
-- Store introspection: `get_stats` for entry counts and tool-call counts, `get_tags` for tag discovery
+- Store introspection: `get_stats` for entry counts, schemas and tool-call counts, `get_tags` for tag discovery
 - Soft delete with 30-day trash, dry-run confirmation for bulk operations
 - Delete and restore by tags with AND logic
 - Pagination (`limit`/`offset`) on all list queries

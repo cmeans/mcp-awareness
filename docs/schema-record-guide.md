@@ -148,8 +148,9 @@ create_record(
 ```
 
 The record is stored with its content validated against `album:1`.
-Tags work as usual, so you can retrieve it the same way you retrieve
-any other entry.
+Tags work as usual, but `get_knowledge` returns records only when you ask
+for them: `get_knowledge(entry_type="record", tags=["album"])`.
+`get_stats` lists each schema with its number of records.
 
 ### 3. What a validation failure looks like
 
@@ -188,7 +189,7 @@ the next on the retry.
 > and fix suggestions where mechanical) are tracked in
 > [#301](https://github.com/cmeans/mcp-awareness/issues/301). If
 > you're an agent, pre-validating client-side by fetching the schema
-> first (`get_knowledge(tags=["schema"])`) avoids the round-trip
+> first (`get_knowledge(entry_type="schema")`) avoids the round-trip
 > entirely.
 
 ### 4. Update with re-validation

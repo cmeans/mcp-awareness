@@ -210,7 +210,11 @@ async def get_knowledge(
     Knowledge belongs to the system, not any specific agent. Call when you need
     context about a system's normal behavior, operational patterns, or stored notes.
     Filter by source, tags, and/or entry_type to reduce response size.
-    Valid entry_type values: 'pattern', 'context', 'preference', 'note'.
+    entry_type: 'note', 'pattern', 'context', 'preference', 'intention', 'schema',
+    'record', 'status', 'alert' or 'suppression'. Without it, only notes, patterns,
+    context and preferences are returned; ask for any other type by name. For
+    structured data, get_stats lists the schemas, and entry_type='record'
+    returns the records.
     include_history: omit or 'false' to strip change history, 'true' to include,
     'only' to return only entries with change history.
     since: ISO 8601 timestamp — only return entries updated after this time.
@@ -986,6 +990,11 @@ async def update_entry(
 async def get_stats(since: str | None = None) -> str:
     """Get summary statistics: entry counts by type, list of sources, total count.
     Call before get_knowledge to decide whether to pull everything or filter.
+    schemas lists each registered schema (family and version, including shared
+    built-in ones) with its record_count: how many of your records use it. A schema
+    deleted while records still used it stays listed. Get those
+    records with get_knowledge(entry_type='record'); each names its schema_ref
+    (the family) and schema_version.
     Also returns tool_calls: how often each tool was called, with calls in
     mode='list' and full calls counted separately ('other' counts tools that
     have no mode). since: ISO 8601 timestamp to count tool calls from

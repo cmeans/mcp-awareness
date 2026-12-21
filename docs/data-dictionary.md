@@ -180,7 +180,7 @@ Written by agents via `set_preference`. Keyed by `key` + `scope` (upserted). Por
 
 ### `schema` — JSON Schema definitions
 
-Written by operators or agents via `register_schema`. Immutable after registration. Schema body lives in `data.schema`; family + version in `data.family` + `data.version`; `logical_key` derived as `{family}:{version}`. Used by `record` entries for typed validation.
+Written by operators or agents via `register_schema`. Immutable after registration. Schema body lives in `data.schema`; family + version in `data.family` + `data.version`; `logical_key` derived as `{family}:{version}`. Used by `record` entries for typed validation. `get_stats` lists each schema with its number of records; `get_knowledge` returns schemas and records only when `entry_type` names them.
 
 **`data` fields:**
 

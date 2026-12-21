@@ -1195,3 +1195,144 @@ async def test_remember_onto_schema_key_is_refused(configured_server, store):
     saved = store.get_entry_by_id(TEST_OWNER, v1_id)
     assert saved.type == EntryType.SCHEMA
     assert saved.data["description"] == "v1"
+
+
+# ---------------------------------------------------------------------------
+# Finding structured data (#304)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_get_stats_lists_schemas_with_record_counts(configured_server, store):
+    from mcp_awareness.schema import Entry, make_id, now_utc
+    from mcp_awareness.tools import create_record, delete_entry, get_stats
+
+    assert json.loads(await get_stats())["schemas"] == []
+
+    def add_schema(owner: str, family: str, version: str) -> None:
+        store.add(
+            owner,
+            Entry(
+                id=make_id(),
+                type=EntryType.SCHEMA,
+                source="s",
+                tags=[],
+                created=now_utc(),
+                expires=None,
+                data={"family": family, "version": version, "schema": {}},
+                logical_key=f"{family}:{version}",
+            ),
+        )
+
+    await _register_two_versions()  # schema:agent 0.1.0 and 0.2.0
+    add_schema("_system", "schema:agent", "0.1.0")  # the owner has it too: listed once
+    add_schema("_system", "schema:shared", "1")
+    add_schema("someone-else", "schema:theirs", "1")
+    ids = []
+    try:
+        for key in ("a", "b", "c"):
+            reply = await create_record(
+                source="test",
+                tags=[],
+                description="r",
+                logical_key=key,
+                schema_ref="schema:shared",
+                schema_version="1",
+                content={"name": "x"},
+            )
+            ids.append(json.loads(reply)["id"])
+        await delete_entry(entry_id=ids[0])  # trashed records don't count
+        stats = json.loads(await get_stats())
+        # Another owner's records of a shared schema aren't counted, nor their schemas.
+        theirs = store.get_stats("someone-else")["schemas"]
+    finally:
+        store.clear("someone-else")
+    assert stats["schemas"] == [
+        {"family": "schema:shared", "version": "1", "record_count": 2},
+        {"family": "schema:agent", "version": "0.1.0", "record_count": 0},
+        {"family": "schema:agent", "version": "0.2.0", "record_count": 0},
+    ]
+    assert theirs == [
+        {"family": "schema:agent", "version": "0.1.0", "record_count": 0},
+        {"family": "schema:shared", "version": "1", "record_count": 0},
+        {"family": "schema:theirs", "version": "1", "record_count": 0},
+    ]
+
+
+@pytest.mark.anyio
+async def test_get_stats_leaves_out_a_deleted_schema(configured_server):
+    from mcp_awareness.tools import delete_entry, get_stats
+
+    v1_id, _ = await _register_two_versions()
+    await delete_entry(entry_id=v1_id)
+    schemas = json.loads(await get_stats())["schemas"]
+    assert [(s["family"], s["version"]) for s in schemas] == [("schema:agent", "0.2.0")]
+
+
+@pytest.mark.anyio
+async def test_get_stats_lists_records_whose_schema_is_gone(configured_server):
+    """A bulk delete takes a schema that records still use; they stay findable."""
+    from mcp_awareness.tools import create_record, delete_entry, get_stats
+
+    await _register_two_versions()  # source "test"
+    await create_record(
+        source="records",
+        tags=[],
+        description="r",
+        logical_key="r1",
+        schema_ref="schema:agent",
+        schema_version="0.1.0",
+        content={},
+    )
+    await delete_entry(source="test", confirm=True)
+    assert json.loads(await get_stats())["schemas"] == [
+        {"family": "schema:agent", "version": "0.1.0", "record_count": 1}
+    ]
+
+
+def test_get_knowledge_describes_every_entry_type():
+    """An agent only asks for the types the description names."""
+    from mcp_awareness.tools import get_knowledge
+
+    for entry_type in EntryType:
+        assert f"'{entry_type.value}'" in (get_knowledge.__doc__ or "")
+
+
+@pytest.mark.anyio
+async def test_get_knowledge_returns_structured_data_only_when_asked(configured_server):
+    """What the description says: without entry_type, four types; any other by name."""
+    from mcp_awareness import tools
+
+    await _register_two_versions()
+    await tools.create_record(
+        source="test",
+        tags=[],
+        description="r",
+        logical_key="r1",
+        schema_ref="schema:agent",
+        schema_version="0.1.0",
+        content={"name": "x"},
+    )
+    await tools.remember(source="test", tags=[], description="note")
+    await tools.learn_pattern(source="test", tags=[], description="pattern")
+    await tools.add_context(source="test", tags=[], description="context")
+    await tools.set_preference(key="k", value="v")
+    await tools.remind(goal="goal", source="test", tags=[])
+    await tools.report_status(source="test", tags=[], metrics={})
+    await tools.suppress_alert(source="test")
+    await tools.report_alert(
+        source="test",
+        tags=[],
+        alert_id="a",
+        level="warning",
+        alert_type="threshold",
+        message="m",
+    )
+
+    async def types(**filters: Any) -> set[str]:
+        reply = json.loads(await tools.get_knowledge(**filters))
+        return {e["type"] for e in reply["entries"]}
+
+    assert await types() == {"note", "pattern", "context", "preference"}
+    for entry_type in EntryType:
+        assert await types(entry_type=entry_type.value) == {entry_type.value}
