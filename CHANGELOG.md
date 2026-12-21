@@ -55,7 +55,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI: a pull request can no longer change the label and QA checks that apply to it, and Dependabot's changelog job can't import code from the branch. ([#409](https://github.com/cmeans/mcp-awareness/pull/409), [#432](https://github.com/cmeans/mcp-awareness/pull/432))
 - CI: pull requests no longer get stuck on an outdated CI label, and the README's CI badge shows its status. ([#408](https://github.com/cmeans/mcp-awareness/pull/408), [#410](https://github.com/cmeans/mcp-awareness/pull/410))
 - Tests: the tenant isolation property tests no longer report a false leak, and the `get_sources` one now checks isolation. ([#439](https://github.com/cmeans/mcp-awareness/pull/439))
-- Tests: the two background embedding isolation tests can now fail if isolation is removed. ([#438](https://github.com/cmeans/mcp-awareness/issues/438))
+- Tests: the two background embedding isolation tests can now fail if isolation is removed. ([#494](https://github.com/cmeans/mcp-awareness/pull/494))
 - Tests: a test now checks that the deprecated `semantic_search` alias passes `min_similarity` on to `search`. ([#451](https://github.com/cmeans/mcp-awareness/issues/451))
 
 ## [0.18.4] - 2026-04-27
