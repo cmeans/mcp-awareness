@@ -45,7 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Maintenance
 - Tests now cover two parts of how the server remembers signing keys a provider doesn't publish, and that a `get_knowledge` hint ends an embedding outage. ([#495](https://github.com/cmeans/mcp-awareness/pull/495))
 - The JWKS cache tests make the cached keys stale directly instead of waiting out a 50 ms cache lifetime, which failed on slow CI runners. ([#494](https://github.com/cmeans/mcp-awareness/pull/494))
-- Refresh `uv.lock` to the newest versions at least 7 days old, so the first deploy that installs from the lockfile doesn't move production back to older versions. anyio stays at 4.14 until the mcp 2 upgrade, because 4.16 makes the server log a traceback whenever a client closes its session. ([#491](https://github.com/cmeans/mcp-awareness/pull/491))
+- Refresh `uv.lock` to the newest versions at least 7 days old, so the first deploy that installs from the lockfile doesn't move production back to older versions. anyio was held at 4.14 until the mcp 2 upgrade, because 4.16 made mcp 1.x log a traceback whenever a client closed its session; the upgrade lifts the hold. ([#491](https://github.com/cmeans/mcp-awareness/pull/491))
 - The release checklist now audits the previous release's lockfile and main's for known vulnerabilities, and the Dependabot changelog workflow no longer has a security check that could never fire. ([#467](https://github.com/cmeans/mcp-awareness/pull/467))
 - CONTRIBUTING describes the pip-audit command CI runs, and how to fix a failure. ([#463](https://github.com/cmeans/mcp-awareness/pull/463))
 - Require PyJWT 2.10.1 or later, which `mcp` already requires. ([#480](https://github.com/cmeans/mcp-awareness/pull/480))
