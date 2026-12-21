@@ -324,6 +324,9 @@ class TestMatchesPattern:
             ("high memory for 10 minutes", "High CPU"),  # filler still counts as length
             ("dropped 443 of 8080 packets", "8080 requests, 443 slow"),  # numbers
             ("backup 10:00", "Disk failed at 10:00"),
+            ("high cpu for 5m after 2am", "Backup failed 5m after 2am"),
+            ("if disks do spin but slowly", "If backups do fail but quietly"),
+            ("load over eight, under nine, below ten", "Heat over limit, under fan, below roof"),
             ("network latency rises above limit at weekends", "Disk usage above limit"),
             ("noise on the attic sensor", "Fan on the roof failed"),  # stop words
         ],
@@ -445,12 +448,17 @@ class TestMatchesPattern:
         pattern = _make_pattern(effect="", conditions={"metric": "cpu_pct"})
         assert not matches_pattern(alert, [pattern])
 
-    def test_null_field_counts_as_not_named(self):
+    @pytest.mark.parametrize("blank", [None, ""])
+    def test_null_or_blank_field_counts_as_not_named(self, blank):
         alert = _make_alert(metric="cpu_pct")
-        conditions = {"metric": None, "alert_id": None}
+        conditions = {"metric": blank, "alert_id": blank, "source": blank}
         assert matches_pattern(
             alert, [_make_pattern(effect="suppress cpu_pct", conditions=conditions)]
         )
+        assert not matches_pattern(
+            alert, [_make_pattern(effect="suppress disk_pct", conditions=conditions)]
+        )
+        alert.data["metric"] = ""  # a cleared metric isn't what a blank condition names
         assert not matches_pattern(
             alert, [_make_pattern(effect="suppress disk_pct", conditions=conditions)]
         )

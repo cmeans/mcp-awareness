@@ -779,7 +779,8 @@ class TestLearnPatternTool:
         reply = await learn({"level": "warning", "alertid": "a", "metric": "m"})
         assert reply["status"] == "ok"
         assert reply["ignored_conditions"] == ["alertid", "level"]
-        assert (await learn({"alert_id": None}))["ignored_conditions"] == ["alert_id"]
+        reply = await learn({"alert_id": None, "source": "", "metric": "m"})
+        assert reply["ignored_conditions"] == ["alert_id", "source"]
 
     @pytest.mark.anyio
     @pytest.mark.parametrize(
@@ -788,6 +789,7 @@ class TestLearnPatternTool:
             ({"hour_range": "02:00-04:00"}, "hour_range"),
             ({"hour_range": ["2", "6"]}, "hour_range"),
             ({"hour_range": [2, 25]}, "hour_range"),
+            ({"hour_range": [5, 5]}, "hour_range"),
             ({"day_of_week": "fridya"}, "Did you mean 'friday'"),
             ({"day_of_week": ["friday"]}, "day_of_week"),
         ],

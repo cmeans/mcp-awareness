@@ -445,7 +445,8 @@ async def learn_pattern(
     conditions: name the alert with "alert_id" and/or "metric"; "alert_type" and
     "source" can narrow it further. Every one named must equal the alert's exactly.
     Limit when it applies with "day_of_week" ("friday") and "hour_range" ([2, 6], UTC).
-    Other keys do nothing and come back in ignored_conditions. Example:
+    Other keys, and null or blank values, do nothing and come back in
+    ignored_conditions. Example:
     {"alert_id": "qbittorrent_stopped", "day_of_week": "friday"}.
     effect: what to expect. If conditions names neither alert_id nor metric, effect's
     words must match the alert too: it must share two of them, or half. Prefer naming
@@ -464,10 +465,10 @@ async def learn_pattern(
     if day is not None:
         _validate_enum(str(day).lower(), "conditions.day_of_week", WEEKDAYS)
     hours = (conditions or {}).get("hour_range")
-    if hours is not None and not valid_hour_range(hours):
+    if hours is not None and (not valid_hour_range(hours) or hours[0] == hours[1]):
         _error_response(
             "invalid_parameter",
-            "Invalid conditions.hour_range: give two hours from 0 to 24 in UTC, such as "
+            "Invalid conditions.hour_range: give two different hours from 0 to 24 in UTC, such as "
             "[2, 6], or [22, 6] for overnight.",
             retryable=False,
             param="conditions.hour_range",
@@ -497,7 +498,7 @@ async def learn_pattern(
     _srv._generate_embedding(entry)
     reply: dict[str, Any] = {"status": "ok", "id": entry.id}
     ignored = sorted(
-        k for k, v in (conditions or {}).items() if k not in PATTERN_CONDITIONS or v is None
+        k for k, v in (conditions or {}).items() if k not in PATTERN_CONDITIONS or v in (None, "")
     )
     if ignored:
         reply["ignored_conditions"] = ignored

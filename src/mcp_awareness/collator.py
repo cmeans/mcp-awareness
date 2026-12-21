@@ -50,8 +50,8 @@ _STOP_WORDS = frozenset(
 )
 
 # Words that don't count as shared, but do count towards the length of an effect, so
-# "high memory for 10 minutes" isn't half matched by "high". Words without a letter
-# (10, 1.5, 10:00) are treated alike.
+# "high memory for 10 minutes" isn't half matched by "high". Words that
+# don't start with a letter (10, 1.5, 10:00, 5m) are treated alike.
 _FILLER_WORDS = frozenset(
     (
         *("to", "of", "with", "from", "by", "as", "be", "been", "are", "was", "were", "has"),
@@ -150,9 +150,10 @@ def matches_pattern(alert: Entry, patterns: list[Entry]) -> bool:
     """Check if an alert matches a learned pattern (expected anomaly).
 
     The alert must equal the pattern in every alert field its conditions name (source,
-    alert_type, alert_id, metric). Unless they name alert_id or metric, the words of its
-    effect must match too: a source or alert_type alone would hide unrelated alerts. The
-    time conditions (day_of_week, hour_range) must hold in every case.
+    alert_type, alert_id, metric); a null or blank one doesn't count as named. Unless they
+    name alert_id or metric, the words of its effect must match too: a source or
+    alert_type alone would hide unrelated alerts. The time conditions (day_of_week,
+    hour_range) must hold in every case.
     """
     now = datetime.now(UTC)
 
@@ -161,7 +162,7 @@ def matches_pattern(alert: Entry, patterns: list[Entry]) -> bool:
         conditions = p.data.get("conditions")
         if not isinstance(conditions, dict):
             conditions = {}
-        named = {f: conditions[f] for f in _ALERT_FIELDS if conditions.get(f) is not None}
+        named = {f: conditions[f] for f in _ALERT_FIELDS if conditions.get(f) not in (None, "")}
 
         if not _fields_match(named, alert):
             continue
@@ -205,11 +206,7 @@ def _effect_matches_alert(effect: str, alert_data: dict[str, Any]) -> bool:
         return False
     fields = ("alert_id", "alert_type", "metric", "message")
     alert_words = _words(" ".join(str(alert_data.get(f) or "") for f in fields))
-    shared = sum(
-        1
-        for w in effect_words & alert_words
-        if w not in _FILLER_WORDS and any(ch.isalpha() for ch in w)
-    )
+    shared = sum(1 for w in effect_words & alert_words if w not in _FILLER_WORDS and w[0].isalpha())
     return shared >= 2 or (shared == 1 and len(effect_words) <= 2)
 
 
