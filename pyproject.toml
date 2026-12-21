@@ -57,6 +57,11 @@ packages = ["src/mcp_awareness"]
 # use the uv version in the Dockerfile's `ghcr.io/astral-sh/uv` tag, which
 # Dependabot updates.
 required-version = ">=0.13"
+# Don't lock a package version published less than 7 days ago, the same
+# cooldown Dependabot uses: a compromised release is usually caught by then.
+# To take an urgent security fix sooner, exempt that one package with
+# `exclude-newer-package`.
+exclude-newer = "7 days"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
