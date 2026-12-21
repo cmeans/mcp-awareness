@@ -12,10 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Search can come back empty when nothing matches.** Set a relevance cutoff for the whole server or for one search.
 - **Search finds entries it used to miss**, including intentions, preferences and other forms of a word.
 - **Search keeps working when the embedding provider is down.** It matches by words only, and says so.
+- **An embedding outage shows up in the briefing**, as an alert from the server itself, instead of only in its logs.
 
 ### Added
 - **Relevance cutoff for `search`.** Set `AWARENESS_SEARCH_MIN_SIMILARITY` per embedding model, or pass `min_similarity`. It's off by default. It also drops word matches below the cutoff, and entries with no embedding, so run `backfill_embeddings` first; the [language guide](https://github.com/cmeans/mcp-awareness/blob/main/docs/language-guide.md#choosing-a-cutoff) helps you choose a value. ([#442](https://github.com/cmeans/mcp-awareness/pull/442), [#450](https://github.com/cmeans/mcp-awareness/pull/450))
 - **`get_stats` counts how often each tool is called.** A new `tool_calls` section gives per-tool counts for the last 30 days, with `mode='list'` calls and full calls counted separately; pass `since` to count from another time. Calls are kept for 90 days. The server creates the table at startup; run `mcp-awareness-migrate` when upgrading to turn on row-level security for it. `mcp-awareness-user export` and `delete` include a user's tool calls. ([#496](https://github.com/cmeans/mcp-awareness/pull/496))
+- **The server reports its own failures in the briefing.** When the embedding provider or the background search index check starts failing, the default owner (`AWARENESS_DEFAULT_OWNER`) gets one warning alert from the source `awareness-server`, resolved when it works again, plus a status entry with each component's state. Set `AWARENESS_DEFAULT_OWNER` to the operator's user ID on a server with sign-in; see the [deployment guide](https://github.com/cmeans/mcp-awareness/blob/main/docs/deployment-guide.md#optional-enable-semantic-search). ([#484](https://github.com/cmeans/mcp-awareness/issues/484))
 - **`search` results include `cosine_similarity`**, the raw closeness in meaning to the query, for entries that have an embedding. `similarity` is unchanged. ([#442](https://github.com/cmeans/mcp-awareness/pull/442))
 
 ### Changed

@@ -6044,3 +6044,234 @@ class TestWriteResponseShapes:
             f"{sorted(stale)}. Remove from ECHO_EXEMPTIONS and from "
             f"_invoke_with_sentinels."
         )
+
+
+_REAL_SUBMIT_HEALTH = server_mod._submit_health  # conftest turns it off for other tests
+
+
+class TestServerHealth:
+    """The server reports failures of what it depends on into Awareness (#484)."""
+
+    @pytest.fixture
+    def provider(self, monkeypatch: pytest.MonkeyPatch) -> _FakeProvider:
+        provider = _FakeProvider()
+        # A test above reloads the server module, which can leave another default owner.
+        monkeypatch.setattr(server_mod, "DEFAULT_OWNER", TEST_OWNER)
+        monkeypatch.setattr(server_mod, "_embedding_provider", provider)
+        monkeypatch.setattr(server_mod._embedding_pool, "submit", lambda fn, *args: fn(*args))
+        monkeypatch.setattr(server_mod, "_submit_health", _REAL_SUBMIT_HEALTH)
+        monkeypatch.setattr(server_mod._health_pool, "submit", lambda fn, *args: fn(*args))
+        return provider
+
+    @pytest.fixture
+    def writes(self, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+        """What the health report writes, in order: alert ids, and "status"."""
+        s = _store()
+        written: list[str] = []
+        upsert_alert, upsert_status = s.upsert_alert, s.upsert_status
+
+        def alert(owner: str, source: str, tags: list[str], alert_id: str, data: Any) -> Entry:
+            written.append(alert_id)
+            return upsert_alert(owner, source, tags, alert_id, data)
+
+        def status(owner: str, source: str, tags: list[str], data: Any) -> Entry:
+            written.append("status")
+            return upsert_status(owner, source, tags, data)
+
+        monkeypatch.setattr(s, "upsert_alert", alert)
+        monkeypatch.setattr(s, "upsert_status", status)
+        return written
+
+    @staticmethod
+    async def _save(description: str = "d") -> None:
+        await server_mod.remember(source="s", tags=["t"], description=description, learned_from="t")
+
+    @staticmethod
+    def _alerts(owner: str = TEST_OWNER) -> list[Entry]:
+        return _store().get_active_alerts(owner, source=server_mod.HEALTH_SOURCE)
+
+    @staticmethod
+    def _rows(owner: str = TEST_OWNER) -> list[Entry]:
+        return _store().get_entries(owner, source=server_mod.HEALTH_SOURCE)
+
+    @staticmethod
+    def _status(owner: str = TEST_OWNER) -> dict[str, Any]:
+        status = _store().get_latest_status(owner, server_mod.HEALTH_SOURCE)
+        assert status is not None
+        return status.data
+
+    @pytest.mark.anyio
+    async def test_outage_raises_one_alert(self, provider, writes) -> None:
+        provider.up = False
+        await self._save()
+        [alert] = self._alerts()
+        assert alert.data["alert_id"] == "embedding-provider"
+        assert alert.data["level"] == "warning"
+        assert "the provider is unavailable" in alert.data["message"]
+        assert self._status()["metrics"] == {"embeddings": "failing"}
+        assert "ttl_sec" not in self._status()  # an idle server isn't stale
+        briefing = json.loads(await server_mod.get_briefing())
+        assert briefing["attention_needed"]
+        assert briefing["sources"][server_mod.HEALTH_SOURCE]["status"] == "warning"
+
+    @pytest.mark.anyio
+    async def test_repeated_failures_write_nothing(self, provider, writes) -> None:
+        provider.up = False
+        for i in range(5):
+            await self._save(f"n{i}")
+        server_mod._query_retry_at = 0.0  # let a search find the outage too
+        await server_mod.search(query="q")
+        assert writes == ["embedding-provider", "status"]
+        assert len(self._rows()) == 2
+
+    @pytest.mark.anyio
+    async def test_recovery_resolves_the_alert(self, provider, writes) -> None:
+        provider.up = False
+        await self._save()
+        provider.up = True
+        await self._save()
+        assert self._alerts() == []
+        [alert] = [e for e in self._rows() if e.type == EntryType.ALERT]
+        assert alert.data["resolved"] is True
+        assert self._status()["metrics"] == {"embeddings": "ok"}
+        assert writes == ["embedding-provider", "status", "embedding-provider", "status"]
+        await self._save()
+        await server_mod.search(query="q")
+        assert len(writes) == 4  # working is news only once
+
+    @pytest.mark.anyio
+    async def test_search_finds_an_outage(self, provider, writes) -> None:
+        provider.up = False
+        await server_mod.search(query="q")
+        [alert] = self._alerts()
+        assert "the provider is unavailable" in alert.data["message"]
+
+    @pytest.mark.anyio
+    async def test_first_success_ends_an_earlier_process_alert(self, provider, writes) -> None:
+        data = {"alert_id": "embedding-provider", "level": "warning", "alert_type": "structural",
+                "message": "m", "resolved": False}  # fmt: skip
+        _store().upsert_alert(TEST_OWNER, server_mod.HEALTH_SOURCE, [], "embedding-provider", data)
+        writes.clear()
+        await self._save()
+        assert self._alerts() == []
+        assert writes == ["embedding-provider", "status"]
+
+    @pytest.mark.anyio
+    async def test_first_success_without_an_alert_writes_only_the_status(
+        self, provider, writes
+    ) -> None:
+        await self._save()
+        assert writes == ["status"]
+        assert self._status()["metrics"] == {"embeddings": "ok"}
+
+    @pytest.mark.anyio
+    async def test_failing_write_goes_no_further(self, provider, monkeypatch, caplog) -> None:
+        def boom(*args: Any) -> Any:
+            raise psycopg.OperationalError("db down")
+
+        monkeypatch.setattr(_store(), "upsert_alert", boom)
+        provider.up = False
+        await self._save()
+        page = json.loads(await server_mod.search(query="q"))
+        assert "degraded" in page
+        assert "own health couldn't be recorded" in caplog.text
+        assert caplog.text.count("own health couldn't be recorded") == 1  # no retry per request
+
+    def test_shutdown_drops_the_write(self, monkeypatch) -> None:
+        monkeypatch.setattr(server_mod, "_submit_health", _REAL_SUBMIT_HEALTH)
+
+        def closed(*args: Any) -> Any:
+            raise RuntimeError("cannot schedule new futures after shutdown")
+
+        monkeypatch.setattr(server_mod._health_pool, "submit", closed)
+        server_mod._health_failed("embeddings", RuntimeError("x"))  # doesn't raise
+        assert server_mod._health["embeddings"]["state"] == "failing"
+
+    @pytest.mark.anyio
+    async def test_goes_to_the_default_owner(self, provider, writes, monkeypatch) -> None:
+        operator, caller = "health-operator", "health-caller"
+        monkeypatch.setattr(server_mod, "DEFAULT_OWNER", operator)
+        token = server_mod._owner_ctx.set(caller)
+        try:
+            provider.up = False
+            await self._save()
+            assert [a.data["alert_id"] for a in self._alerts(operator)] == ["embedding-provider"]
+            assert self._rows(caller) == []
+        finally:
+            server_mod._owner_ctx.reset(token)
+            _store().clear(operator)
+            _store().clear(caller)
+
+    @pytest.mark.anyio
+    async def test_writes_are_not_embedded(self, provider, writes, monkeypatch) -> None:
+        """Embedding them could fail, and report the failure again."""
+        provider.up = False
+        submitted: list[Any] = []
+        monkeypatch.setattr(server_mod._embedding_pool, "submit", lambda *a: submitted.append(a))
+        server_mod._health_failed("embeddings", RuntimeError("x"))
+        assert writes == ["embedding-provider", "status"]
+        assert submitted == []
+
+    def test_index_check_failure_and_recovery(self, provider, writes, monkeypatch) -> None:
+        clock = [1000.0]
+        monkeypatch.setattr(server_mod, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+        # Embeddings already work, so embedding what the check writes is no news.
+        server_mod._health["embeddings"] = {"state": "ok", "since": "earlier"}
+        s = _store()
+        find = s.get_entries_without_embeddings
+
+        def boom(*args: Any, **kwargs: Any) -> Any:
+            raise psycopg.OperationalError("secret-host refused")
+
+        monkeypatch.setattr(s, "get_entries_without_embeddings", boom)
+        server_mod._run_catch_up(TEST_OWNER)
+        [alert] = self._alerts()
+        assert alert.data["alert_id"] == "search-index-check"
+        assert "(OperationalError)" in alert.data["message"]
+        assert "secret-host" not in json.dumps(alert.data)
+        server_mod._run_catch_up(TEST_OWNER)
+        assert writes == ["search-index-check", "status"]
+
+        monkeypatch.setattr(s, "get_entries_without_embeddings", find)
+        server_mod._run_catch_up(TEST_OWNER)
+        assert self._alerts() == []
+        assert self._status()["metrics"]["index_check"] == "ok"
+        checked = self._status()["metrics"]["last_index_check"]
+        assert writes[2:] == ["search-index-check", "status"]
+
+        server_mod._run_catch_up(TEST_OWNER)  # within the interval: nothing new to say
+        assert len(writes) == 4
+        clock[0] += server_mod._HEALTH_STATUS_INTERVAL
+        server_mod._run_catch_up(TEST_OWNER)
+        assert writes[4:] == ["status"]
+        assert self._status()["metrics"]["last_index_check"] >= checked
+
+    def test_provider_failing_in_the_check_is_the_embeddings_alert(self, provider, writes) -> None:
+        provider.up = False
+        _store().add(
+            TEST_OWNER,
+            Entry(id=make_id(), type=EntryType.NOTE, source="s", tags=[], created=now_utc(),
+                  expires=None, data={"description": "d"}),
+        )  # fmt: skip
+        server_mod._run_catch_up(TEST_OWNER)
+        assert [a.data["alert_id"] for a in self._alerts()] == ["embedding-provider"]
+
+    def test_failure_reason_has_no_exception_text(self) -> None:
+        reason = server_mod._failure_reason
+        broken = server_mod._ProviderBroken
+        try:
+            try:
+                raise urllib.error.URLError("host.internal:11434 refused")
+            except urllib.error.URLError as exc:
+                raise broken("URLError: host.internal:11434 refused") from exc
+        except broken as wrapped:
+            assert reason(wrapped) == "URLError"
+        try:
+            try:
+                raise psycopg.OperationalError("db.internal")
+            except psycopg.OperationalError as exc:
+                raise broken(f"{server_mod._SAVING_FAILS}: OperationalError: db.internal") from exc
+        except broken as wrapped:
+            assert reason(wrapped) == "saving embeddings fails: OperationalError"
+        assert reason(broken("mock is unavailable")) == "the provider is unavailable"
+        assert reason(TimeoutError("slow")) == "TimeoutError"

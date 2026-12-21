@@ -42,6 +42,19 @@ if not os.environ.get("DOCKER_HOST") and os.path.exists(_DOCKER_DESKTOP_SOCK):
 os.environ.setdefault("TESTCONTAINERS_RYUK_DISABLED", "true")
 
 
+@pytest.fixture(autouse=True)
+def _no_server_health_writes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The server reports its own health into the default owner's data, which is the
+    test owner's. Only the tests of that report (TestServerHealth) let it write, so
+    no other test finds its entries or races its thread."""
+    from mcp_awareness import server as server_mod
+
+    monkeypatch.setattr(server_mod, "_submit_health", lambda *args: None)
+    monkeypatch.setattr(server_mod, "_health", {})
+    monkeypatch.setattr(server_mod, "_health_checked", {})
+    monkeypatch.setattr(server_mod, "_health_status_due", 0.0)
+
+
 @pytest.fixture(scope="session")
 def pg_container():
     """Start a Postgres container once for the entire test session."""
