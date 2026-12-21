@@ -600,6 +600,17 @@ def _wait_idle(validator: OAuthTokenValidator) -> None:
         time.sleep(0.01)
 
 
+def _expire(validator: OAuthTokenValidator) -> None:
+    """Make the cached key set stale now, without waiting for its TTL.
+
+    Tests that wait out a short TTL count an extra fetch when a slow runner
+    lets the set go stale again (#493); a refreshed set here stays fresh.
+    """
+    keys = validator._signing_keys
+    assert keys._fetched_at is not None
+    keys._fetched_at -= keys._ttl + 1
+
+
 def _deadline(seconds: float) -> None:
     """Set the fetch deadline (the jwks_server fixture restores it afterward)."""
     import mcp_awareness.oauth as oauth_mod
@@ -662,11 +673,11 @@ class TestJwksFetchFailure:
         """After the cache TTL, a failed refresh still validates with the old keys."""
         import logging
 
-        validator = self._make_validator(jwks_server, ttl=0.05)
+        validator = self._make_validator(jwks_server)
         jwks_server.replies = [_jwks("k1"), "hang"]
         token = _kid_token("k1")
         assert validator.validate(token)["owner_id"] == TEST_OWNER
-        time.sleep(0.1)  # let the cached key set expire
+        _expire(validator)
         _deadline(0.3)
         with caplog.at_level(logging.WARNING, logger="mcp_awareness.oauth"):
             assert validator.validate(token)["owner_id"] == TEST_OWNER
@@ -694,11 +705,11 @@ class TestJwksFetchFailure:
         import mcp_awareness.oauth as oauth_mod
 
         monkeypatch.setattr(oauth_mod, "JWKS_FAILURE_BACKOFF", 60)
-        validator = self._make_validator(jwks_server, ttl=0.05)
+        validator = self._make_validator(jwks_server)
         jwks_server.replies = [_jwks("k1"), reply]
         token = _kid_token("k1")
         validator.validate(token)
-        time.sleep(0.1)
+        _expire(validator)
         assert validator.validate(token)["owner_id"] == TEST_OWNER
         _wait_idle(validator)
         assert validator.validate(token)["owner_id"] == TEST_OWNER
@@ -714,10 +725,10 @@ class TestJwksFetchFailure:
             validator.validate(_kid_token("k1"))
 
     def test_refresh_after_ttl_picks_up_new_keys(self, jwks_server: _JwksServer) -> None:
-        validator = self._make_validator(jwks_server, ttl=0.05)
+        validator = self._make_validator(jwks_server)
         jwks_server.replies = [_jwks("k1"), _jwks("k2")]
         validator.validate(_kid_token("k1"))
-        time.sleep(0.1)
+        _expire(validator)
         assert validator.validate(_kid_token("k2"))["owner_id"] == TEST_OWNER
         assert jwks_server.calls == 2
 
@@ -834,10 +845,10 @@ class TestJwksFetchFailure:
         import mcp_awareness.oauth as oauth_mod
 
         monkeypatch.setattr(oauth_mod, "JWKS_FAILURE_BACKOFF", 60)
-        validator = self._make_validator(jwks_server, ttl=0.05)
+        validator = self._make_validator(jwks_server)
         jwks_server.replies = [_jwks("k1"), 503]
         validator.validate(_kid_token("k1"))
-        time.sleep(0.1)
+        _expire(validator)
         for _ in range(3):
             assert validator.validate(_kid_token("k1"))["owner_id"] == TEST_OWNER
             _wait_idle(validator)
@@ -848,10 +859,10 @@ class TestJwksFetchFailure:
     ) -> None:
         import logging
 
-        validator = self._make_validator(jwks_server, ttl=0.05)
+        validator = self._make_validator(jwks_server)
         jwks_server.replies = [_jwks("k1"), 503, 503]
         validator.validate(_kid_token("k1"))
-        time.sleep(0.1)
+        _expire(validator)
         with caplog.at_level(logging.WARNING, logger="mcp_awareness.oauth"):
             validator.validate(_kid_token("k1"))
             _wait_idle(validator)
@@ -1086,10 +1097,10 @@ class TestJwksFetchFailure:
         assert time.monotonic() - start < 5  # deadline 0.3 s; the drip lasts 10 s
 
     def test_dripping_headers_warm_keep_cached_keys(self, jwks_server: _JwksServer) -> None:
-        validator = self._make_validator(jwks_server, ttl=0.05)
+        validator = self._make_validator(jwks_server)
         jwks_server.replies = [_jwks("k1"), "drip-headers", _jwks("k1", "k2")]
         validator.validate(_kid_token("k1"))
-        time.sleep(0.1)
+        _expire(validator)
         _deadline(0.3)
         start = time.monotonic()
         assert validator.validate(_kid_token("k1"))["owner_id"] == TEST_OWNER
@@ -1098,8 +1109,6 @@ class TestJwksFetchFailure:
         _deadline(3)
         assert validator.validate(_kid_token("k1"))["owner_id"] == TEST_OWNER  # refreshes
         _wait_idle(validator)
-        # Keep the refreshed set fresh, so a slow runner can't start a 4th fetch.
-        validator._signing_keys._ttl = 3600
         assert validator.validate(_kid_token("k2"))["owner_id"] == TEST_OWNER
         _wait_idle(validator)
         assert jwks_server.calls == 3
@@ -1175,10 +1184,10 @@ class TestJwksFetchFailure:
     ) -> None:
         import mcp_awareness.oauth as oauth_mod
 
-        validator = self._make_validator(jwks_server, ttl=0.05)
+        validator = self._make_validator(jwks_server)
         jwks_server.replies = [_jwks("k1")]
         validator.validate(_kid_token("k1"))
-        time.sleep(0.1)
+        _expire(validator)
 
         class NoThreads(threading.Thread):
             def start(self) -> None:
@@ -1244,10 +1253,10 @@ class TestJwksFetchFailure:
     ) -> None:
         import logging
 
-        validator = self._make_validator(jwks_server, ttl=0.05)
+        validator = self._make_validator(jwks_server)
         jwks_server.replies = [_jwks("k1"), b"[" * 200000, _jwks("k1")]
         validator.validate(_kid_token("k1"))
-        time.sleep(0.1)
+        _expire(validator)
         with caplog.at_level(logging.WARNING, logger="mcp_awareness.oauth"):
             assert validator.validate(_kid_token("k1"))["owner_id"] == TEST_OWNER
             _wait_idle(validator)  # the background refresh fails
