@@ -41,6 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The Docker image no longer includes pip**, whose bundled packages had known vulnerabilities. To add packages to an image built on this one, use `uv pip install --system`. ([#432](https://github.com/cmeans/mcp-awareness/pull/432))
 
 ### Maintenance
+- Bump python-production group: psycopg-pool 3.3.0→3.3.4, alembic 1.18.4→1.20.1, sqlalchemy 2.0.48→2.0.59, phonenumbers 9.0.26→9.0.45 (#488)
 - The release checklist now audits the previous release's lockfile and main's for known vulnerabilities, and the Dependabot changelog workflow no longer has a security check that could never fire. ([#467](https://github.com/cmeans/mcp-awareness/pull/467))
 - CONTRIBUTING describes the pip-audit command CI runs, and how to fix a failure. ([#463](https://github.com/cmeans/mcp-awareness/pull/463))
 - Require PyJWT 2.10.1 or later, which `mcp` already requires. ([#480](https://github.com/cmeans/mcp-awareness/pull/480))
