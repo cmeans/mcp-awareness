@@ -24,7 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The briefing and intention tools describe how intentions fire**, so agents can tell that a `get_intentions` call right after `get_briefing` isn't needed. ([#405](https://github.com/cmeans/mcp-awareness/pull/405))
 
 ### Removed
-- **Python 3.10 is no longer supported**; the server needs Python 3.11 or newer. Python 3.10 reached end of life in October 2026. The Docker image already runs 3.13, so it's unaffected; if you install with pip on 3.10, stay on 0.18.4 or upgrade Python. ([#PY310](https://github.com/cmeans/mcp-awareness/issues/PY310))
+- **Python 3.10 is no longer supported**; the server needs Python 3.11 or newer. Python 3.10 reached end of life in October 2026. The Docker image already runs 3.13, so it's unaffected; if you install with pip on 3.10, stay on 0.18.4 or upgrade Python. ([#514](https://github.com/cmeans/mcp-awareness/pull/514))
 
 ### Fixed
 - **Calls with `mode='list'` no longer count as reads.** `get_knowledge`, `get_alerts`, `search` and `get_related` log a read only when they return full entries, so polling in list mode no longer writes a read row per entry. Read rows written by earlier list calls stay, so `get_unread` lists an entry only if nothing has read it in full and it wasn't listed before this upgrade. ([#464](https://github.com/cmeans/mcp-awareness/pull/464))
