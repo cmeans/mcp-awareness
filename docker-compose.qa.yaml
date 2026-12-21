@@ -75,7 +75,7 @@ services:
       start_period: 10s
 
   ollama-qa:
-    image: ollama/ollama:0.23.0
+    image: ollama/ollama:0.40.22
     container_name: awareness-ollama-qa
     restart: unless-stopped
     ports:
