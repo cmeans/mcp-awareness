@@ -44,7 +44,7 @@ from mcp_awareness import tools as tools_mod
 from mcp_awareness.embeddings import NullEmbedding, OllamaEmbedding
 from mcp_awareness.helpers import parse_min_similarity
 from mcp_awareness.language import SIMPLE
-from mcp_awareness.middleware import _ICONS_DIR
+from mcp_awareness.middleware import _FAVICON_BYTES, _ICONS_DIR
 from mcp_awareness.postgres_store import PostgresStore
 from mcp_awareness.schema import Entry, EntryType, make_id, now_utc, to_iso
 from mcp_awareness.store import Store
@@ -1970,6 +1970,13 @@ class TestServerIdentity:
             size = Path(icon.src).stem.split("-")[1]
             assert icon.sizes == [f"{size}x{size}"]
             assert (_ICONS_DIR / Path(icon.src).name).is_file()
+
+    def test_favicon_sizes(self) -> None:
+        """Browsers and connector lists pick one of three square images."""
+        assert _FAVICON_BYTES is not None
+        count = int.from_bytes(_FAVICON_BYTES[4:6], "little")
+        entries = [_FAVICON_BYTES[6 + 16 * i : 8 + 16 * i] for i in range(count)]
+        assert [(e[0], e[1]) for e in entries] == [(16, 16), (32, 32), (48, 48)]
 
     @pytest.mark.parametrize("path", sorted(_ICONS_DIR.glob("*.svg")), ids=lambda p: p.stem)
     def test_icons_are_square(self, path: Path) -> None:
