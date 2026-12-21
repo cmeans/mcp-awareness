@@ -62,11 +62,6 @@ required-version = ">=0.13"
 # To take an urgent security fix sooner, exempt that one package with
 # `exclude-newer-package`.
 exclude-newer = "7 days"
-# anyio 4.16 makes mcp 1.x's streamable-HTTP server log a ClosedResourceError
-# traceback ("Error in standalone SSE writer") whenever a Python SDK client
-# closes its session; 4.14.2 is the last version checked without it. Lift
-# this with the mcp 2 upgrade (#492) if it's fixed there.
-constraint-dependencies = ["anyio<4.15"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
