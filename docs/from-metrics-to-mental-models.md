@@ -359,6 +359,7 @@ For the PoC: a single JSON file (`awareness-store.json`), written atomically. Fo
 ### Server Instructions
 
 ```python
+# Original PoC sketch (FastMCP, mcp SDK 1.x); the server now uses MCPServer.
 mcp = FastMCP(
     name="mcp-awareness",
     instructions=(

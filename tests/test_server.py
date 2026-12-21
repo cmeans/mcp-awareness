@@ -14,7 +14,7 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""Tests for the FastMCP server handlers (resources + tools)."""
+"""Tests for the MCP server handlers (resources + tools)."""
 
 from __future__ import annotations
 
@@ -32,8 +32,9 @@ from typing import Any, ClassVar
 
 import psycopg
 import pytest
-from mcp.server.fastmcp.exceptions import ToolError
-from mcp.server.fastmcp.tools import Tool
+from mcp.server.mcpserver import Context
+from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.tools import Tool
 from psycopg import sql as psql
 
 from mcp_awareness import server as server_mod
@@ -129,9 +130,66 @@ class TestStatelessHTTPMode:
         result = server_mod._wrap_with_session_registry(sentinel)
         assert result is sentinel
 
-    def test_stateless_flag_passed_to_fastmcp(self) -> None:
-        """STATELESS_HTTP is wired to the FastMCP settings."""
-        assert hasattr(server_mod.mcp.settings, "stateless_http")
+    @pytest.mark.parametrize("stateless", [True, False])
+    def test_stateless_flag_passed_to_streamable_http_app(
+        self, monkeypatch: pytest.MonkeyPatch, stateless: bool
+    ) -> None:
+        """STATELESS_HTTP and HOST reach the app's session manager."""
+        monkeypatch.setattr(server_mod, "STATELESS_HTTP", stateless)
+        monkeypatch.setattr(server_mod, "HOST", "0.0.0.0")
+        app = server_mod._streamable_http_app()
+        manager = server_mod.mcp.session_manager
+        assert manager.stateless is stateless
+        # A host other than localhost leaves DNS-rebinding protection off, as in mcp 1.x.
+        assert manager.security_settings is None
+        assert [route.path for route in app.routes] == ["/mcp"]
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize("stateless", [True, False])
+    async def test_stateless_mode_over_http(
+        self, monkeypatch: pytest.MonkeyPatch, stateless: bool
+    ) -> None:
+        """A 2025-era client without Mcp-Session-Id is answered, and no session is kept.
+
+        In stateful mode the same request is refused, so this fails if the
+        stateless setting stops reaching the app.
+        """
+        import httpx2
+
+        monkeypatch.setattr(server_mod, "STATELESS_HTTP", stateless)
+        monkeypatch.setattr(server_mod, "HOST", "0.0.0.0")
+        app = server_mod._streamable_http_app()
+        manager = server_mod.mcp.session_manager
+        headers = {
+            "Accept": "application/json, text/event-stream",
+            "MCP-Protocol-Version": "2025-11-25",
+        }
+        initialize = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": {"name": "test", "version": "0"},
+            },
+        }
+        listing = {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}
+        async with manager.run():
+            transport = httpx2.ASGITransport(app=app)
+            async with httpx2.AsyncClient(transport=transport, base_url="http://test") as client:
+                init = await client.post("/mcp", json=initialize, headers=headers)
+                tools = await client.post("/mcp", json=listing, headers=headers)
+                assert init.status_code == 200
+                if stateless:
+                    assert "mcp-session-id" not in init.headers
+                    assert tools.status_code == 200
+                    assert '"tools"' in tools.text
+                    assert manager._server_instances == {}
+                else:
+                    assert init.headers["mcp-session-id"]
+                    assert tools.status_code == 400  # no session ID
+                    assert len(manager._server_instances) == 1
 
 
 class TestSQLCompositionSafety:
@@ -1748,6 +1806,189 @@ class TestGetStatsTool:
         assert _parse_tool_error(exc_info)["error"]["param"] == "since"
 
 
+class TestServerIdentity:
+    """What a client learns about the server when it connects (#492)."""
+
+    @pytest.mark.anyio
+    async def test_server_reports_its_own_version_and_icons(self) -> None:
+        from mcp import Client
+
+        from mcp_awareness import __version__
+
+        async with Client(server_mod.mcp, mode="legacy") as client:
+            info = client.server_info
+        assert info.name == "mcp-awareness"
+        assert info.version == __version__
+        assert info.website_url == "https://mcpawareness.com"
+        assert info.icons is not None and len(info.icons) == 6
+        assert {i.mime_type for i in info.icons} == {"image/svg+xml"}
+
+
+class TestErrorDetail:
+    """Clients see each failure's message, as they did with mcp 1.x (#492).
+
+    mcp 2 tells a client only which tool, resource or prompt failed when it raises
+    something unexpected. These pin the text clients get for every kind of failure.
+    """
+
+    @staticmethod
+    def _server() -> Any:
+        m = server_mod._AwarenessMCP(name="error-test")
+
+        @m.tool()
+        async def crash() -> str:
+            raise RuntimeError("boom")
+
+        @m.tool()
+        async def db_down() -> str:
+            raise psycopg.OperationalError("connection to server failed: Connection refused")
+
+        @m.tool()
+        async def refuse() -> str:
+            raise ToolError(json.dumps({"status": "error", "error": {"code": "invalid_parameter"}}))
+
+        @m.tool()
+        async def count(n: int) -> str:
+            return str(n)
+
+        @m.resource("res://crash")
+        async def crash_resource() -> str:
+            raise RuntimeError("boom")
+
+        @m.resource("res://t/{name}")
+        async def crash_template(name: str) -> str:
+            raise RuntimeError(f"no {name}")
+
+        @m.prompt(name="crash_prompt")
+        async def crash_prompt() -> str:
+            raise RuntimeError("boom")
+
+        @m.prompt(name="needs_arg")
+        async def needs_arg(topic: str) -> str:
+            return topic
+
+        return m
+
+    @staticmethod
+    async def _call(name: str, args: dict[str, Any]) -> tuple[bool, str]:
+        from mcp import Client
+
+        async with Client(TestErrorDetail._server(), mode="legacy") as client:
+            result = await client.call_tool(name, args)
+        return result.is_error, result.content[0].text
+
+    @pytest.mark.anyio
+    async def test_unexpected_tool_error_keeps_message(self, caplog) -> None:
+        caplog.set_level("ERROR")
+        assert await self._call("crash", {}) == (True, "Error executing tool crash: boom")
+        # Still reported as a crash: logged at ERROR with the original traceback.
+        record = next(r for r in caplog.records if "unexpected exception" in r.getMessage())
+        assert record.levelname == "ERROR"
+        assert isinstance(record.exc_info[1].__cause__, RuntimeError)
+
+    @pytest.mark.anyio
+    async def test_database_error_keeps_message(self) -> None:
+        assert await self._call("db_down", {}) == (
+            True,
+            "Error executing tool db_down: connection to server failed: Connection refused",
+        )
+
+    @pytest.mark.anyio
+    async def test_tool_error_payload_unchanged(self) -> None:
+        is_error, text = await self._call("refuse", {})
+        assert is_error
+        prefix = "Error executing tool refuse: "
+        assert text.startswith(prefix)
+        assert json.loads(text[len(prefix) :])["error"]["code"] == "invalid_parameter"
+
+    @pytest.mark.anyio
+    async def test_validation_error(self) -> None:
+        is_error, text = await self._call("count", {"n": "abc"})
+        assert is_error
+        assert text.startswith("Error executing tool count: 1 validation error for countArguments")
+
+    @pytest.mark.anyio
+    async def test_unknown_tool(self) -> None:
+        assert await self._call("nope", {}) == (True, "Unknown tool: nope")
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize(
+        ("uri", "message"),
+        [
+            ("res://crash", "Error reading resource res://crash: boom"),
+            ("res://t/x", "Error creating resource from template res://t/x: no x"),
+        ],
+    )
+    @pytest.mark.parametrize("mode", ["legacy", "auto"])
+    async def test_resource_error_keeps_message(self, uri: str, message: str, mode: str) -> None:
+        from mcp import Client, MCPError
+
+        async with Client(self._server(), mode=mode) as client:  # type: ignore[arg-type]
+            with pytest.raises(MCPError) as exc_info:
+                await client.read_resource(uri)
+        assert exc_info.value.message == message
+        assert exc_info.value.code == -32603
+        assert exc_info.value.data == {"uri": uri}
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize("mode", ["legacy", "auto"])
+    async def test_unknown_resource(self, mode: str) -> None:
+        from mcp import Client, MCPError
+
+        async with Client(self._server(), mode=mode) as client:  # type: ignore[arg-type]
+            with pytest.raises(MCPError) as exc_info:
+                await client.read_resource("res://nope")
+        assert exc_info.value.code == -32602
+        assert exc_info.value.data == {"uri": "res://nope"}
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize(
+        ("name", "args", "message", "code"),
+        [
+            ("crash_prompt", {}, "Error rendering prompt crash_prompt: boom", -32603),
+            ("needs_arg", {}, "Missing required arguments: {'topic'}", -32602),
+            ("nope", {}, "Unknown prompt: nope", -32602),
+        ],
+    )
+    @pytest.mark.parametrize("mode", ["legacy", "auto"])
+    async def test_prompt_error_keeps_message(
+        self, name: str, args: dict[str, str], message: str, code: int, mode: str
+    ) -> None:
+        from mcp import Client, MCPError
+
+        async with Client(self._server(), mode=mode) as client:  # type: ignore[arg-type]
+            with pytest.raises(MCPError) as exc_info:
+                await client.get_prompt(name, args)
+        assert exc_info.value.message == message
+        assert exc_info.value.code == code
+
+    @pytest.mark.anyio
+    async def test_prompt_value_error_without_cause_passes_through(self) -> None:
+        """A ValueError the SDK raises without a cause is left as it is."""
+        from unittest.mock import patch
+
+        from mcp.server.mcpserver import MCPServer
+
+        m = self._server()
+        with (
+            patch.object(MCPServer, "get_prompt", side_effect=ValueError("bare")),
+            pytest.raises(ValueError, match=r"^bare$"),
+        ):
+            await m.get_prompt("anything")
+
+    @pytest.mark.anyio
+    async def test_prompt_crash_is_logged_with_traceback(self, caplog) -> None:
+        from mcp import Client, MCPError
+
+        caplog.set_level("ERROR")
+        async with Client(self._server(), mode="auto") as client:
+            with pytest.raises(MCPError):
+                await client.get_prompt("crash_prompt", {})
+        record = next(r for r in caplog.records if "crash_prompt" in r.getMessage())
+        assert record.levelname == "ERROR"
+        assert record.exc_info is not None and isinstance(record.exc_info[1], RuntimeError)
+
+
 class TestToolCallLogging:
     """Every tool call through MCP queues one tool_calls row (#473)."""
 
@@ -1887,13 +2128,13 @@ class TestToolCallLogging:
     @pytest.mark.anyio
     async def test_calls_over_mcp_are_recorded(self) -> None:
         """A call through a real MCP client session reaches the override."""
-        from mcp.shared.memory import create_connected_server_and_client_session
+        from mcp import Client
 
         m = self._server()
-        async with create_connected_server_and_client_session(m) as client:
+        async with Client(m) as client:
             result = await client.call_tool("listing", {"mode": "list"})
             await client.call_tool("plain", {})
-        assert not result.isError
+        assert not result.is_error
         assert self._counts() == {
             "listing": {"list": 1, "full": 0, "other": 0},
             "plain": {"list": 0, "full": 0, "other": 1},
@@ -3619,7 +3860,8 @@ class TestSemanticSearchTool:
         monkeypatch.setattr(server_mod, "_embedding_provider", self._mock_provider())
         # Not server_mod.mcp.call_tool: tests that reload the server leave it with no tools.
         tool = Tool.from_function(server_mod.search)
-        gate = json.loads(await tool.run({"query": "x", "min_similarity": value}))["gate"]
+        result = await tool.run({"query": "x", "min_similarity": value}, Context())
+        gate = json.loads(result)["gate"]
         assert gate["min_similarity"] == float(value)
 
     @pytest.mark.anyio
@@ -5250,7 +5492,7 @@ def test_fallback_user_on_getpass_failure(monkeypatch):
     importlib.reload(server_mod)
     assert server_mod.DEFAULT_OWNER == "system"
     # Restore — reload server, then reload tools so the @mcp.tool() decorators
-    # re-bind to the fresh FastMCP instance. Without this, server_mod.mcp
+    # re-bind to the fresh MCPServer instance. Without this, server_mod.mcp
     # ends up with an empty tool registry and other tests that introspect it
     # (e.g., TestWriteResponseShapes::test_exemption_registry_no_stale_entries)
     # see no registered write tools and fail.
@@ -5496,7 +5738,7 @@ class TestWriteResponseShapes:
 
     # Per-tool exemption registry — the executable spec for what counts as
     # a handle vs payload. Add new write tools here. The completeness tests
-    # below cross-check this against the FastMCP tool registry.
+    # below cross-check this against the MCPServer tool registry.
     ECHO_EXEMPTIONS: ClassVar[dict[str, set[str]]] = {
         "report_status": {"source"},  # upsert key
         "report_alert": {"alert_id"},  # upsert key

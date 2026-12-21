@@ -32,7 +32,7 @@ import threading
 import time
 from typing import Any
 
-import httpx
+import httpx2
 import pytest
 
 # ---------------------------------------------------------------------------
@@ -65,10 +65,10 @@ def _wait_for_health(base_url: str, *, timeout: float = 5.0) -> None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
-            r = httpx.get(f"{base_url}/health", timeout=1.0)
+            r = httpx2.get(f"{base_url}/health", timeout=1.0)
             if r.status_code == 200:
                 return
-        except httpx.ConnectError:
+        except httpx2.ConnectError:
             pass
         time.sleep(0.15)
     raise TimeoutError(f"Server at {base_url} did not become ready within {timeout}s")
@@ -117,10 +117,10 @@ def _wait_for_health_at(base_url: str, *, timeout: float = 5.0) -> None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
-            r = httpx.get(f"{base_url}/health", timeout=1.0)
+            r = httpx2.get(f"{base_url}/health", timeout=1.0)
             if r.status_code == 200:
                 return
-        except httpx.ConnectError:
+        except httpx2.ConnectError:
             pass
         time.sleep(0.15)
     raise TimeoutError(f"Server at {base_url}/health did not respond within {timeout}s")
@@ -146,7 +146,7 @@ class TestHealthEndpoint:
         base = _start_server(pg_dsn, port)
         _wait_for_health(base, timeout=10.0)
 
-        r = httpx.get(f"{base}/health", timeout=3.0)
+        r = httpx2.get(f"{base}/health", timeout=3.0)
         assert r.status_code == 200
 
         body = r.json()
@@ -183,19 +183,19 @@ class TestSecretPathMiddleware:
         _wait_for_health_at(f"{base}{mount}", timeout=10.0)
 
         # /secret/health → 200 with health JSON
-        r = httpx.get(f"{base}{mount}/health", timeout=3.0)
+        r = httpx2.get(f"{base}{mount}/health", timeout=3.0)
         assert r.status_code == 200
         body = r.json()
         assert body["status"] == "ok"
 
         # /other → 404 (not the secret path)
-        r2 = httpx.get(f"{base}/other", timeout=3.0)
+        r2 = httpx2.get(f"{base}/other", timeout=3.0)
         assert r2.status_code == 404
 
         # /secret/mcp → should be routed to the MCP app (not 404)
         # A GET to /mcp on the MCP streamable-http app returns 405 (Method Not Allowed)
         # because MCP expects POST, but the point is it's NOT a 404.
-        r3 = httpx.get(f"{base}{mount}/mcp", timeout=3.0)
+        r3 = httpx2.get(f"{base}{mount}/mcp", timeout=3.0)
         assert r3.status_code != 404
 
 
@@ -219,7 +219,7 @@ class TestMcpEndpoint:
                 "clientInfo": {"name": "test", "version": "0.1.0"},
             },
         }
-        r = httpx.post(
+        r = httpx2.post(
             f"{base}/mcp",
             json=mcp_request,
             headers={
@@ -279,7 +279,7 @@ class TestStatelessHTTPIntegration:
         base = _start_stateless_server(pg_dsn, port)
 
         # Call tools/list directly — no initialize, no session ID
-        r = httpx.post(
+        r = httpx2.post(
             f"{base}/mcp",
             json={
                 "jsonrpc": "2.0",
@@ -303,7 +303,7 @@ class TestStatelessHTTPIntegration:
         base = _start_stateless_server(pg_dsn, port)
 
         # Even an initialize request should not return a session ID
-        r = httpx.post(
+        r = httpx2.post(
             f"{base}/mcp",
             json={
                 "jsonrpc": "2.0",
@@ -330,7 +330,7 @@ class TestStatelessHTTPIntegration:
         base = _start_stateless_server(pg_dsn, port)
 
         # Send a request with a fake stale session ID
-        r = httpx.post(
+        r = httpx2.post(
             f"{base}/mcp",
             json={
                 "jsonrpc": "2.0",
@@ -356,7 +356,7 @@ class TestStatelessHTTPIntegration:
         base = _start_stateless_server(pg_dsn, port)
 
         def _make_request(request_id: int) -> int:
-            r = httpx.post(
+            r = httpx2.post(
                 f"{base}/mcp",
                 json={
                     "jsonrpc": "2.0",

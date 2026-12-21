@@ -92,7 +92,7 @@ src/mcp_awareness/
 ├── postgres_store.py  # PostgresStore (psycopg, JSONB, GIN indexes, pgvector, user ops)
 ├── embeddings.py      # Embedding provider abstraction (Ollama, Null), text composition, hashing
 ├── collator.py        # Briefing generation: applies suppressions + patterns, composes summary/mention
-├── server.py          # FastMCP server wiring — initialization, owner context (contextvars), custom prompt sync
+├── server.py          # MCPServer (mcp SDK 2.x) wiring — initialization, owner context (contextvars), custom prompt sync
 ├── tools.py           # MCP tool handlers (30 tools: CRUD, search, lifecycle, analytics)
 ├── resources.py       # MCP resource handlers (briefing, status, knowledge, alerts, intentions, activity)
 ├── prompts.py         # MCP prompt handlers (briefing, catchup, diagnostics, knowledge-audit, onboarding)
@@ -158,7 +158,7 @@ If you have access to the awareness MCP server while working on this repo:
 
 - Package: `mcp-awareness-server` (PyPI)
 - Import: `mcp_awareness`
-- FastMCP name: `mcp-awareness`
+- MCP server name: `mcp-awareness`
 - CLI entry points: `mcp-awareness` (server), `mcp-awareness-migrate`, `mcp-awareness-user`, `mcp-awareness-token`, `mcp-awareness-secret`
 - Repo: `cmeans/mcp-awareness`
 - Edge daemons are separate repos (e.g., `homelab-edge`) — this repo is only the generic awareness service

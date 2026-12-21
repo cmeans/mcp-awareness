@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`search` results include `cosine_similarity`**, the raw closeness in meaning to the query, for entries that have an embedding. `similarity` is unchanged. ([#442](https://github.com/cmeans/mcp-awareness/pull/442))
 
 ### Changed
+- **The server runs on version 2 of the MCP Python SDK.** Clients get the same tools, resources, prompts and error messages, and clients that support MCP's 2026-07-28 protocol can use it; nothing needs changing. The server now reports its own version to clients instead of the MCP SDK's, and a failed resource read or prompt returns a standard JSON-RPC error code instead of `0`. ([#498](https://github.com/cmeans/mcp-awareness/pull/498))
 - **`search` without embeddings returns word matches** and a `degraded` object, instead of an `unavailable` error. `get_knowledge`'s `hint` no longer fails on a malformed Ollama reply. ([#448](https://github.com/cmeans/mcp-awareness/pull/448))
 - **The briefing and intention tools describe how intentions fire**, so agents can tell that a `get_intentions` call right after `get_briefing` isn't needed. ([#405](https://github.com/cmeans/mcp-awareness/pull/405))
 
@@ -45,7 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The integration tests pick a free port on the loopback interface instead of all interfaces (CodeQL alert #10), and close each server's database pool before starting the next, which removes an occasional 5-second stall that timed out a request. ([#500](https://github.com/cmeans/mcp-awareness/pull/500))
 - Tests now cover two parts of how the server remembers signing keys a provider doesn't publish, and that a `get_knowledge` hint ends an embedding outage. ([#495](https://github.com/cmeans/mcp-awareness/pull/495))
 - The JWKS cache tests make the cached keys stale directly instead of waiting out a 50 ms cache lifetime, which failed on slow CI runners. ([#494](https://github.com/cmeans/mcp-awareness/pull/494))
-- Refresh `uv.lock` to the newest versions at least 7 days old, so the first deploy that installs from the lockfile doesn't move production back to older versions. anyio stays at 4.14 until the mcp 2 upgrade, because 4.16 makes the server log a traceback whenever a client closes its session. ([#491](https://github.com/cmeans/mcp-awareness/pull/491))
+- Refresh `uv.lock` to the newest versions at least 7 days old, so the first deploy that installs from the lockfile doesn't move production back to older versions. anyio was held at 4.14 until the mcp 2 upgrade, because 4.16 made mcp 1.x log a traceback whenever a client closed its session; the upgrade lifts the hold. ([#491](https://github.com/cmeans/mcp-awareness/pull/491))
 - The release checklist now audits the previous release's lockfile and main's for known vulnerabilities, and the Dependabot changelog workflow no longer has a security check that could never fire. ([#467](https://github.com/cmeans/mcp-awareness/pull/467))
 - CONTRIBUTING describes the pip-audit command CI runs, and how to fix a failure. ([#463](https://github.com/cmeans/mcp-awareness/pull/463))
 - Require PyJWT 2.10.1 or later, which `mcp` already requires. ([#480](https://github.com/cmeans/mcp-awareness/pull/480))
