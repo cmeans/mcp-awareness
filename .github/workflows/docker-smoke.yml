@@ -104,7 +104,7 @@ jobs:
           docker run --rm --network none -e UV_NO_CACHE=1 --entrypoint bash mcp-awareness:pr-smoke -c '
             set -euo pipefail
             out=$(uv export --locked --no-dev --no-emit-project --quiet \
-              | uv pip sync --system --offline --dry-run --require-hashes - 2>&1) || { echo "$out"; exit 1; }
+              | uv pip sync --no-config --system --offline --dry-run --require-hashes - 2>&1) || { echo "$out"; exit 1; }
             echo "$out"
             changes=$(grep -cE "^ [-+~] " <<<"$out" || true)
             if [[ "$changes" != 1 ]] || ! grep -qE "^ - mcp-awareness-server==" <<<"$out"; then

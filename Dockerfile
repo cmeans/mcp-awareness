@@ -29,7 +29,7 @@ WORKDIR /src
 COPY pyproject.toml uv.lock README.md ./
 COPY src/ src/
 RUN uv export --locked --only-group build --no-emit-project \
-        | uv pip install --system --no-cache --require-hashes -r - \
+        | uv pip install --no-config --system --no-cache --require-hashes -r - \
     && uv build --wheel --no-build-isolation --python /usr/local/bin/python --out-dir /dist
 
 FROM python:3.13-slim
@@ -61,13 +61,15 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 # the versions CI tested and a rebuild of the same commit installs the same versions.
 # --locked fails the build if uv.lock is out of date with pyproject.toml instead of
 # re-resolving. The project is installed from the wheel built above, with --no-deps, so
-# nothing is resolved or downloaded outside uv.lock.
+# nothing is resolved or downloaded outside uv.lock. --no-config keeps `uv pip` from
+# reading [tool.uv] in pyproject.toml: its constraint-dependencies would be added as
+# requirements without hashes, which --require-hashes rejects. uv.lock already applies them.
 # pip is removed because the app is installed with uv, and the packages bundled in pip fail
 # the image scan. ensurepip holds a second copy of pip, which the scan doesn't report.
 RUN --mount=type=bind,from=build,source=/dist,target=/tmp/dist \
     uv export --locked --no-dev --no-emit-project \
-        | uv pip install --system --no-cache --require-hashes -r - \
-    && uv pip install --system --no-cache --no-deps /tmp/dist/*.whl \
+        | uv pip install --no-config --system --no-cache --require-hashes -r - \
+    && uv pip install --no-config --system --no-cache --no-deps /tmp/dist/*.whl \
     && python -m pip uninstall --yes --root-user-action=ignore pip \
     && rm -r "$(python -c 'import ensurepip; print(ensurepip.__path__[0])')" \
     && useradd --system --no-create-home awareness \
