@@ -207,7 +207,8 @@ async def report_alert(
     message: str,
     details: dict = None,  # Source-specific details
     diagnostics: dict = None,  # Captured at detection time
-    resolved: bool = False # Set True to resolve an existing alert
+    resolved: bool = False, # Set True to resolve an existing alert
+    metric: str = None     # "cpu_pct"; suppressions and patterns can name it
 ) -> str:
     """Report an alert or resolve an existing one. Diagnostics should
     be captured at detection time — evidence may be transient."""

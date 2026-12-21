@@ -323,6 +323,8 @@ class TestMatchesPattern:
             ("router drops with loss of signal", "CPU at 95% of limit, with no recovery"),
             ("high memory for 10 minutes", "High CPU"),  # filler still counts as length
             ("dropped 443 of 8080 packets", "8080 requests, 443 slow"),  # numbers
+            ("backup 10:00", "Disk failed at 10:00"),
+            ("network latency rises above limit at weekends", "Disk usage above limit"),
             ("noise on the attic sensor", "Fan on the roof failed"),  # stop words
         ],
     )
@@ -338,6 +340,28 @@ class TestMatchesPattern:
             pattern = _make_pattern(effect=effect)
             pattern.data["conditions"] = conditions
             assert matches_pattern(alert, [pattern]) is matches
+
+    @pytest.mark.parametrize("effect", [None, 7, ["suppress cpu_pct"]])
+    def test_effect_that_isnt_text(self, effect):
+        pattern = _make_pattern()
+        pattern.data["effect"] = effect
+        matches_pattern(_make_alert(), [pattern])  # doesn't raise
+
+    @pytest.mark.parametrize(
+        "hours", ["02:00-04:00", ["0", "24"], [None, 24], [0], [0, 12, 24], [True, 24], [-1, 24]]
+    )
+    def test_unreadable_hour_range_never_holds(self, hours):
+        """It neither breaks the briefing nor hides the alert at every hour."""
+        for conditions in ({"alert_id": "a1"}, {}):
+            pattern = _make_pattern(conditions={**conditions, "hour_range": hours})
+            assert not matches_pattern(_make_alert(), [pattern])
+
+    def test_null_time_conditions_count_as_not_given(self):
+        conditions = {"alert_id": "a1", "hour_range": None, "day_of_week": None}
+        assert matches_pattern(_make_alert(), [_make_pattern(conditions=conditions)])
+
+    def test_whole_day_hour_range(self):
+        assert matches_pattern(_make_alert(), [_make_pattern(conditions={"hour_range": [0, 24]})])
 
     def test_shared_words_count_across_fields(self):
         alert = _make_alert(alert_id="scrub", metric="disk_busy", message="Slow")

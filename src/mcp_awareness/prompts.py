@@ -27,6 +27,7 @@ at call time.
 
 from __future__ import annotations
 
+import json
 import re
 from datetime import timedelta
 
@@ -173,9 +174,10 @@ async def system_status(source: str) -> str:
     if patterns:
         parts.append(f"\n## Known Patterns ({len(patterns)})")
         for p in patterns:
-            condition = p.data.get("condition", "")
-            effect = p.data.get("effect", "")
-            parts.append(f"- When: {condition} -> {effect}")
+            conditions = p.data.get("conditions")
+            when = json.dumps(conditions, ensure_ascii=False) if conditions else "any time"
+            what = p.data.get("effect") or p.data.get("description", "")
+            parts.append(f"- When: {when} -> {what}")
 
     return "\n".join(parts)
 

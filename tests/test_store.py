@@ -3553,7 +3553,7 @@ def test_get_all_patterns(store):
             tags=["infra"],
             created=now_utc(),
             expires=None,
-            data={"effect": "CPU spike during backup", "conditions": {"hour_range": "02:00-04:00"}},
+            data={"effect": "CPU spike during backup", "conditions": {"hour_range": [2, 4]}},
         ),
     )
     store.add(

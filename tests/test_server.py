@@ -779,6 +779,35 @@ class TestLearnPatternTool:
         reply = await learn({"level": "warning", "alertid": "a", "metric": "m"})
         assert reply["status"] == "ok"
         assert reply["ignored_conditions"] == ["alertid", "level"]
+        assert (await learn({"alert_id": None}))["ignored_conditions"] == ["alert_id"]
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize(
+        ("conditions", "named"),
+        [
+            ({"hour_range": "02:00-04:00"}, "hour_range"),
+            ({"hour_range": ["2", "6"]}, "hour_range"),
+            ({"hour_range": [2, 25]}, "hour_range"),
+            ({"day_of_week": "fridya"}, "Did you mean 'friday'"),
+            ({"day_of_week": ["friday"]}, "day_of_week"),
+        ],
+    )
+    async def test_learn_pattern_refuses_unreadable_times(
+        self, conditions: dict[str, Any], named: str
+    ) -> None:
+        with pytest.raises(ToolError, match=named):
+            await server_mod.learn_pattern(
+                source="nas", tags=[], description="d", conditions=conditions
+            )
+        assert _store().get_patterns(TEST_OWNER, "nas") == []
+
+    @pytest.mark.anyio
+    async def test_learn_pattern_accepts_readable_times(self) -> None:
+        for conditions in ({"day_of_week": "Friday"}, {"hour_range": [22, 6]}):
+            await server_mod.learn_pattern(
+                source="nas", tags=[], description="d", conditions=conditions
+            )
+        assert len(_store().get_patterns(TEST_OWNER, "nas")) == 2
 
 
 class TestAlertMetric:
@@ -820,6 +849,13 @@ class TestAlertMetric:
     async def test_metric_is_left_out_when_not_given(self) -> None:
         await self._report(None)
         assert "metric" not in _store().get_active_alerts(TEST_OWNER, "nas")[0].data
+
+    @pytest.mark.anyio
+    async def test_later_reports_keep_change_or_clear_the_metric(self) -> None:
+        for reported, stored in (("a", "a"), (None, "a"), ("b", "b"), ("", "")):
+            await self._report(reported)
+            [alert] = _store().get_active_alerts(TEST_OWNER, "nas")
+            assert alert.data["metric"] == stored
 
 
 class TestInputValidation:
@@ -2539,7 +2575,14 @@ class TestPrompts:
         assert "warning" in result
         assert "Disk usage above 90%" in result
         assert "Known Patterns" in result
-        assert "performance degrades" in result
+        assert '- When: {"metric": "disk", "threshold": 90} -> performance degrades' in result
+
+    @pytest.mark.anyio
+    async def test_system_status_pattern_without_conditions(self) -> None:
+        await server_mod.report_status(source="bare", tags=[], metrics={})
+        await server_mod.learn_pattern(source="bare", tags=[], description="Noisy on boot")
+        result = await server_mod.system_status(source="bare")
+        assert "- When: any time -> Noisy on boot" in result
 
     @pytest.mark.anyio
     async def test_write_guide(self) -> None:

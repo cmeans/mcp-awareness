@@ -38,7 +38,7 @@ from datetime import timedelta
 from typing import Any, NamedTuple, NoReturn
 
 from . import server as _srv
-from .collator import PATTERN_CONDITIONS, generate_briefing
+from .collator import PATTERN_CONDITIONS, WEEKDAYS, generate_briefing, valid_hour_range
 from .embeddings import EmbeddingProvider
 from .helpers import (
     DEFAULT_QUERY_LIMIT,
@@ -402,7 +402,7 @@ async def report_alert(
     to mark an existing alert as resolved. Alert levels: 'warning', 'critical'.
     Alert types: 'threshold', 'structural', 'baseline'.
     metric: the metric the alert is about (e.g. 'cpu_pct'), so a suppression or a
-    learned pattern can name it."""
+    learned pattern can name it. Leaving it out of a later report keeps it; "" clears it."""
     _validate_enum(level, "level", VALID_ALERT_LEVELS)
     _validate_enum(alert_type, "alert_type", VALID_ALERT_TYPES)
     data: dict[str, Any] = {
@@ -412,7 +412,7 @@ async def report_alert(
         "message": message,
         "resolved": resolved,
     }
-    if metric:
+    if metric is not None:
         data["metric"] = metric
     if details:
         data["details"] = details
@@ -460,6 +460,19 @@ async def learn_pattern(
 
     If you receive an unstructured error, the failure is in the transport
     or platform layer, not in awareness."""
+    day = (conditions or {}).get("day_of_week")
+    if day is not None:
+        _validate_enum(str(day).lower(), "conditions.day_of_week", WEEKDAYS)
+    hours = (conditions or {}).get("hour_range")
+    if hours is not None and not valid_hour_range(hours):
+        _error_response(
+            "invalid_parameter",
+            "Invalid conditions.hour_range: give two hours from 0 to 24 in UTC, such as "
+            "[2, 6], or [22, 6] for overnight.",
+            retryable=False,
+            param="conditions.hour_range",
+            value=hours,
+        )
     now = now_utc()
     _data = {"description": description, "effect": effect}
     text_for_detect = compose_detection_text("pattern", _data)
@@ -483,7 +496,10 @@ async def learn_pattern(
     _srv.store.add(_srv._owner_id(), entry)
     _srv._generate_embedding(entry)
     reply: dict[str, Any] = {"status": "ok", "id": entry.id}
-    if ignored := sorted(set(conditions or {}) - set(PATTERN_CONDITIONS)):
+    ignored = sorted(
+        k for k, v in (conditions or {}).items() if k not in PATTERN_CONDITIONS or v is None
+    )
+    if ignored:
         reply["ignored_conditions"] = ignored
     return json.dumps(reply)
 
