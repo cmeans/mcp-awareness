@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Python 3.10 is no longer supported**; the server needs Python 3.11 or newer. Python 3.10 reached end of life in October 2026. The Docker image already runs 3.13, so it's unaffected; if you install with pip on 3.10, stay on 0.18.4 or upgrade Python. ([#514](https://github.com/cmeans/mcp-awareness/pull/514))
 
 ### Fixed
+- **`search` falls back to word matches when the embedding provider returns numbers too large or too small to compare.** Before, it could fail with a database error or return entries with meaningless scores. Such embeddings are no longer saved either. ([#449](https://github.com/cmeans/mcp-awareness/issues/449))
 - **The `system_status` prompt shows each pattern's conditions.** They were always blank. ([#524](https://github.com/cmeans/mcp-awareness/pull/524))
 - **A malformed `Authorization` header gets a 401 instead of a 500.** ([#522](https://github.com/cmeans/mcp-awareness/pull/522))
 - **With sign-in on and a secret path set, `/<secret>/health` no longer asks for a token.** It's public, as the auth guide says, and so is the new `/<secret>/livez`. There the OAuth proxy's `oauth_proxy` counts, which only signed-in callers saw before, still appear only with a valid token; root `/health` is unchanged. ([#522](https://github.com/cmeans/mcp-awareness/pull/522))

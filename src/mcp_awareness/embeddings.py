@@ -59,6 +59,16 @@ logger = logging.getLogger(__name__)
 _SKIP_TYPES = {EntryType.SUPPRESSION}
 
 
+def has_usable_length(vector: list[float]) -> bool:
+    """Whether pgvector can score this vector by cosine.
+
+    pgvector adds up the squares in 4-byte floats (about 1e-38 to 3e38). Outside that
+    range it refuses the vector, or scores it as NaN or as unrelated to everything.
+    False too for a vector that is all zeros, or has a NaN or infinite value.
+    """
+    return 1e-30 < sum(v * v for v in vector) < 1e38
+
+
 @runtime_checkable
 class EmbeddingProvider(Protocol):
     """Contract for embedding providers."""

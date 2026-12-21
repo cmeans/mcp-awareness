@@ -31,7 +31,6 @@ import asyncio
 import concurrent.futures
 import json
 import logging
-import math
 import threading
 import time
 from datetime import timedelta
@@ -39,7 +38,7 @@ from typing import Any, NamedTuple, NoReturn
 
 from . import server as _srv
 from .collator import PATTERN_CONDITIONS, WEEKDAYS, generate_briefing, valid_hour_range
-from .embeddings import EmbeddingProvider
+from .embeddings import EmbeddingProvider, has_usable_length
 from .helpers import (
     DEFAULT_QUERY_LIMIT,
     VALID_ALERT_LEVELS,
@@ -1618,12 +1617,7 @@ def _embed_query_blocking(
         raise ConnectionError(f"{provider.model_name} is unavailable")
     try:
         vector = provider.embed([query])[0]
-        # An all-zero vector has no direction, so nothing could be scored against it.
-        if (
-            len(vector) == provider.dimensions
-            and all(math.isfinite(v) for v in vector)
-            and any(vector)
-        ):
+        if len(vector) == provider.dimensions and has_usable_length(vector):
             _srv._embedding_recovered()
             return vector
         logger.warning(

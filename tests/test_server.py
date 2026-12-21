@@ -3717,6 +3717,7 @@ class TestSemanticSearchTool:
                     "short": [[1.0, 0.0, 0.0]],
                     "nan": [[float("nan")] * 768],
                     "zero": [[0.0] * 768],
+                    **{k: [[float(k)] + [0.0] * 767] for k in ("1e300", "1e25", "1e-30", "1e-50")},
                 }
                 return bad.get(kind, [good])
 
@@ -3726,7 +3727,22 @@ class TestSemanticSearchTool:
         return NullEmbedding() if kind == "none" else Broken()
 
     @pytest.mark.anyio
-    @pytest.mark.parametrize("kind", ["none", "down", "empty", "raises", "short", "nan", "zero"])
+    @pytest.mark.parametrize(
+        "kind",
+        [
+            "none",
+            "down",
+            "empty",
+            "raises",
+            "short",
+            "nan",
+            "zero",
+            "1e300",
+            "1e25",
+            "1e-30",
+            "1e-50",
+        ],
+    )
     async def test_search_without_embeddings_matches_words(self, monkeypatch, caplog, kind) -> None:
         """Without a query embedding, search returns word matches only, and says so (#440)."""
         monkeypatch.setattr(server_mod, "_embedding_provider", self._mock_provider())
@@ -4419,19 +4435,20 @@ class TestIndexUpkeep:
         assert "can't be embedded" not in caplog.text
 
     @pytest.mark.anyio
-    async def test_unusable_vector_fails_only_its_entry(self, provider, monkeypatch) -> None:
+    @pytest.mark.parametrize("value", [float("nan"), float("inf"), 1e300, 1e25, 1e-30, 1e-50])
+    async def test_unusable_vector_fails_only_its_entry(self, provider, monkeypatch, value) -> None:
         embed = provider.embed
 
-        def nan_for_one(texts: list[str]) -> list[list[float]]:
+        def bad_for_one(texts: list[str]) -> list[list[float]]:
             if "odd" in texts[0]:
-                return [[float("nan")] * 768]
+                return [[value] * 768]
             return embed(texts)
 
         provider.up = False
         for d in ("a", "odd", "b"):
             await self._save(d)
         provider.up = True
-        monkeypatch.setattr(provider, "embed", nan_for_one)
+        monkeypatch.setattr(provider, "embed", bad_for_one)
         server_mod._embedding_down = False
         server_mod._run_catch_up(TEST_OWNER)
         assert self._unindexed() == {"odd"}
