@@ -373,7 +373,7 @@ class SessionRegistryMiddleware:
                     return
 
         if session is None:
-            # Not in registry — pass through (FastMCP will return its own error)
+            # Not in registry — pass through (MCPServer will return its own error)
             await self.app(scope, receive, send)
             return
 
@@ -419,12 +419,12 @@ class SessionRegistryMiddleware:
 
         await self.app(scope, replay_receive, capturing_send)
 
-        # Re-init if FastMCP rejected the session and it exists in registry (cross-node).
+        # Re-init if MCPServer rejected the session and it exists in registry (cross-node).
         # SDK returns 400 (session manager level) or 404 (transport level) depending
         # on the code path and SDK version — handle both.
         if captured_status in (400, 404) and session is not None:
             logger.info(
-                "Session %s in registry but not in FastMCP — re-initializing",
+                "Session %s in registry but not in MCPServer — re-initializing",
                 session_id,
             )
             new_session_id = await self._reinitialize(scope, body, session, send)
@@ -451,7 +451,7 @@ class SessionRegistryMiddleware:
     ) -> str | None:
         """Perform cross-node re-initialization.
 
-        Sends a synthetic initialize to FastMCP, registers the new session,
+        Sends a synthetic initialize to MCPServer, registers the new session,
         stores a redirect, invalidates the old session, and replays the
         original request.
 
@@ -557,7 +557,7 @@ class SessionRegistryMiddleware:
     async def _handle_terminate(
         self, scope: Scope, receive: Receive, send: Send, session_id: str | None
     ) -> None:
-        """Handle DELETE /mcp: pass through to FastMCP, then clean up registry."""
+        """Handle DELETE /mcp: pass through to MCPServer, then clean up registry."""
         await self.app(scope, receive, send)
 
         if session_id:

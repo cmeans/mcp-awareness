@@ -417,7 +417,7 @@ class TestRunTransportWiring:
         monkeypatch.setattr(server_mod, "PORT", 8080)
 
         mock_app = MagicMock()
-        monkeypatch.setattr(server_mod.mcp, "streamable_http_app", lambda: mock_app)
+        monkeypatch.setattr(server_mod.mcp, "streamable_http_app", lambda **_: mock_app)
 
         captured_app: list[Any] = []
 
@@ -444,7 +444,7 @@ class TestRunTransportWiring:
         monkeypatch.setattr(server_mod, "PORT", 8080)
 
         mock_app = MagicMock()
-        monkeypatch.setattr(server_mod.mcp, "streamable_http_app", lambda: mock_app)
+        monkeypatch.setattr(server_mod.mcp, "streamable_http_app", lambda **_: mock_app)
 
         captured_app: list[Any] = []
 
@@ -482,7 +482,7 @@ class TestRunTransportWiring:
         monkeypatch.setattr(server_mod, "JWT_ALGORITHM", "HS256")
 
         mock_app = MagicMock()
-        monkeypatch.setattr(server_mod.mcp, "streamable_http_app", lambda: mock_app)
+        monkeypatch.setattr(server_mod.mcp, "streamable_http_app", lambda **_: mock_app)
 
         captured_app: list[Any] = []
 
@@ -507,7 +507,7 @@ class TestRunTransportWiring:
         monkeypatch.setattr(server_mod, "JWT_SECRET", "")
 
         mock_app = MagicMock()
-        monkeypatch.setattr(server_mod.mcp, "streamable_http_app", lambda: mock_app)
+        monkeypatch.setattr(server_mod.mcp, "streamable_http_app", lambda **_: mock_app)
 
         with pytest.raises(ValueError, match="AWARENESS_AUTH_REQUIRED=true requires"):
             server_mod._run()
@@ -522,7 +522,7 @@ class TestRunTransportWiring:
         monkeypatch.setattr(server_mod, "PORT", 8080)
 
         mock_app = MagicMock()
-        monkeypatch.setattr(server_mod.mcp, "streamable_http_app", lambda: mock_app)
+        monkeypatch.setattr(server_mod.mcp, "streamable_http_app", lambda **_: mock_app)
 
         captured_app: list[Any] = []
 
@@ -546,7 +546,7 @@ class TestRunTransportWiring:
         monkeypatch.setattr(server_mod, "PORT", 8080)
 
         mock_app = MagicMock()
-        monkeypatch.setattr(server_mod.mcp, "streamable_http_app", lambda: mock_app)
+        monkeypatch.setattr(server_mod.mcp, "streamable_http_app", lambda **_: mock_app)
 
         captured_app: list[Any] = []
 
@@ -954,7 +954,7 @@ class TestServerAuthWiring:
         monkeypatch.setattr(server_mod, "JWT_SECRET", "")
 
         mock_app = MagicMock()
-        monkeypatch.setattr(server_mod.mcp, "streamable_http_app", lambda: mock_app)
+        monkeypatch.setattr(server_mod.mcp, "streamable_http_app", lambda **_: mock_app)
 
         with pytest.raises(ValueError, match="AWARENESS_AUTH_REQUIRED=true requires"):
             server_mod._run()
@@ -974,7 +974,7 @@ class TestServerAuthWiring:
         monkeypatch.setattr(server_mod, "JWT_ALGORITHM", "HS256")
 
         mock_app = MagicMock()
-        monkeypatch.setattr(server_mod.mcp, "streamable_http_app", lambda: mock_app)
+        monkeypatch.setattr(server_mod.mcp, "streamable_http_app", lambda **_: mock_app)
 
         captured_app: list[Any] = []
 

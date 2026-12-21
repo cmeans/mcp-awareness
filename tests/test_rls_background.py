@@ -46,7 +46,7 @@ wrong turns at once, which is the real R2 invariant.
 1. **Background daemon paths.** ``PostgresStore._do_cleanup`` (10 s-debounced
    daemon thread) and ``server._embedding_pool`` (2-worker
    ``ThreadPoolExecutor``) both check out connections from the same pool as
-   the request path but run outside the FastMCP request lifecycle. Tests
+   the request path but run outside the MCPServer request lifecycle. Tests
    exercise both the synchronous call paths and the real threaded paths
    (spawned daemon thread; ``ThreadPoolExecutor.submit``).
 

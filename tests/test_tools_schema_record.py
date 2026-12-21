@@ -34,7 +34,7 @@ TEST_OWNER = "test-owner"
 
 @pytest.fixture
 def configured_server(store, monkeypatch):
-    """Wire the FastMCP server-module helpers to the testcontainers store and owner."""
+    """Wire the MCPServer server-module helpers to the testcontainers store and owner."""
     import mcp_awareness.server as srv
 
     monkeypatch.setattr(srv, "store", store)
@@ -67,7 +67,7 @@ async def test_register_schema_happy_path(configured_server):
 
 @pytest.mark.anyio
 async def test_register_schema_rejects_invalid_schema(configured_server):
-    from mcp.server.fastmcp.exceptions import ToolError
+    from mcp.server.mcpserver.exceptions import ToolError
 
     from mcp_awareness.tools import register_schema
 
@@ -86,7 +86,7 @@ async def test_register_schema_rejects_invalid_schema(configured_server):
 
 @pytest.mark.anyio
 async def test_register_schema_rejects_duplicate_family_version(configured_server):
-    from mcp.server.fastmcp.exceptions import ToolError
+    from mcp.server.mcpserver.exceptions import ToolError
 
     from mcp_awareness.tools import register_schema
 
@@ -144,7 +144,7 @@ async def test_register_schema_reraises_non_unique_exception(configured_server, 
 @pytest.mark.anyio
 async def test_create_record_validate_raises_unexpected_error(configured_server, monkeypatch):
     """create_record reports validation_error if validate_record_content raises unexpectedly."""
-    from mcp.server.fastmcp.exceptions import ToolError
+    from mcp.server.mcpserver.exceptions import ToolError
 
     from mcp_awareness.tools import create_record, register_schema
 
@@ -182,7 +182,7 @@ async def test_create_record_validate_raises_unexpected_error(configured_server,
 
 @pytest.mark.anyio
 async def test_register_schema_rejects_empty_family(configured_server):
-    from mcp.server.fastmcp.exceptions import ToolError
+    from mcp.server.mcpserver.exceptions import ToolError
 
     from mcp_awareness.tools import register_schema
 
@@ -201,7 +201,7 @@ async def test_register_schema_rejects_empty_family(configured_server):
 
 @pytest.mark.anyio
 async def test_register_schema_rejects_empty_version(configured_server):
-    from mcp.server.fastmcp.exceptions import ToolError
+    from mcp.server.mcpserver.exceptions import ToolError
 
     from mcp_awareness.tools import register_schema
 
@@ -247,7 +247,7 @@ async def test_create_record_happy_path(configured_server):
 
 @pytest.mark.anyio
 async def test_create_record_rejects_unknown_schema(configured_server):
-    from mcp.server.fastmcp.exceptions import ToolError
+    from mcp.server.mcpserver.exceptions import ToolError
 
     from mcp_awareness.tools import create_record
 
@@ -268,7 +268,7 @@ async def test_create_record_rejects_unknown_schema(configured_server):
 
 @pytest.mark.anyio
 async def test_create_record_surfaces_validation_errors(configured_server):
-    from mcp.server.fastmcp.exceptions import ToolError
+    from mcp.server.mcpserver.exceptions import ToolError
 
     from mcp_awareness.tools import create_record, register_schema
 
@@ -383,7 +383,7 @@ async def test_create_record_uses_system_schema_fallback(configured_server, stor
 
 @pytest.mark.anyio
 async def test_update_entry_rejects_schema_update(configured_server):
-    from mcp.server.fastmcp.exceptions import ToolError
+    from mcp.server.mcpserver.exceptions import ToolError
 
     from mcp_awareness.tools import register_schema, update_entry
 
@@ -469,7 +469,7 @@ async def test_update_entry_record_preserves_primitive_content_shape(configured_
 
 @pytest.mark.anyio
 async def test_update_entry_record_content_rejects_invalid(configured_server):
-    from mcp.server.fastmcp.exceptions import ToolError
+    from mcp.server.mcpserver.exceptions import ToolError
 
     from mcp_awareness.tools import create_record, register_schema, update_entry
 
@@ -547,7 +547,7 @@ async def test_delete_entry_schema_with_no_records_succeeds(configured_server):
 
 @pytest.mark.anyio
 async def test_delete_entry_schema_with_records_rejected(configured_server):
-    from mcp.server.fastmcp.exceptions import ToolError
+    from mcp.server.mcpserver.exceptions import ToolError
 
     from mcp_awareness.tools import create_record, delete_entry, register_schema
 
@@ -612,7 +612,7 @@ async def test_delete_entry_schema_allowed_after_records_deleted(configured_serv
 @pytest.mark.anyio
 async def test_cross_owner_schema_invisible(configured_server, store, monkeypatch):
     """Owner A registers a schema; Owner B cannot resolve it."""
-    from mcp.server.fastmcp.exceptions import ToolError
+    from mcp.server.mcpserver.exceptions import ToolError
 
     import mcp_awareness.server as srv
     from mcp_awareness.tools import create_record, register_schema
@@ -705,7 +705,7 @@ async def test_both_owners_see_system_schema(configured_server, store, monkeypat
 async def test_caller_schema_overrides_system(configured_server, store, monkeypatch):
     """When both _system and caller have the same logical_key, caller's version wins."""
 
-    from mcp.server.fastmcp.exceptions import ToolError
+    from mcp.server.mcpserver.exceptions import ToolError
 
     from mcp_awareness.schema import Entry, make_id, now_utc
     from mcp_awareness.tools import create_record, register_schema
@@ -773,7 +773,7 @@ async def test_caller_schema_overrides_system(configured_server, store, monkeypa
 @pytest.mark.anyio
 async def test_create_record_validation_truncation(configured_server, monkeypatch):
     """When validate_record_content returns a truncated list, create_record reports truncation."""
-    from mcp.server.fastmcp.exceptions import ToolError
+    from mcp.server.mcpserver.exceptions import ToolError
 
     from mcp_awareness.tools import create_record, register_schema
 
@@ -815,7 +815,7 @@ async def test_create_record_validation_truncation(configured_server, monkeypatc
 @pytest.mark.anyio
 async def test_update_entry_record_schema_gone(configured_server, store):
     """update_entry re-validation returns schema_not_found if schema was deleted."""
-    from mcp.server.fastmcp.exceptions import ToolError
+    from mcp.server.mcpserver.exceptions import ToolError
 
     from mcp_awareness.tools import create_record, register_schema, update_entry
 
@@ -854,7 +854,7 @@ async def test_update_entry_record_schema_gone(configured_server, store):
 @pytest.mark.anyio
 async def test_update_entry_record_revalidation_truncation(configured_server, monkeypatch):
     """update_entry re-validation reports truncation when many errors are returned."""
-    from mcp.server.fastmcp.exceptions import ToolError
+    from mcp.server.mcpserver.exceptions import ToolError
 
     from mcp_awareness.tools import create_record, register_schema, update_entry
 
@@ -1009,7 +1009,7 @@ async def test_create_record_upsert_to_lower_version(configured_server, store):
 @pytest.mark.anyio
 async def test_create_record_upsert_invalid_for_new_version_keeps_old(configured_server, store):
     """Content that fails the requested version is rejected and the record is untouched."""
-    from mcp.server.fastmcp.exceptions import ToolError
+    from mcp.server.mcpserver.exceptions import ToolError
 
     await _register_two_versions()
     r1 = await _upsert_agent("0.1.0", {"status": "idle"})
@@ -1024,7 +1024,7 @@ async def test_create_record_upsert_invalid_for_new_version_keeps_old(configured
 @pytest.mark.anyio
 async def test_create_record_upsert_rejects_schema_ref_change(configured_server, store):
     """An upsert can't move a record to a different schema family."""
-    from mcp.server.fastmcp.exceptions import ToolError
+    from mcp.server.mcpserver.exceptions import ToolError
 
     from mcp_awareness.tools import create_record, register_schema
 
@@ -1064,7 +1064,7 @@ async def test_create_record_upsert_rejects_schema_ref_change(configured_server,
 @pytest.mark.anyio
 async def test_old_schema_deletable_after_records_upgraded(configured_server):
     """After the only record moves to 0.2.0, 0.1.0 can be deleted and 0.2.0 can't."""
-    from mcp.server.fastmcp.exceptions import ToolError
+    from mcp.server.mcpserver.exceptions import ToolError
 
     from mcp_awareness.tools import delete_entry
 

@@ -303,7 +303,7 @@ def _error_response(
     Raises:
         ToolError: always — this function never returns.
     """
-    from mcp.server.fastmcp.exceptions import ToolError
+    from mcp.server.mcpserver.exceptions import ToolError
 
     error: dict[str, Any] = {
         "code": code,

@@ -14,7 +14,7 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""FastMCP server — resources + tools for the awareness service.
+"""MCP server — resources + tools for the awareness service.
 
 Transport is selected via the AWARENESS_TRANSPORT environment variable:
   - "stdio" (default): stdin/stdout, for direct MCP client integration
@@ -35,11 +35,15 @@ import pathlib
 import re
 import threading
 import time
+from collections.abc import Iterable
 from datetime import datetime, timezone
+from importlib.metadata import version as _sdk_version
 from typing import Any, Literal
 
-from mcp.server.fastmcp import FastMCP
-from mcp.types import Icon
+from mcp.server.lowlevel.helper_types import ReadResourceContents
+from mcp.server.mcpserver import Context, MCPServer
+from mcp.server.mcpserver.exceptions import UnexpectedResourceError, UnexpectedToolError
+from mcp.types import CallToolResult, GetPromptResult, Icon, InputRequiredResult
 
 from .embeddings import (
     EmbeddingProvider,
@@ -499,22 +503,62 @@ def _write_tool_call(owner_id: str, tool: str, mode: str | None) -> None:
         _tool_call_written()
 
 
-class _AwarenessMCP(FastMCP):
-    """FastMCP that counts every tool call (#473).
+def _with_cause(message: str, exc: BaseException) -> str:
+    """``message: <the original error>``, the text mcp 1.x gave clients for a failure."""
+    cause = exc.__cause__
+    return message if cause is None else f"{message}: {cause}"
+
+
+class _AwarenessMCP(MCPServer):
+    """MCPServer that counts every tool call (#473) and keeps errors' detail.
 
     Each call to a registered tool queues one ``tool_calls`` row on a background
     thread: the tool, the owner and, for tools with a ``mode`` parameter,
     ``list`` or ``full``. Queuing it never fails or delays the call.
+
+    For an unexpected exception in a tool, resource or prompt, mcp 2 tells the
+    client only which one failed. Clients get the exception's message too, as
+    they did with mcp 1.x. Errors stay of the same type, so the SDK still logs
+    them with their traceback.
     """
 
-    async def call_tool(self, name: str, arguments: dict[str, Any], **kwargs: Any) -> Any:
+    async def call_tool(
+        self, name: str, arguments: dict[str, Any], context: Context[Any, Any] | None = None
+    ) -> CallToolResult | InputRequiredResult:
         self._record_tool_call(name, arguments)
-        return await super().call_tool(name, arguments, **kwargs)
+        try:
+            return await super().call_tool(name, arguments, context)
+        except UnexpectedToolError as exc:
+            raise UnexpectedToolError(_with_cause(str(exc), exc)) from exc.__cause__
+
+    async def read_resource(
+        self, uri: Any, context: Context[Any, Any] | None = None
+    ) -> Iterable[ReadResourceContents] | InputRequiredResult:
+        try:
+            return await super().read_resource(uri, context)
+        except UnexpectedResourceError as exc:
+            raise UnexpectedResourceError(_with_cause(str(exc), exc)) from exc.__cause__
+
+    async def get_prompt(
+        self,
+        name: str,
+        arguments: dict[str, Any] | None = None,
+        context: Context[Any, Any] | None = None,
+    ) -> GetPromptResult | InputRequiredResult:
+        try:
+            return await super().get_prompt(name, arguments, context)
+        except ValueError as exc:
+            # A prompt that raises reaches here as ValueError("Error rendering prompt
+            # <name>"), caused by one with that text, caused by the original error.
+            rendering = exc.__cause__
+            if rendering is None or rendering.__cause__ is None:
+                raise
+            raise ValueError(_with_cause(str(rendering), rendering)) from rendering.__cause__
 
     def _record_tool_call(self, name: str, arguments: dict[str, Any]) -> None:
         try:
             tool = self._tool_manager.get_tool(name)
-            if tool is None:  # FastMCP reports the unknown tool
+            if tool is None:  # MCPServer reports the unknown tool
                 return
             mode: str | None = None
             if "mode" in tool.parameters.get("properties", {}):
@@ -525,7 +569,7 @@ class _AwarenessMCP(FastMCP):
 
 
 # ---------------------------------------------------------------------------
-# FastMCP instance
+# MCP server instance
 # ---------------------------------------------------------------------------
 
 _INSTRUCTIONS_PATH = pathlib.Path(__file__).parent / "instructions.md"
@@ -535,52 +579,48 @@ _PUBLIC_URL = os.environ.get("AWARENESS_PUBLIC_URL", "")
 
 mcp = _AwarenessMCP(
     name="mcp-awareness",
-    host=HOST,
-    port=PORT,
+    # mcp 1.x reported its own version as the server's; mcp 2 reports none unless told.
+    version=_sdk_version("mcp"),
     instructions=_INSTRUCTIONS,
     website_url="https://mcpawareness.com",
-    # Icon theme field is in the MCP spec (2025-11-25) but not yet typed
-    # in the Python SDK's Icon model.  additionalProperties passes it at
-    # runtime; type: ignore silences mypy until the SDK catches up.
     icons=[
-        Icon(  # type: ignore[call-arg]
+        Icon(
             src=f"{_PUBLIC_URL}/icons/awareness-32.svg",
-            mimeType="image/svg+xml",
+            mime_type="image/svg+xml",
             sizes=["32x32"],
             theme="light",
         ),
-        Icon(  # type: ignore[call-arg]
+        Icon(
             src=f"{_PUBLIC_URL}/icons/awareness-32-dark.svg",
-            mimeType="image/svg+xml",
+            mime_type="image/svg+xml",
             sizes=["32x32"],
             theme="dark",
         ),
-        Icon(  # type: ignore[call-arg]
+        Icon(
             src=f"{_PUBLIC_URL}/icons/awareness-64.svg",
-            mimeType="image/svg+xml",
+            mime_type="image/svg+xml",
             sizes=["64x64"],
             theme="light",
         ),
-        Icon(  # type: ignore[call-arg]
+        Icon(
             src=f"{_PUBLIC_URL}/icons/awareness-64-dark.svg",
-            mimeType="image/svg+xml",
+            mime_type="image/svg+xml",
             sizes=["64x64"],
             theme="dark",
         ),
-        Icon(  # type: ignore[call-arg]
+        Icon(
             src=f"{_PUBLIC_URL}/icons/awareness-200.svg",
-            mimeType="image/svg+xml",
+            mime_type="image/svg+xml",
             sizes=["200x200"],
             theme="light",
         ),
-        Icon(  # type: ignore[call-arg]
+        Icon(
             src=f"{_PUBLIC_URL}/icons/awareness-200-dark.svg",
-            mimeType="image/svg+xml",
+            mime_type="image/svg+xml",
             sizes=["200x200"],
             theme="dark",
         ),
     ],
-    stateless_http=STATELESS_HTTP,
 )
 
 # ---------------------------------------------------------------------------
@@ -595,10 +635,10 @@ _last_prompt_sync: float = 0.0
 
 
 def _sync_custom_prompts(*, force: bool = False) -> None:
-    """Sync user-defined prompts from the store into the FastMCP registry.
+    """Sync user-defined prompts from the store into the MCPServer registry.
 
     Uses DEFAULT_OWNER (not the request-scoped owner) because this syncs
-    prompt *names* into FastMCP's global registry — it controls which
+    prompt *names* into MCPServer's global registry — it controls which
     prompts appear in the list, not their content.  Prompt content is
     per-user: each prompt handler queries the store with the request-scoped
     owner_id (e.g., agent_instructions returns the calling user's entries).
@@ -618,13 +658,13 @@ def _sync_custom_prompts(*, force: bool = False) -> None:
     if not force and (now - _last_prompt_sync) < _PROMPT_SYNC_INTERVAL:
         return
 
-    from mcp.server.fastmcp.prompts import Prompt
-    from mcp.server.fastmcp.prompts.base import PromptArgument
+    from mcp.server.mcpserver.prompts import Prompt
+    from mcp.server.mcpserver.prompts.base import PromptArgument
 
     entries = store.get_entries(DEFAULT_OWNER, source="custom-prompt")
     _last_prompt_sync = time.monotonic()
-    # Access _prompts dict for deletion only — no public remove API exists in FastMCP.
-    # add_prompt() is used for insertion (public API).
+    # The prompt manager's dict is used directly: MCPServer.add_prompt() keeps an
+    # existing prompt of the same name, and this needs to replace changed ones.
     prompts_dict = mcp._prompt_manager._prompts
     to_remove = [name for name in prompts_dict if name.startswith("user/")]
     for name in to_remove:
@@ -669,6 +709,11 @@ def _sync_custom_prompts(*, force: bool = False) -> None:
 
 # Custom prompt sync happens at server start (in main()), not at import time.
 # This avoids triggering a DB connection when the module is imported for testing.
+
+
+def _streamable_http_app() -> Any:
+    """The MCP endpoint at /mcp, as a Starlette app that runs its own session manager."""
+    return mcp.streamable_http_app(stateless_http=STATELESS_HTTP, host=HOST)
 
 
 def _health_response() -> dict[str, Any]:
@@ -826,7 +871,7 @@ def _run() -> None:
             WellKnownMiddleware,
         )
 
-        inner_app = mcp.streamable_http_app()
+        inner_app = _streamable_http_app()
         inner_app = _wrap_with_session_registry(inner_app)
         logged_app: _ASGIApp = McpRequestLogger(inner_app)
         app: _ASGIApp = SecretPathMiddleware(logged_app, MOUNT_PATH, _health_response)
@@ -859,7 +904,7 @@ def _run() -> None:
 
         from mcp_awareness.middleware import HealthMiddleware, McpRequestLogger
 
-        inner_app = mcp.streamable_http_app()
+        inner_app = _streamable_http_app()
         inner_app = _wrap_with_session_registry(inner_app)
         mcp_logged: Any = McpRequestLogger(inner_app)
         health_app: Any = HealthMiddleware(mcp_logged, _health_response)

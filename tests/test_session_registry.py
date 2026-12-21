@@ -227,7 +227,7 @@ async def _make_fastmcp_stub(
     status: int = 200,
     response_body: bytes = b'{"jsonrpc":"2.0","id":1,"result":{}}',
 ) -> Any:
-    """Return an ASGI app that mimics FastMCP's initialize response."""
+    """Return an ASGI app that mimics MCPServer's initialize response."""
 
     async def app(scope: dict[str, Any], receive: Any, send: Any) -> None:
         while True:
@@ -453,7 +453,7 @@ class TestMiddlewareSubsequent:
 
     @pytest.mark.anyio
     async def test_known_session_passes_through(self, session_store: SessionStore) -> None:
-        """Request with a known session_id passes through to FastMCP."""
+        """Request with a known session_id passes through to MCPServer."""
         session_store.register(
             session_id="sess-known",
             owner_id="test-owner",
@@ -525,7 +525,7 @@ class TestMiddlewareSubsequent:
 
     @pytest.mark.anyio
     async def test_unknown_session_passes_through(self, session_store: SessionStore) -> None:
-        """Request with unknown session_id passes through to FastMCP."""
+        """Request with unknown session_id passes through to MCPServer."""
         inner = await _make_fastmcp_stub(status=400)
         mw = SessionRegistryMiddleware(inner, session_store, node_name="app-a")
         scope = _mcp_post_scope(session_id="sess-unknown")
@@ -615,7 +615,7 @@ class TestMiddlewareReinit:
 
     @pytest.mark.anyio
     async def test_reinit_on_400_with_known_session(self, session_store: SessionStore) -> None:
-        """When FastMCP returns 400 for a known session, middleware re-initializes."""
+        """When MCPServer returns 400 for a known session, middleware re-initializes."""
         session_store.register(
             session_id="old-sess",
             owner_id="test-owner",
@@ -1105,7 +1105,7 @@ class TestMiddlewareGracefulDegradation:
         finally:
             _owner_ctx.reset(token)
 
-        # FastMCP processed it, registry write failed silently
+        # MCPServer processed it, registry write failed silently
         assert status == 200
 
     @pytest.mark.anyio
@@ -1129,7 +1129,7 @@ class TestMiddlewareGracefulDegradation:
         finally:
             _owner_ctx.reset(token)
 
-        # Passes through to FastMCP
+        # Passes through to MCPServer
         assert status == 200
 
 
@@ -1197,14 +1197,14 @@ class TestCoverageEdgeCases:
                 status, _, _ = await _collect_response(mw, scope)
             finally:
                 _owner_ctx.reset(token)
-        # Should pass through to FastMCP
+        # Should pass through to MCPServer
         assert status == 400
 
     @pytest.mark.anyio
     async def test_subsequent_redirect_target_lookup_failure(
         self, session_store: SessionStore
     ) -> None:
-        """When redirect target lookup fails, pass through to FastMCP."""
+        """When redirect target lookup fails, pass through to MCPServer."""
 
         session_store.add_redirect("old-redir-sess", "target-sess")
         inner = await _make_fastmcp_stub(status=400)
@@ -1549,12 +1549,12 @@ class TestCreateDatabaseSqlIntegrity:
 
 
 # ---------------------------------------------------------------------------
-# Integration tests — real FastMCP + SessionRegistryMiddleware
+# Integration tests — real MCPServer + SessionRegistryMiddleware
 # ---------------------------------------------------------------------------
 
 
-class TestIntegrationWithFastMCP:
-    """Integration tests using a real FastMCP ASGI app with session middleware.
+class TestIntegrationWithMCPServer:
+    """Integration tests using a real MCPServer ASGI app with session middleware.
 
     These tests verify that the middleware works correctly with the real MCP SDK
     session manager, not just ASGI stubs.
@@ -1562,25 +1562,24 @@ class TestIntegrationWithFastMCP:
 
     @pytest.mark.anyio
     async def test_initialize_and_tool_call(self, session_store: SessionStore) -> None:
-        """Full flow: initialize → tools/list through real FastMCP + middleware."""
-        import httpx
-        from mcp.server.fastmcp import FastMCP
+        """Full flow: initialize → tools/list through real MCPServer + middleware."""
+        import httpx2
+        from mcp.server.mcpserver import MCPServer
         from mcp.server.streamable_http import TransportSecuritySettings
 
-        mcp = FastMCP(
-            "test-session",
-            json_response=True,
-            transport_security=TransportSecuritySettings(
-                enable_dns_rebinding_protection=False,
-            ),
-        )
+        mcp = MCPServer("test-session")
 
         @mcp.tool()
         def ping() -> str:
             """A simple test tool."""
             return "pong"
 
-        app = mcp.streamable_http_app()
+        app = mcp.streamable_http_app(
+            json_response=True,
+            transport_security=TransportSecuritySettings(
+                enable_dns_rebinding_protection=False,
+            ),
+        )
         mw = SessionRegistryMiddleware(app, session_store, node_name="test-node")
 
         from mcp_awareness.server import _owner_ctx
@@ -1588,8 +1587,8 @@ class TestIntegrationWithFastMCP:
         token = _owner_ctx.set("test-owner")
         try:
             async with mcp.session_manager.run():
-                transport = httpx.ASGITransport(app=mw)
-                async with httpx.AsyncClient(
+                transport = httpx2.ASGITransport(app=mw)
+                async with httpx2.AsyncClient(
                     transport=transport, base_url="http://testserver"
                 ) as client:
                     # Step 1: Initialize
@@ -1665,21 +1664,21 @@ class TestIntegrationWithFastMCP:
 
     @pytest.mark.anyio
     async def test_cross_node_reinit(self, session_store: SessionStore) -> None:
-        """Simulate cross-node recovery: register session, start fresh FastMCP, verify re-init."""
-        import httpx
-        from mcp.server.fastmcp import FastMCP
+        """Simulate cross-node recovery: register session, start fresh MCPServer, verify re-init."""
+        import httpx2
+        from mcp.server.mcpserver import MCPServer
         from mcp.server.streamable_http import TransportSecuritySettings
 
         no_security = TransportSecuritySettings(enable_dns_rebinding_protection=False)
 
-        mcp1 = FastMCP("test-node-a", json_response=True, transport_security=no_security)
+        mcp1 = MCPServer("test-node-a")
 
         @mcp1.tool()
         def echo(msg: str) -> str:
             """Echo tool."""
             return msg
 
-        app1 = mcp1.streamable_http_app()
+        app1 = mcp1.streamable_http_app(json_response=True, transport_security=no_security)
         mw1 = SessionRegistryMiddleware(app1, session_store, node_name="node-a")
 
         from mcp_awareness.server import _owner_ctx
@@ -1688,8 +1687,8 @@ class TestIntegrationWithFastMCP:
         try:
             # Step 1: Initialize on node A
             async with mcp1.session_manager.run():
-                transport1 = httpx.ASGITransport(app=mw1)
-                async with httpx.AsyncClient(
+                transport1 = httpx2.ASGITransport(app=mw1)
+                async with httpx2.AsyncClient(
                     transport=transport1, base_url="http://testserver"
                 ) as client1:
                     init_resp = await client1.post(
@@ -1723,20 +1722,20 @@ class TestIntegrationWithFastMCP:
                         },
                     )
 
-            # Step 2: Create a NEW FastMCP app (simulates node restart / different node)
-            mcp2 = FastMCP("test-node-b", json_response=True, transport_security=no_security)
+            # Step 2: Create a NEW MCPServer app (simulates node restart / different node)
+            mcp2 = MCPServer("test-node-b")
 
             @mcp2.tool()
             def echo2(msg: str) -> str:
                 """Echo tool."""
                 return msg
 
-            app2 = mcp2.streamable_http_app()
+            app2 = mcp2.streamable_http_app(json_response=True, transport_security=no_security)
             mw2 = SessionRegistryMiddleware(app2, session_store, node_name="node-b")
 
             async with mcp2.session_manager.run():
-                transport2 = httpx.ASGITransport(app=mw2)
-                async with httpx.AsyncClient(
+                transport2 = httpx2.ASGITransport(app=mw2)
+                async with httpx2.AsyncClient(
                     transport=transport2, base_url="http://testserver"
                 ) as client2:
                     # Step 3: Send request with OLD session ID to NEW node
@@ -1787,7 +1786,7 @@ class TestMiddlewareGetIntercept:
 
     @pytest.mark.anyio
     async def test_get_with_known_session_passes_through(self, session_store: SessionStore) -> None:
-        """GET with a known session_id passes through to FastMCP."""
+        """GET with a known session_id passes through to MCPServer."""
         session_store.register(
             session_id="sess-get-ok",
             owner_id="test-owner",
@@ -1828,7 +1827,7 @@ class TestMiddlewareGetIntercept:
     async def test_get_with_unknown_session_passes_through(
         self, session_store: SessionStore
     ) -> None:
-        """GET with an unknown session_id passes through — FastMCP handles the error."""
+        """GET with an unknown session_id passes through — MCPServer handles the error."""
         called = False
 
         async def passthrough_app(scope: Any, receive: Any, send: Any) -> None:
@@ -1846,7 +1845,7 @@ class TestMiddlewareGetIntercept:
             status, _, _ = await _collect_response(mw, scope)
         finally:
             _owner_ctx.reset(token)
-        # Passes through — FastMCP returns 404
+        # Passes through — MCPServer returns 404
         assert status == 404
 
     @pytest.mark.anyio
