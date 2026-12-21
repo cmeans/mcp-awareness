@@ -791,7 +791,7 @@ class TestServerHealth:
 # ---------------------------------------------------------------------------
 
 
-_SIGNING_SECRET = "test-secret-key-long-enough-for-hs256"
+_SIGNING_SECRET = "test" * 10  # long enough for HS256
 
 
 def _token(secret: str = _SIGNING_SECRET, expired: bool = False) -> str:
