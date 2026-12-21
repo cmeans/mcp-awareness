@@ -36,14 +36,22 @@ logger = logging.getLogger(__name__)
 _MAX_OWNERS = 10_000
 
 # The /health check is injected so middleware doesn't depend on server globals. It
-# returns the HTTP status and the JSON reply.
-HealthBuilder = Callable[[], Awaitable[tuple[int, dict[str, Any]]]]
+# gets the request's scope and returns the HTTP status and the JSON reply.
+HealthBuilder = Callable[[Scope], Awaitable[tuple[int, dict[str, Any]]]]
 
 HEALTH_PATH = "/health"
 # Liveness: answers as long as the process serves HTTP, without touching the database
 # or the embedding provider, so a database outage can't get the process restarted.
 LIVENESS_PATH = "/livez"
 _NO_STORE = {"Cache-Control": "no-store"}
+# Set in scope["state"] by AuthMiddleware when a request to a public /health path
+# carries a token it accepts. The path answers either way.
+_AUTHENTICATED = "awareness_authenticated"
+
+
+def is_authenticated(scope: Scope) -> bool:
+    """Whether AuthMiddleware accepted this request's token on a public /health path."""
+    return bool(scope.get("state", {}).get(_AUTHENTICATED))
 
 
 async def _serve_health(
@@ -53,7 +61,7 @@ async def _serve_health(
     if kind == LIVENESS_PATH:
         resp = JSONResponse({"status": "ok"}, headers=_NO_STORE)
     else:
-        status_code, payload = await health_builder()
+        status_code, payload = await health_builder(scope)
         resp = JSONResponse(payload, status_code=status_code, headers=_NO_STORE)
     await resp(scope, receive, send)
 
@@ -268,8 +276,12 @@ class AuthMiddleware:
         # one is set (SecretPathMiddleware runs inside this one and serves them there).
         prefix = mount_path.rstrip("/")
         self._public_paths = {"/favicon.ico", HEALTH_PATH, LIVENESS_PATH}
+        # /<mount>/health answers without a token, but a token it accepts shows more
+        # (the server's _public_health_check). Root /health shows the same either way.
+        self._health_paths: set[str] = set()
         if prefix:
             self._public_paths |= {f"{prefix}{HEALTH_PATH}", f"{prefix}{LIVENESS_PATH}"}
+            self._health_paths.add(f"{prefix}{HEALTH_PATH}")
         self.jwt_secret = jwt_secret
         self.algorithm = algorithm
         self.oauth_validator = oauth_validator
@@ -285,6 +297,26 @@ class AuthMiddleware:
             return
 
         path = scope.get("path", "")
+        headers = dict(scope.get("headers", []))
+        auth_header = headers.get(b"authorization", b"").decode()
+        # RFC 7235: auth scheme is case-insensitive
+        has_bearer = auth_header.lower().startswith("bearer ")
+        token = auth_header[7:]  # Strip "Bearer " (or "bearer ", etc.)
+
+        # /health is public, but a token it accepts marks the request, so the reply
+        # can include what only signed-in callers see. Never refused for the token.
+        if path in self._health_paths:
+            if has_bearer:
+                try:
+                    owner_id, _error = await self._authenticate(token)
+                except _SigningKeysUnavailable:
+                    owner_id = None
+                if owner_id is not None:
+                    scope = dict(scope)
+                    scope["state"] = {**scope.get("state", {}), _AUTHENTICATED: True}
+            await self.app(scope, receive, send)
+            return
+
         # Skip auth for health, favicon, well-known, icons, and non-MCP paths
         if (
             path in self._public_paths
@@ -294,42 +326,23 @@ class AuthMiddleware:
             await self.app(scope, receive, send)
             return
 
-        # Extract Bearer token
-        headers = dict(scope.get("headers", []))
-        auth_header = headers.get(b"authorization", b"").decode()
-        # RFC 7235: auth scheme is case-insensitive
-        if not auth_header.lower().startswith("bearer "):
+        if not has_bearer:
             resp = self._unauthorized("Missing or invalid Authorization header")
             await resp(scope, receive, send)
             return
 
-        token = auth_header[7:]  # Strip "Bearer " (or "bearer ", etc.)
-
-        # Try self-signed JWT first
-        owner_id, error = self._try_self_signed(token)
-
-        # Fall back to OAuth provider validation. A self-signed (HS*) token
-        # that failed above is never an OAuth token: don't send it there, or
-        # an expired one would get a retryable 503 during a provider outage.
-        if (
-            owner_id is None
-            and self.oauth_validator is not None
-            and not _is_self_signed_token(token)
-        ):
-            try:
-                owner_id = await self._try_oauth(token)
-            except _SigningKeysUnavailable:
-                # Our side can't check the token right now. A 401 would make the
-                # client throw away a token that may well be valid (#420).
-                resp = JSONResponse(
-                    {"error": "Can't verify the token right now; try again shortly"},
-                    status_code=503,
-                    headers={"Retry-After": str(_KEYS_UNAVAILABLE_RETRY_AFTER)},
-                )
-                await resp(scope, receive, send)
-                return
-            if owner_id is not None:
-                error = None
+        try:
+            owner_id, error = await self._authenticate(token)
+        except _SigningKeysUnavailable:
+            # Our side can't check the token right now. A 401 would make the
+            # client throw away a token that may well be valid (#420).
+            resp = JSONResponse(
+                {"error": "Can't verify the token right now; try again shortly"},
+                status_code=503,
+                headers={"Retry-After": str(_KEYS_UNAVAILABLE_RETRY_AFTER)},
+            )
+            await resp(scope, receive, send)
+            return
 
         if owner_id is None:
             resp = self._unauthorized(error or "Invalid token")
@@ -366,6 +379,27 @@ class AuthMiddleware:
                     self._owner_inflight.pop(owner_id, None)
                 else:
                     self._owner_inflight[owner_id] = new_count
+
+    async def _authenticate(self, token: str) -> tuple[str | None, str | None]:
+        """Validate a token: (owner_id, None) if accepted, else (None, error or None).
+
+        Raises _SigningKeysUnavailable when the OAuth provider's keys can't be had.
+        """
+        # Try self-signed JWT first
+        owner_id, error = self._try_self_signed(token)
+
+        # Fall back to OAuth provider validation. A self-signed (HS*) token
+        # that failed above is never an OAuth token: don't send it there, or
+        # an expired one would get a retryable 503 during a provider outage.
+        if (
+            owner_id is None
+            and self.oauth_validator is not None
+            and not _is_self_signed_token(token)
+        ):
+            owner_id = await self._try_oauth(token)
+            if owner_id is not None:
+                error = None
+        return owner_id, error
 
     def _try_self_signed(self, token: str) -> tuple[str | None, str | None]:
         """Validate a self-signed JWT (from mcp-awareness-token CLI).

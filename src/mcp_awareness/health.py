@@ -60,21 +60,35 @@ class Probe:
     (default twice ``ttl``), answers with it instead of waiting, so a check that is
     slow but works doesn't show as failing every ``ttl`` seconds. A first check, or a
     result older than ``max_stale``, waits for the run, up to the request's limit.
+
+    A run still going after ``abandon_after`` seconds (default ten times the request's
+    limit) is abandoned, such as a query stuck on a dead connection, and the next
+    request starts a fresh one, which can succeed once the component is back. At most
+    one abandoned run is left at a time: while it is still stuck, a stuck replacement
+    is waited on rather than abandoned too, so a flood of requests can't pile up threads.
     """
 
     def __init__(
-        self, name: str, check: Callable[[], bool], ttl: float, max_stale: float | None = None
+        self,
+        name: str,
+        check: Callable[[], bool],
+        ttl: float,
+        max_stale: float | None = None,
+        abandon_after: float | None = None,
     ) -> None:
         self.name = name
         self._check = check
         self._ttl = ttl
         self._max_stale = 2 * ttl if max_stale is None else max_stale
+        self._abandon_after = abandon_after
         self._lock = threading.Lock()
         self._running: concurrent.futures.Future[bool] | None = None
-        # The run in progress, wrapped once for the event loop and shared by every
-        # request that waits for it: wrapping it again per request would add a
-        # callback to the run each time, never removed while the check hangs.
-        self._waiting: asyncio.Future[bool] | None = None
+        self._started_at = 0.0
+        self._abandoned: concurrent.futures.Future[bool] | None = None
+        # The run in progress, wrapped once per event loop and shared by every request
+        # on that loop: wrapping it again per request would add a callback to the run
+        # each time, never removed while the check hangs.
+        self._waiting: dict[asyncio.AbstractEventLoop, asyncio.Future[bool]] = {}
         self._result: bool | None = None
         self._result_at = 0.0
 
@@ -87,34 +101,52 @@ class Probe:
             logger.debug("Health check of %s failed", self.name, exc_info=True)
         finally:
             # Even on a BaseException the run ends as failing, so the next request
-            # can start another instead of waiting for this one forever.
+            # can start another instead of waiting for this one forever. An abandoned
+            # run that ends late doesn't overwrite the result of the run that replaced it.
             with self._lock:
-                self._result = ok
-                self._result_at = time.monotonic()
+                if future is self._running:
+                    self._result = ok
+                    self._result_at = time.monotonic()
             future.set_result(ok)
+
+    def _start_run(self, now: float) -> concurrent.futures.Future[bool]:
+        """Start a run. Call with the lock held."""
+        running: concurrent.futures.Future[bool] = concurrent.futures.Future()
+        self._running = running
+        self._started_at = now
+        self._waiting = {}
+        threading.Thread(
+            target=self._run,
+            args=(running,),
+            name=f"health-{self.name}",
+            daemon=True,
+        ).start()
+        return running
 
     async def ok(self, timeout: float) -> bool:
         """Whether the component works, waiting at most ``timeout`` seconds to find out."""
         loop = asyncio.get_running_loop()
+        abandon_after = 10 * timeout if self._abandon_after is None else self._abandon_after
         with self._lock:
+            now = time.monotonic()
             result = self._result
-            age = time.monotonic() - self._result_at
+            age = now - self._result_at
             if result is not None and age < self._ttl:
                 return result
-            if self._running is None or self._running.done():
-                self._running = concurrent.futures.Future()
-                self._waiting = None
-                threading.Thread(
-                    target=self._run,
-                    args=(self._running,),
-                    name=f"health-{self.name}",
-                    daemon=True,
-                ).start()
+            running = self._running
+            if running is None or running.done():
+                running = self._start_run(now)
+            elif now - self._started_at > abandon_after and (
+                self._abandoned is None or self._abandoned.done()
+            ):
+                logger.debug("Health check of %s is stuck; starting another", self.name)
+                self._abandoned = running
+                running = self._start_run(now)
             if result is not None and age < self._max_stale:
                 return result  # the run started or in progress replaces it
-            if self._waiting is None or self._waiting.get_loop() is not loop:
-                self._waiting = asyncio.wrap_future(self._running, loop=loop)
-            waiting = self._waiting
+            waiting = self._waiting.get(loop)
+            if waiting is None:
+                waiting = self._waiting[loop] = asyncio.wrap_future(running, loop=loop)
         # asyncio.wait, unlike wait_for, never cancels the shared future (which would
         # cancel the run's), and removes its own callback when time is up.
         done, _ = await asyncio.wait({waiting}, timeout=timeout)

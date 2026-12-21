@@ -264,6 +264,8 @@ class _ProviderBroken(Exception):
 
 
 _SAVING_FAILS = "saving embeddings fails"
+# How _failure_reason names that in the health state.
+_SAVE_REFUSED = "the database won't save embeddings"
 
 
 # Server health (#484). The server reports failures of what it depends on into
@@ -332,7 +334,7 @@ def _failure_reason(exc: BaseException) -> str:
     """Say what failed without the exception's text, which can name hosts or users."""
     if isinstance(exc, _ProviderBroken):
         if str(exc).startswith(_SAVING_FAILS):
-            return f"the database won't save embeddings: {type(exc.__cause__).__name__}"
+            return f"{_SAVE_REFUSED}: {type(exc.__cause__).__name__}"
         if exc.__cause__ is None:
             return "the provider is unavailable"
         exc = exc.__cause__
@@ -976,7 +978,21 @@ def _ping_database() -> bool:
 
 
 def _embeddings_available() -> bool:
-    return _get_embedding_provider().is_available()
+    """The provider answers; and, after embedding failed in use, it embeds again.
+
+    Without that tiny embed, an idle server would show embeddings as failing until
+    some write or search happened to embed something. One that works ends the outage
+    here, alert included. An outage in saving embeddings isn't the provider's, so the
+    embed can't prove it over: that waits for a real save.
+    """
+    provider = _get_embedding_provider()
+    if not provider.is_available():
+        return False
+    state = _health.get("embeddings", {})
+    if state.get("state") == "failing" and not state.get("error", "").startswith(_SAVE_REFUSED):
+        _embed_text(provider, "test")  # raises while it still fails
+        _embedding_recovered()
+    return True
 
 
 def _embeddings_failing() -> bool:
@@ -990,7 +1006,9 @@ _database_probe = Probe("database", _ping_database, ttl=1.0)
 _embeddings_probe = Probe("embeddings", _embeddings_available, ttl=30.0)
 
 
-async def _health_check(include_proxy_stats: bool = True) -> tuple[int, dict[str, Any]]:
+async def _health_check(
+    scope: Any = None, include_proxy_stats: bool = True
+) -> tuple[int, dict[str, Any]]:
     """/health: the base reply, with each component's state and the HTTP status.
 
     503 if the database fails; 200 with status "degraded" if only embeddings fail.
@@ -1002,13 +1020,17 @@ async def _health_check(include_proxy_stats: bool = True) -> tuple[int, dict[str
     return status_code, result
 
 
-async def _public_health_check() -> tuple[int, dict[str, Any]]:
-    """/health without the OAuth proxy's counts.
+async def _public_health_check(scope: Any) -> tuple[int, dict[str, Any]]:
+    """/health with the OAuth proxy's counts only for a caller whose token is accepted.
 
     Served at /<mount>/health when sign-in is on: that path asked for a token until
-    #485 made it public, so the counts it showed only to signed-in callers stay off it.
+    #485 made it public, so the counts it showed only to signed-in callers still are.
+    AuthMiddleware checks a token sent there and marks the request; any other request
+    gets the reply without them.
     """
-    return await _health_check(include_proxy_stats=False)
+    from .middleware import is_authenticated
+
+    return await _health_check(scope, include_proxy_stats=is_authenticated(scope))
 
 
 def _health_response(include_proxy_stats: bool = True) -> dict[str, Any]:

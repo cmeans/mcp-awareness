@@ -18,11 +18,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import socket
 import threading
 import time
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import psycopg
@@ -100,7 +102,7 @@ class TestProbe:
     async def test_hung_check_is_not_started_again(self) -> None:
         """Polling while a check hangs waits for that run: one thread, one connection."""
         hang = _Hang()
-        probe = Probe("c", hang, ttl=0.0)
+        probe = Probe("c", hang, ttl=0.0, abandon_after=60.0)
         try:
             for _ in range(3):
                 assert await probe.ok(0.1) is False
@@ -142,7 +144,7 @@ class TestProbe:
     async def test_waiting_on_a_hung_check_adds_no_callbacks(self) -> None:
         """Requests that give up on a hung run don't each leave a callback on it."""
         hang = _Hang()
-        probe = Probe("c", hang, ttl=60.0)
+        probe = Probe("c", hang, ttl=60.0, abandon_after=60.0)
         try:
             for _ in range(50):
                 assert await probe.ok(0.001) is False
@@ -218,6 +220,66 @@ class TestProbe:
             assert await probe.ok(0.2) is False
         finally:
             hang.release.set()
+
+    @pytest.mark.anyio
+    async def test_stuck_run_is_abandoned(self) -> None:
+        """A run stuck past abandon_after (a dead connection) gives way to a fresh one."""
+        stuck = _Hang()
+        calls: list[int] = []
+
+        def check() -> bool:
+            calls.append(1)
+            if len(calls) == 1:
+                stuck()
+                return False  # the dead connection's late answer
+            return True
+
+        probe = Probe("c", check, ttl=60.0, abandon_after=0.1)
+        try:
+            assert await probe.ok(0.05) is False
+            time.sleep(0.15)
+            assert await probe.ok(1.0) is True  # a fresh run, back to working
+            assert len(calls) == 2
+        finally:
+            stuck.release.set()
+        # The abandoned run's late failure doesn't replace the fresh run's success.
+        abandoned = probe._abandoned
+        assert abandoned is not None
+        assert abandoned.result(timeout=2.0) is False
+        assert await probe.ok(1.0) is True
+
+    @pytest.mark.anyio
+    async def test_one_abandoned_run_at_a_time(self) -> None:
+        """While an abandoned run is still stuck, a stuck replacement isn't abandoned too."""
+        hang = _Hang()
+        probe = Probe("c", hang, ttl=0.0, abandon_after=0.05)
+        try:
+            for _ in range(4):
+                assert await probe.ok(0.01) is False
+                time.sleep(0.08)
+            assert hang.calls == 2  # the first, abandoned, and its replacement
+        finally:
+            hang.release.set()
+
+    def test_abandon_after_defaults_to_ten_times_the_limit(self) -> None:
+        hang = _Hang()
+        probe = Probe("c", hang, ttl=0.0)
+        try:
+            assert asyncio.run(probe.ok(0.01)) is False
+            time.sleep(0.15)  # past 10 x 0.01 s
+            asyncio.run(probe.ok(0.01))
+            assert hang.calls == 2
+        finally:
+            hang.release.set()
+
+    def test_run_shared_across_event_loops(self) -> None:
+        """A run started under one event loop is waited on from another one."""
+        hang = _Hang()
+        probe = Probe("c", hang, ttl=60.0, abandon_after=60.0)
+        assert asyncio.run(probe.ok(0.05)) is False
+        threading.Timer(0.2, hang.release.set).start()
+        assert asyncio.run(probe.ok(2.0)) is True
+        assert hang.calls == 1
 
     def test_max_stale_defaults_to_twice_ttl(self) -> None:
         assert Probe("c", lambda: True, ttl=30.0)._max_stale == 60.0
@@ -304,6 +366,26 @@ _SECRETS = (
 )
 
 
+class _Provider:
+    """An embedding provider that answers, and embeds unless told not to."""
+
+    model_name = "m"
+    dimensions = 3
+
+    def __init__(self, works: bool = True) -> None:
+        self.works = works
+        self.embedded: list[list[str]] = []
+
+    def is_available(self) -> bool:
+        return True
+
+    def embed(self, texts: list[str]) -> list[list[float]]:
+        self.embedded.append(texts)
+        if not self.works:
+            raise RuntimeError("model fails")
+        return [[0.1, 0.2, 0.3] for _ in texts]
+
+
 class _BrokenStore:
     """A store whose database answers with an error that names hosts and passwords."""
 
@@ -355,7 +437,9 @@ def live_store(
     s._pool.close()
 
 
-async def _get(app: Any, path: str) -> tuple[int, dict[str, Any], dict[bytes, bytes]]:
+async def _get(
+    app: Any, path: str, token: str | None = None
+) -> tuple[int, dict[str, Any], dict[bytes, bytes]]:
     status = 0
     body = b""
     headers: dict[bytes, bytes] = {}
@@ -371,7 +455,8 @@ async def _get(app: Any, path: str) -> tuple[int, dict[str, Any], dict[bytes, by
         elif message["type"] == "http.response.body":
             body += message.get("body", b"")
 
-    await app({"type": "http", "path": path, "method": "GET", "headers": []}, receive, send)
+    headers_in = [(b"authorization", f"Bearer {token}".encode())] if token else []
+    await app({"type": "http", "path": path, "method": "GET", "headers": headers_in}, receive, send)
     return status, json.loads(body), headers
 
 
@@ -427,6 +512,73 @@ class TestServerHealth:
         monkeypatch.setitem(server._health, "embeddings", {"state": "failing"})
         code, body = await server._health_check()
         assert (code, body["status"]) == (200, "degraded")
+
+    @pytest.mark.anyio
+    async def test_provider_back_after_outage_ends_it(
+        self, server: Any, live_store: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The provider answers again after an outage: one tiny embed ends the outage."""
+        provider = _Provider()
+        recovered: list[int] = []
+        monkeypatch.setattr(server, "_embedding_provider", provider)
+        monkeypatch.setitem(server._health, "embeddings", {"state": "failing", "error": "X"})
+
+        def recover() -> None:
+            recovered.append(1)
+            server._health["embeddings"] = {"state": "ok"}
+
+        monkeypatch.setattr(server, "_embedding_recovered", recover)
+        code, body = await server._health_check()
+        assert (code, body["status"], body["components"]["embeddings"]) == (200, "ok", "ok")
+        assert provider.embedded == [["test"]]
+        assert recovered == [1]
+
+    @pytest.mark.anyio
+    async def test_recovery_ends_the_real_outage(
+        self, server: Any, live_store: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Through the real _embedding_recovered: the health state goes back to ok."""
+        monkeypatch.setattr(server, "_embedding_provider", _Provider())
+        monkeypatch.setitem(server._health, "embeddings", {"state": "failing", "error": "X"})
+        monkeypatch.setattr(server, "_embedding_down", True)
+        code, body = await server._health_check()
+        assert (code, body["status"]) == (200, "ok")
+        assert server._health["embeddings"]["state"] == "ok"
+        assert server._embedding_down is False
+
+    @pytest.mark.anyio
+    async def test_provider_answers_but_cant_embed_stays_degraded(
+        self, server: Any, live_store: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        provider = _Provider(works=False)
+        monkeypatch.setattr(server, "_embedding_provider", provider)
+        monkeypatch.setitem(server._health, "embeddings", {"state": "failing", "error": "X"})
+        code, body = await server._health_check()
+        assert (code, body["status"]) == (200, "degraded")
+        assert server._health["embeddings"]["state"] == "failing"
+
+    @pytest.mark.anyio
+    async def test_saving_outage_isnt_ended_by_an_embed(
+        self, server: Any, live_store: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An outage in saving embeddings is the database's: an embed can't prove it over."""
+        provider = _Provider()
+        monkeypatch.setattr(server, "_embedding_provider", provider)
+        error = f"{server._SAVE_REFUSED}: OperationalError"
+        monkeypatch.setitem(server._health, "embeddings", {"state": "failing", "error": error})
+        code, body = await server._health_check()
+        assert (code, body["status"]) == (200, "degraded")
+        assert provider.embedded == []
+
+    @pytest.mark.anyio
+    async def test_no_embed_when_nothing_failed(
+        self, server: Any, live_store: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        provider = _Provider()
+        monkeypatch.setattr(server, "_embedding_provider", provider)
+        code, body = await server._health_check()
+        assert (code, body["status"]) == (200, "ok")
+        assert provider.embedded == []
 
     @pytest.mark.anyio
     async def test_closed_pool_is_503(self, server: Any, live_store: PostgresStore) -> None:
@@ -529,13 +681,27 @@ class TestServerHealth:
 # ---------------------------------------------------------------------------
 
 
+_SIGNING_SECRET = "test-secret-key-long-enough-for-hs256"
+
+
+def _token(secret: str = _SIGNING_SECRET, expired: bool = False) -> str:
+    import jwt
+
+    now = datetime.now(UTC)
+    exp = now - timedelta(hours=1) if expired else now + timedelta(hours=1)
+    return jwt.encode(
+        {"sub": "alice", "iat": now - timedelta(hours=2), "exp": exp}, secret, "HS256"
+    )
+
+
 def _built_app(monkeypatch: pytest.MonkeyPatch, mount: str, auth: bool) -> Any:
     from unittest.mock import MagicMock, patch
 
     monkeypatch.setattr(server_mod, "TRANSPORT", "streamable-http")
     monkeypatch.setattr(server_mod, "MOUNT_PATH", mount)
     monkeypatch.setattr(server_mod, "AUTH_REQUIRED", auth)
-    monkeypatch.setattr(server_mod, "JWT_SECRET", "test-secret-key-long-enough-for-hs256")
+    monkeypatch.setattr(server_mod, "JWT_SECRET", _SIGNING_SECRET)
+    monkeypatch.setattr(server_mod, "JWT_ALGORITHM", "HS256")
     monkeypatch.setattr(server_mod, "OAUTH_ISSUER", "")
     monkeypatch.setattr(server_mod.mcp, "streamable_http_app", lambda **_: MagicMock())
     captured: list[Any] = []
@@ -581,3 +747,40 @@ class TestProxyStatsExposure:
         assert status == 200
         assert body["components"]["database"] == "ok"
         assert ("oauth_proxy" in body) is shown
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize(
+        ("token", "shown"),
+        [
+            (_token(), True),  # signed in: sees the counts, as before #485
+            (_token(secret="another-secret-long-enough-for-hs256!"), False),  # bad signature
+            (_token(expired=True), False),
+            ("not-a-jwt", False),
+        ],
+    )
+    async def test_token_on_mount_health(
+        self, proxy: None, monkeypatch: pytest.MonkeyPatch, token: str, shown: bool
+    ) -> None:
+        """A token /<mount>/health accepts shows the counts; any other never gets a 401."""
+        app = _built_app(monkeypatch, "/s3cret", True)
+        status, body, _ = await _get(app, "/s3cret/health", token)
+        assert status == 200
+        assert body["components"]["database"] == "ok"
+        assert ("oauth_proxy" in body) is shown
+
+    @pytest.mark.anyio
+    async def test_invalid_token_with_database_down_is_503(
+        self, proxy: None, monkeypatch: pytest.MonkeyPatch, server: Any, live_store: PostgresStore
+    ) -> None:
+        app = _built_app(monkeypatch, "/s3cret", True)
+        live_store._pool.close()
+        status, body, _ = await _get(app, "/s3cret/health", "not-a-jwt")
+        assert status == 503
+        assert "oauth_proxy" not in body
+        # A valid token still sees the counts, with the 503.
+        monkeypatch.setattr(
+            server, "_database_probe", Probe("database", server._ping_database, 0.0)
+        )
+        status, body, _ = await _get(app, "/s3cret/health", _token())
+        assert status == 503
+        assert "oauth_proxy" in body

@@ -37,7 +37,7 @@ from mcp_awareness.middleware import (
 )
 
 
-async def _health_builder() -> tuple[int, dict[str, Any]]:
+async def _health_builder(_scope: Any = None) -> tuple[int, dict[str, Any]]:
     """Stable health response for testing."""
     return 200, {
         "status": "ok",
@@ -47,12 +47,12 @@ async def _health_builder() -> tuple[int, dict[str, Any]]:
     }
 
 
-async def _health_down() -> tuple[int, dict[str, Any]]:
+async def _health_down(_scope: Any = None) -> tuple[int, dict[str, Any]]:
     """The database is down."""
     return 503, {"status": "failing", "components": {"database": "failing"}}
 
 
-async def _health_unused() -> tuple[int, dict[str, Any]]:
+async def _health_unused(_scope: Any = None) -> tuple[int, dict[str, Any]]:
     raise AssertionError("liveness must not run the health checks")
 
 
@@ -765,6 +765,62 @@ class TestAuthMiddleware:
         scope = {"type": "http", "path": "/livez", "method": "GET", "headers": []}
         status, _body = await _collect_response(app, scope)
         assert status == 200
+
+    @pytest.mark.anyio
+    async def test_mount_health_marks_accepted_token(self) -> None:
+        """/<mount>/health checks a token it's sent, marks it if accepted, never refuses."""
+        from mcp_awareness.middleware import is_authenticated
+
+        seen: list[bool] = []
+
+        async def app_(scope: dict[str, Any], receive: Any, send: Any) -> None:
+            seen.append(is_authenticated(scope))
+            await _dummy_app(scope, receive, send)
+
+        app = AuthMiddleware(app_, _JWT_SECRET, mount_path="/secret")
+        for headers in (
+            [(b"authorization", f"Bearer {self._make_token()}".encode())],
+            [(b"authorization", b"Bearer not-a-jwt")],
+            [(b"authorization", b"Basic abc")],
+            [],
+        ):
+            scope = {"type": "http", "path": "/secret/health", "method": "GET", "headers": headers}
+            status, _body = await _collect_response(app, scope)
+            assert status == 200
+        # Root /health and /<mount>/livez don't check tokens: they show the same to all.
+        for path in ("/health", "/secret/livez"):
+            headers = [(b"authorization", f"Bearer {self._make_token()}".encode())]
+            scope = {"type": "http", "path": path, "method": "GET", "headers": headers}
+            await _collect_response(app, scope)
+        assert seen == [True, False, False, False, False, False]
+
+    @pytest.mark.anyio
+    async def test_mount_health_answers_when_keys_unavailable(self) -> None:
+        """Can't check an OAuth token on /<mount>/health: answer, unmarked, not 503."""
+        from jwt import PyJWKClientConnectionError
+
+        from mcp_awareness.middleware import is_authenticated
+
+        validator = MagicMock()
+        validator.validate.side_effect = PyJWKClientConnectionError("down")
+        seen: list[bool] = []
+
+        async def app_(scope: dict[str, Any], receive: Any, send: Any) -> None:
+            seen.append(is_authenticated(scope))
+            await _dummy_app(scope, receive, send)
+
+        app = AuthMiddleware(app_, _JWT_SECRET, oauth_validator=validator, mount_path="/secret")
+        rs256 = "eyJhbGciOiJSUzI1NiJ9.e30.c2ln"  # header {"alg": "RS256"}
+        scope = {
+            "type": "http",
+            "path": "/secret/health",
+            "method": "GET",
+            "headers": [(b"authorization", f"Bearer {rs256}".encode())],
+        }
+        status, _body = await _collect_response(app, scope)
+        assert status == 200
+        assert seen == [False]
+        assert validator.validate.called
 
     @pytest.mark.anyio
     async def test_health_paths_under_mount_path_skip_auth(self) -> None:
