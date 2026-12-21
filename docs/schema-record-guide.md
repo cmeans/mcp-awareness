@@ -446,7 +446,10 @@ new `schema_version`. The content is validated against that version,
 the record stores it, and the old version shows in the record's
 `changelog`. A lower registered version works the same way. An upsert
 can't change `schema_ref`: it fails with `schema_ref_mismatch`, because
-a record doesn't turn into a different kind of thing.
+a record doesn't turn into a different kind of thing. For the same
+reason, `create_record` can't overwrite a note that has the same
+`source` and `logical_key`, and `remember` can't overwrite a record:
+both fail with `type_mismatch`.
 
 **Deletion-protected.** `delete_entry` on a schema blocks if any
 records still reference it. This is why immutability and versioning

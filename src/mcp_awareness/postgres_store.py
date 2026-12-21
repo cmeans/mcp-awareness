@@ -44,7 +44,7 @@ from psycopg_pool import ConnectionPool
 from .language import SIMPLE
 from .schema import Entry, EntryType, ensure_dt, ensure_dt_optional, make_id, now_utc, to_iso
 from .store import SearchHit, SearchResults
-from .validation import SchemaRefMismatchError
+from .validation import EntryTypeMismatchError, SchemaRefMismatchError
 
 # Default owner for backward compatibility — used as column DEFAULT in DDL
 # so inserts without explicit owner_id still work.
@@ -754,11 +754,18 @@ class PostgresStore:
             rows = cur.fetchall()
             old = self._row_to_entry(rows[0])
 
+            # The key names one entry, of one type: a note can't overwrite a
+            # record (bypassing its schema), nor a record a note.
+            if entry.type != old.type:
+                raise EntryTypeMismatchError(
+                    old.id, EntryType(old.type).value, EntryType(entry.type).value
+                )
+
             # Data fields an upsert replaces. A record also carries the schema
             # its content was validated against: the version may change (the
             # caller validated against the new one), the family may not.
             fields: tuple[str, ...] = ("description", "content", "content_type")
-            if entry.type == EntryType.RECORD and old.type == EntryType.RECORD:
+            if entry.type == EntryType.RECORD:
                 if entry.data.get("schema_ref") != old.data.get("schema_ref"):
                     raise SchemaRefMismatchError(
                         old.id, old.data.get("schema_ref", ""), entry.data.get("schema_ref", "")
@@ -786,27 +793,28 @@ class PostgresStore:
                 old.tags = updates["tags"]
             for field in fields:
                 if field in updates and updates[field] != old.data.get(field):
-                    old_val = old.data.get(field)
-                    if old_val is not None:
-                        changed[field] = old_val
+                    # Log the old value even when the field was absent (None),
+                    # as update_entry does, so adding it is written and logged.
+                    changed[field] = old.data.get(field)
                     old.data[field] = updates[field]
 
-            if changed:
-                changelog = old.data.setdefault("changelog", [])
-                changelog.append({"updated": to_iso(now), "changed": changed})
-                old.updated = now
-                cur.execute(
-                    _load_sql("update_entry"),
-                    (
-                        now,
-                        old.source,
-                        json.dumps(old.tags),
-                        json.dumps(old.data),
-                        old.language,
-                        old.id,
-                        owner_id,
-                    ),
-                )
+            # Every field in updates differs from the stored value, so changed
+            # is never empty here: the reply's "updated" always means a write.
+            changelog = old.data.setdefault("changelog", [])
+            changelog.append({"updated": to_iso(now), "changed": changed})
+            old.updated = now
+            cur.execute(
+                _load_sql("update_entry"),
+                (
+                    now,
+                    old.source,
+                    json.dumps(old.tags),
+                    json.dumps(old.data),
+                    old.language,
+                    old.id,
+                    owner_id,
+                ),
+            )
 
             return (old, False)
 

@@ -1081,3 +1081,117 @@ async def test_old_schema_deletable_after_records_upgraded(configured_server):
     body = json.loads(await delete_entry(entry_id=v1_id))
     assert body["status"] == "acknowledged"
     assert configured_server.store.get_entry_by_id(TEST_OWNER, v1_id) is None
+
+
+@pytest.mark.anyio
+async def test_remember_upsert_adds_content_note_lacked(configured_server, store):
+    """#502: content added by a later remember is saved, not just reported as updated."""
+    from mcp_awareness.tools import remember
+
+    r1 = json.loads(
+        await remember(source="test", tags=[], description="d", logical_key="note:absent")
+    )
+    r2 = json.loads(
+        await remember(
+            source="test",
+            tags=[],
+            description="d",
+            content="NEW CONTENT",
+            logical_key="note:absent",
+        )
+    )
+    assert r2 == {"status": "ok", "id": r1["id"], "action": "updated"}
+
+    saved = store.get_entry_by_id(TEST_OWNER, r1["id"])
+    assert saved.data["content"] == "NEW CONTENT"
+    assert saved.data["content_type"] == "text/plain"
+    assert saved.data["changelog"][-1]["changed"] == {"content": None, "content_type": None}
+
+
+@pytest.mark.anyio
+async def test_remember_onto_record_key_is_refused(configured_server, store):
+    """#460: remember can't overwrite a record that shares its source and logical_key."""
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    from mcp_awareness.tools import remember
+
+    await _register_two_versions()
+    r1 = await _upsert_agent("0.1.0", {"status": "idle"})
+    with pytest.raises(ToolError) as excinfo:
+        await remember(
+            source="test",
+            tags=["agent"],
+            description="agent",
+            content="plain text",
+            logical_key="agent:test",
+        )
+    err = _parse_tool_error(excinfo)["error"]
+    assert err["code"] == "type_mismatch"
+    assert err["retryable"] is False
+    assert err["entry_id"] == r1["id"]
+    assert err["entry_type"] == "record"
+    assert err["requested_type"] == "note"
+    assert "create_record" in err["message"]
+
+    saved = store.get_entry_by_id(TEST_OWNER, r1["id"])
+    assert saved.type == EntryType.RECORD
+    assert saved.data["content"] == {"status": "idle"}
+    assert "changelog" not in saved.data
+
+
+@pytest.mark.anyio
+async def test_create_record_onto_note_key_is_refused(configured_server, store):
+    """#460: create_record can't overwrite a note that shares its source and logical_key."""
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    from mcp_awareness.tools import remember
+
+    await _register_two_versions()
+    n1 = json.loads(
+        await remember(
+            source="test",
+            tags=["agent"],
+            description="note",
+            content="text",
+            logical_key="agent:test",
+        )
+    )
+    with pytest.raises(ToolError) as excinfo:
+        await _upsert_agent("0.1.0", {"status": "idle"})
+    err = _parse_tool_error(excinfo)["error"]
+    assert err["code"] == "type_mismatch"
+    assert err["retryable"] is False
+    assert err["entry_id"] == n1["id"]
+    assert err["entry_type"] == "note"
+    assert err["requested_type"] == "record"
+    assert "remember" in err["message"]
+
+    saved = store.get_entry_by_id(TEST_OWNER, n1["id"])
+    assert saved.type == EntryType.NOTE
+    assert saved.data["content"] == "text"
+    assert "schema_ref" not in saved.data
+    assert "changelog" not in saved.data
+
+
+@pytest.mark.anyio
+async def test_remember_onto_schema_key_is_refused(configured_server, store):
+    """#460: remember can't overwrite a schema's description through its logical_key."""
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    from mcp_awareness.tools import remember
+
+    v1_id, _ = await _register_two_versions()
+    with pytest.raises(ToolError) as excinfo:
+        await remember(
+            source="test", tags=[], description="hijack", logical_key="schema:agent:0.1.0"
+        )
+    err = _parse_tool_error(excinfo)["error"]
+    assert err["code"] == "type_mismatch"
+    assert err["entry_id"] == v1_id
+    assert err["entry_type"] == "schema"
+    assert err["requested_type"] == "note"
+    assert err["message"].endswith("can't overwrite it; use a different logical_key")
+
+    saved = store.get_entry_by_id(TEST_OWNER, v1_id)
+    assert saved.type == EntryType.SCHEMA
+    assert saved.data["description"] == "v1"
