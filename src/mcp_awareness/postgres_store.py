@@ -749,7 +749,7 @@ class PostgresStore:
                 cur.execute(
                     "SELECT pg_advisory_xact_lock_shared(%s)", (_schema_lock_key(schema_key),)
                 )
-                cur.execute(_load_sql("schema_is_live"), (schema_id,))
+                cur.execute(_load_sql("schema_is_live"), (schema_id, owner_id))
                 if cur.fetchone() is None:
                     raise SchemaDeletedError(schema_key)
             # Attempt insert; on conflict, return inserted=false

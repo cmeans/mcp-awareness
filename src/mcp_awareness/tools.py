@@ -824,10 +824,9 @@ async def create_record(
         _error_response(
             "schema_not_found",
             f"Schema {schema_ref}:{schema_version} was deleted while the record was being saved",
-            retryable=False,
+            retryable=True,  # it may have been registered again, or exist in _system
             schema_ref=schema_ref,
             schema_version=schema_version,
-            searched_owners=[_srv._owner_id(), "_system"],
         )
     except SchemaRefMismatchError as e:
         _error_response(

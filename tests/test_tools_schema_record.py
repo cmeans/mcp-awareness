@@ -1387,7 +1387,39 @@ async def test_record_is_refused_if_its_schema_was_just_deleted(configured_serve
     monkeypatch.setattr("mcp_awareness.validation.validate_record_content", delete_after_validating)
     with pytest.raises(ToolError) as excinfo:
         await _create_thing()
-    assert json.loads(str(excinfo.value))["error"]["code"] == "schema_not_found"
+    error = json.loads(str(excinfo.value))["error"]
+    assert (error["code"], error["retryable"]) == ("schema_not_found", True)
+    assert store.get_entries(TEST_OWNER, entry_type=EntryType.RECORD) == []
+
+
+@pytest.mark.anyio
+async def test_record_waits_for_its_schema_being_deleted(configured_server, monkeypatch):
+    """The save starts once the delete has counted the records, and is refused."""
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    store = configured_server.store
+    schema_id = await _register_thing()
+    outcome: list[object] = []
+
+    def save() -> None:
+        try:
+            outcome.append(asyncio.run(_create_thing()))
+        except ToolError as exc:
+            outcome.append(json.loads(str(exc))["error"]["code"])
+
+    saving = threading.Thread(target=save)
+    trash_one = store._trash_one
+
+    def save_then_trash(*args):
+        saving.start()
+        saving.join(timeout=1)
+        assert saving.is_alive(), "the record didn't wait for the delete"
+        return trash_one(*args)
+
+    monkeypatch.setattr(store, "_trash_one", save_then_trash)
+    assert store.soft_delete_schema(TEST_OWNER, schema_id, "schema:thing:1.0.0")
+    saving.join(timeout=10)
+    assert outcome == ["schema_not_found"]
     assert store.get_entries(TEST_OWNER, entry_type=EntryType.RECORD) == []
 
 
