@@ -27,6 +27,7 @@ import time
 import urllib.error
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, ClassVar
 
@@ -43,6 +44,7 @@ from mcp_awareness import tools as tools_mod
 from mcp_awareness.embeddings import NullEmbedding, OllamaEmbedding
 from mcp_awareness.helpers import parse_min_similarity
 from mcp_awareness.language import SIMPLE
+from mcp_awareness.middleware import _ICONS_DIR
 from mcp_awareness.postgres_store import PostgresStore
 from mcp_awareness.schema import Entry, EntryType, make_id, now_utc, to_iso
 from mcp_awareness.store import Store
@@ -1964,6 +1966,18 @@ class TestServerIdentity:
         assert info.website_url == "https://mcpawareness.com"
         assert info.icons is not None and len(info.icons) == 6
         assert {i.mime_type for i in info.icons} == {"image/svg+xml"}
+        for icon in info.icons:
+            size = Path(icon.src).stem.split("-")[1]
+            assert icon.sizes == [f"{size}x{size}"]
+            assert (_ICONS_DIR / Path(icon.src).name).is_file()
+
+    @pytest.mark.parametrize("path", sorted(_ICONS_DIR.glob("*.svg")), ids=lambda p: p.stem)
+    def test_icons_are_square(self, path: Path) -> None:
+        """Clients show an icon in a square, so wider art comes out tiny (#191)."""
+        size = path.stem.split("-")[1]
+        assert path.read_text().startswith(
+            f'<svg width="{size}" height="{size}" viewBox="-50 -50 100 100" '
+        )
 
 
 class TestErrorDetail:
