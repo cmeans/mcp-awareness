@@ -1739,7 +1739,7 @@ async def search(
     Combines with filters: source, tags, entry_type, since, until.
     Returns entries sorted by relevance with similarity scores.
     If the query can't be embedded, results match by words only and the reply has a
-    'degraded' object that says why: try other words, without min_similarity.
+    'degraded' object that says why: try other words.
     language: rarely needed. By default the query is stemmed in each entry's own
     language, so 'activated' finds 'activate' in entries with a detected language.
     A supported ISO 639-1 code (e.g., 'en') stems the query in that language only;
@@ -1749,17 +1749,15 @@ async def search(
     Scores: 'similarity' only ranks results within one search. 'cosine_similarity'
     says how close the meaning is (1 = same); it's missing if the entry has no
     embedding yet or the reply is 'degraded'.
-    min_similarity: relevance cutoff from 0 to 1. Drops every result whose
-    cosine_similarity (not 'similarity') is below it or missing. Omit it to use the
-    server's own cutoff, if it has one. Pass 0 for no cutoff, for example to find an
-    exact identifier.
-    When a cutoff was applied, the reply has a 'gate' object: the cutoff
-    (min_similarity), removed (candidates dropped, usually just the nearest unrelated
-    entries), best_removed (their highest cosine_similarity) and removed_word_matches.
-    If removed_word_matches > 0, entries that contain all the query's words were
-    dropped: if you don't have what you need, retry with min_similarity=0.
-    Empty entries don't prove that no record exists: if removed_word_matches is 0, try
-    once more with other words, or only the key ones, before saying there is none."""
+    min_similarity: relevance cutoff from 0 to 1. It drops nothing: each result whose
+    cosine_similarity (not 'similarity') is below it or missing gets
+    'below_cutoff': true. Omit it to use the server's own cutoff, if it has one;
+    pass 0 for none. With a cutoff, the reply has a 'relevance' object: the cutoff
+    (min_similarity), below_cutoff (how many results on this page are below it) and
+    none_reached (true when none reached it). Results below the cutoff are often
+    unrelated, but not always: matches in another language, or on one or two rare
+    words, often score below it. So when none_reached is true, read the results before
+    saying there is no record, and use any that answer the question."""
     from .language import iso_to_regconfig
 
     limit = max(1, min(limit, 100))
@@ -1785,13 +1783,12 @@ async def search(
     if embedding is not None:
         _srv._embedding_worked(_srv._owner_id())
 
-    min_cosine = min_similarity
-    if min_cosine is None and embedding is not None:
-        # Without a query embedding nothing has a score, so the server's cutoff
-        # would drop every word match.
-        min_cosine = _srv.SEARCH_MIN_SIMILARITY.get(provider.model_name)
-    if min_cosine == 0:
-        min_cosine = None
+    cutoff = min_similarity
+    if cutoff is None:
+        cutoff = _srv.SEARCH_MIN_SIMILARITY.get(provider.model_name)
+    if cutoff == 0 or embedding is None:
+        # Without a query embedding no result has a score to compare.
+        cutoff = None
     results = _srv.store.hybrid_search(
         _srv._owner_id(),
         embedding=embedding,
@@ -1804,7 +1801,6 @@ async def search(
         since=since_dt,
         until=until_dt,
         limit=limit + 1,
-        min_cosine=min_cosine,
     )
     if mode != "list":
         _srv._log_reads([hit.entry for hit in results.hits[:limit]], "search")
@@ -1814,14 +1810,16 @@ async def search(
         d["similarity"] = round(hit.score, 4)
         if hit.cosine is not None:
             d["cosine_similarity"] = hit.cosine
+        if cutoff is not None and (hit.cosine is None or hit.cosine < cutoff):
+            d["below_cutoff"] = True
         items.append(d)
     page = _paginate(items, limit, None)
-    if min_cosine is not None:
-        page["gate"] = {
-            "min_similarity": min_cosine,
-            "removed": results.removed,
-            "best_removed": results.best_removed,
-            "removed_word_matches": results.removed_word_matches,
+    if cutoff is not None:
+        below = sum(1 for d in page["entries"] if d.get("below_cutoff"))
+        page["relevance"] = {
+            "min_similarity": cutoff,
+            "below_cutoff": below,
+            "none_reached": below == len(page["entries"]),
         }
     if embedding is None:
         if not configured:
@@ -1839,8 +1837,7 @@ async def search(
         page["degraded"] = {
             "reason": reason,
             "message": "Matched by words only, not by meaning, so related entries may be "
-            "missing. No result has a cosine_similarity, so passing a cutoff drops them all. "
-            + advice,
+            "missing. No result has a cosine_similarity, so no cutoff applies. " + advice,
         }
     return json.dumps(page, indent=2)
 
@@ -1860,7 +1857,6 @@ async def semantic_search(
     min_similarity: float | None = None,
 ) -> str:
     """Deprecated alias for search. Use search() instead.
-    Weak matches may be dropped; pass min_similarity=0 to see everything.
     This tool will be removed in a future release."""
     result: str = await search(
         query=query,

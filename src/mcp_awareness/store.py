@@ -41,14 +41,9 @@ class SearchHit(NamedTuple):
 
 
 class SearchResults(NamedTuple):
-    """Search results, plus what the min_cosine gate removed from the candidates.
-
-    removed_word_matches is how many of the removed ones matched the query's words."""
+    """Search results, best first."""
 
     hits: list[SearchHit]
-    removed: int
-    best_removed: float | None
-    removed_word_matches: int
 
 
 @runtime_checkable
@@ -392,14 +387,12 @@ class Store(Protocol):
         since: datetime | None = None,
         until: datetime | None = None,
         limit: int = 10,
-        min_cosine: float | None = None,
         ids: list[str] | None = None,
     ) -> SearchResults:
-        """Hybrid search: vector + FTS fused via RRF, with an optional relevance gate.
+        """Hybrid search: vector + FTS fused via RRF.
 
         embedding: None searches by words only, so no hit has a cosine.
         query_language: regconfig for query_text; None uses each entry's own language.
-        min_cosine: drop hits whose cosine (to 4 decimals) is below it or unknown.
         ids: search only these entries.
         Returns up to limit hits, even when only one of the two branches finds them.
         """

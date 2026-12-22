@@ -356,17 +356,18 @@ Results from both branches are fused via **Reciprocal Rank Fusion**
 combines rankings, so an entry that ranks highly in *either* branch
 surfaces in the final results.
 
-### Dropping weak matches
+### Marking weak matches
 
-Without a cutoff, search always returns its best candidates, even when
-none of them is relevant. `similarity` can't tell you that: it's the
-fused rank score, which depends on a result's rank, not on how relevant
-it is. Each result also has `cosine_similarity`, the raw closeness in
-meaning to the query. Results with no embedding don't have one, and no
-result does when the reply is `degraded`.
+Search always returns its best candidates, even when none of them is
+relevant. `similarity` can't tell you that: it's the fused rank score,
+which depends on a result's rank, not on how relevant it is. Each result
+also has `cosine_similarity`, the raw closeness in meaning to the query.
+Results with no embedding don't have one, and no result does when the
+reply is `degraded`.
 
-A cutoff drops every result whose `cosine_similarity` is below it. A
-search can set its own with `min_similarity`:
+A cutoff marks every result whose `cosine_similarity` is below it, or
+missing, with `"below_cutoff": true`. It never removes a result or
+changes the order. A search can set its own with `min_similarity`:
 
 ```
 search(query="NAS server basement", mode="list", limit=5, min_similarity=0.625)
@@ -375,24 +376,24 @@ search(query="NAS server basement", mode="list", limit=5, min_similarity=0.625)
 - **For every search:** set the server's cutoff for your embedding model
   in `AWARENESS_SEARCH_MIN_SIMILARITY`. It applies to each search that
   doesn't pass `min_similarity`. There's no built-in value, so without
-  this setting nothing is dropped.
+  this setting nothing is marked.
 - **To turn it off** for one search, pass `min_similarity=0`.
-- Full-text matches are held to the same cutoff, and dropped if they have
-  no embedding, because sharing words is weak evidence of relevance. To
-  find an exact identifier, pass `min_similarity=0`.
-- When a cutoff was applied, the reply's `gate` object has its value
-  (`min_similarity`), how many candidates it `removed`, and the best
-  `cosine_similarity` among those (`best_removed`). `removed` counts
-  candidates from both the meaning and the word searches: usually up to 50
-  (or one more than `limit`, if that's more) from each, even for an
-  unrelated query, because search always picks the nearest entries first.
-- `gate.removed_word_matches` counts the dropped entries (up to 50, or one
-  more than `limit`) that contain all the query's words. Common words are
-  ignored, except for entries stored as `simple`. Above 0, the entry you
-  want may be among them, so try `min_similarity=0`.
-- When the reply is `degraded`, nothing has a score, so the server's
-  cutoff isn't applied. A `min_similarity` you pass still is, and drops
-  everything.
+- With a cutoff, the reply has a `relevance` object: the cutoff
+  (`min_similarity`), how many results on the page are `below_cutoff`, and
+  `none_reached`, true when none of them reached it.
+- `none_reached` means the results are probably unrelated, not certainly.
+  Right answers can score below the cutoff, especially queries in another
+  language than the entry and searches for one or two rare words. Read the
+  results before deciding there's nothing stored.
+- When the reply is `degraded`, nothing has a score, so no cutoff applies
+  and nothing is marked.
+
+The cutoff marks results instead of dropping them because no single value
+separates right answers from unrelated ones. On a store of about 8,900
+entries, the right answers to 93 questions in five languages scored as low
+as 0.591, and the best results of 60 searches for things that weren't
+stored scored as high as 0.682. Any value between them either misses
+unrelated results or would have dropped right ones.
 
 #### Choosing a cutoff
 
@@ -411,21 +412,21 @@ embedding has no score.
    highest `cosine_similarity` can be far down the list. A limit of 100
    covers every candidate.
 3. Pick a value between the two groups. They often overlap, so decide
-   which matters more: a lower cutoff loses fewer real matches, and a
-   higher one lets less noise through.
+   which matters more: a lower cutoff marks fewer real matches, and a
+   higher one marks more of the unrelated ones.
 4. Check it on a few new queries, because a value tends to look better on
    the queries it was picked from.
 5. Pass it as `min_similarity`, or make it the server's default: set
    `AWARENESS_SEARCH_MIN_SIMILARITY=granite-embedding:278m=0.625` (your
    model and value) and restart the server. A search without
-   `min_similarity` should then have a `gate` with your value. If it
-   doesn't, and the reply isn't `degraded`, check the model name in the
-   setting.
+   `min_similarity` should then have a `relevance` object with your value.
+   If it doesn't, and the reply isn't `degraded`, check the model name in
+   the setting.
 
 For example, with the default model (`granite-embedding:278m`) on a store
 of about 9,200 entries, 89 queries gave:
 
-| Cutoff | Queries that kept a right answer | Unrelated queries that came back empty |
+| Cutoff | Queries whose right answer wasn't marked | Unrelated queries with every result marked |
 |---|---|---|
 | 0.5 | 45 of 45 | 0 of 44 |
 | 0.6 | 45 of 45 | 17 of 44 |
@@ -434,8 +435,9 @@ of about 9,200 entries, 89 queries gave:
 | 0.67 | 40 of 45 | 42 of 44 |
 | 0.7 | 38 of 45 | 44 of 44 |
 
-With this model, 0.625 is a reasonable place to start. Go higher if
-irrelevant results cost you more than missed ones.
+With this model, 0.625 is a reasonable place to start. The table's
+queries are in English: at 0.625, 2 of 48 translations of them had their
+right answer marked too.
 
 ### What this means in practice
 
@@ -443,8 +445,8 @@ irrelevant results cost you more than missed ones.
 |----------|:---:|:---:|--------|
 | Same-language query (e.g., English → English) | ✓ strong | ✓ strong | Best recall — both branches contribute |
 | Cross-language query (e.g., French → English) | ✓ strong | ✗ miss | Vector carries the match; still works |
-| Rare identifier or exact term | ✗ weak | ✓ strong | FTS rescues the match, unless a [cutoff](#dropping-weak-matches) drops it |
-| Long document (>500 chars) | ✗ partial (first 500 chars embedded) | ✓ full text indexed | FTS rescues buried terms, unless a [cutoff](#dropping-weak-matches) drops them |
+| Rare identifier or exact term | ✗ weak | ✓ strong | FTS rescues the match, though a [cutoff](#marking-weak-matches) may mark it |
+| Long document (>500 chars) | ✗ partial (first 500 chars embedded) | ✓ full text indexed | FTS rescues buried terms, though a [cutoff](#marking-weak-matches) may mark them |
 | Embeddings unavailable (no provider configured, Ollama is down, or it took more than 10 seconds) | ✗ skipped | ✓ only branch | Word matches only; the reply has a `degraded` object |
 
 **Graceful degradation:** if the query can't be embedded (no provider
@@ -452,7 +454,7 @@ configured, Ollama is down, or it takes more than 10 seconds), search
 runs FTS only. Once a search finds Ollama down, searches don't wait for
 it for the next 30 seconds, or until an embedding works again. If an entry has no
 embedding yet (just written, or written during an outage), it still participates in
-FTS, but a cutoff drops it. If the query
+FTS, and a cutoff marks it. If the query
 text is too short for meaningful FTS (stop words only), the vector
 branch carries. Each branch compensates for the other's gaps.
 
