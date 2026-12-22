@@ -410,8 +410,11 @@ measure it on your own entries, and again after changing models. First run
 embedding has no score.
 
 1. Write 20 or more queries that should find something you know is stored,
-   and as many that shouldn't find anything. Include single words, and
-   topics close to ones you store: those are the hardest to tell apart.
+   and as many that shouldn't find anything. Use questions in your own
+   words rather than words copied from an entry, and include topics close
+   to ones you store: those are the hardest to tell apart. A result that
+   contains every word of the query is never marked, so a query made of an
+   entry's own words tells you nothing about the value.
 2. Run each one with `mode="list"`, `limit=100` and `min_similarity=0`.
    For a query that should find something, note the highest
    `cosine_similarity` among the entries that answer it. For the others,
@@ -431,9 +434,11 @@ embedding has no score.
    the setting.
 
 For example, with the default model (`granite-embedding:278m`) on a store
-of about 9,200 entries, 89 queries gave:
+of about 9,200 entries, 89 queries gave the counts below. They compare
+`cosine_similarity` alone: a word match isn't marked, so with real searches
+slightly fewer unrelated queries have `none_reached` true.
 
-| Cutoff | Queries whose right answer wasn't marked | Unrelated queries with every result marked |
+| Cutoff | Queries whose right answer reached it | Unrelated queries with no result reaching it |
 |---|---|---|
 | 0.5 | 45 of 45 | 0 of 44 |
 | 0.6 | 45 of 45 | 17 of 44 |

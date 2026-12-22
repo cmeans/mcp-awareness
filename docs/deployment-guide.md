@@ -150,7 +150,7 @@ The server also reports these failures in Awareness itself, so `get_briefing` sh
 | `AWARENESS_EMBEDDING_PROVIDER` | `""` (disabled) | Set to `ollama` to enable |
 | `AWARENESS_EMBEDDING_MODEL` | `granite-embedding:278m` | Ollama model name |
 | `AWARENESS_OLLAMA_URL` | `http://ollama:11434` | Ollama API endpoint |
-| `AWARENESS_SEARCH_MIN_SIMILARITY` | _(none)_ | Relevance cutoff for every `search` that doesn't pass its own `min_similarity`, per embedding model: `model=cutoff`, from 0 to 1, comma-separated. Without an entry for the current model, no cutoff is applied. A cutoff marks results below it (`below_cutoff`) and never drops one. Entries with no embedding are found only by their words, so they aren't marked; run `backfill_embeddings` so they can be found by meaning too. |
+| `AWARENESS_SEARCH_MIN_SIMILARITY` | _(none)_ | Relevance cutoff for every `search` that doesn't pass its own `min_similarity`, per embedding model: `model=cutoff`, from 0 to 1, comma-separated. Without an entry for the current model, no cutoff is applied. A cutoff marks results below it (`below_cutoff`), unless they contain every word of the query, and never drops one. Entries with no embedding are found only by their words, so they aren't marked; run `backfill_embeddings` so they can be found by meaning too. |
 
 Without the embeddings profile, `search` matches by words only, and its reply says so (`degraded`).
 

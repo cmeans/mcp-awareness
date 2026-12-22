@@ -208,7 +208,7 @@ The server is running on port 8420. Point any MCP client at `http://localhost:84
 | `AWARENESS_EMBEDDING_MODEL` | `granite-embedding:278m` | Ollama model name for embeddings. Must match the model pulled in the Ollama container. |
 | `AWARENESS_OLLAMA_URL` | `http://ollama:11434` | Ollama API endpoint. Default works with Docker Compose; change for external Ollama instances. |
 | `AWARENESS_EMBEDDING_DIMENSIONS` | `768` | Vector dimensions. Must match the model output. Only change if using a non-default model. |
-| `AWARENESS_SEARCH_MIN_SIMILARITY` | _(none)_ | Relevance cutoff for every `search` that doesn't pass its own `min_similarity`, per embedding model: `model=cutoff`, from 0 to 1, comma-separated. Without an entry for the current model, no cutoff is applied. A cutoff marks results below it (`below_cutoff`) and never drops one. Entries with no embedding are found only by their words, so they aren't marked; run `backfill_embeddings` so they can be found by meaning too. |
+| `AWARENESS_SEARCH_MIN_SIMILARITY` | _(none)_ | Relevance cutoff for every `search` that doesn't pass its own `min_similarity`, per embedding model: `model=cutoff`, from 0 to 1, comma-separated. Without an entry for the current model, no cutoff is applied. A cutoff marks results below it (`below_cutoff`), unless they contain every word of the query, and never drops one. Entries with no embedding are found only by their words, so they aren't marked; run `backfill_embeddings` so they can be found by meaning too. |
 
 #### Authentication (optional)
 
@@ -305,7 +305,7 @@ The server exposes 32 MCP tools. Clients that support MCP resources also get 6 r
 | `get_unread` | Entries with zero reads. Cleanup candidates or missed knowledge. |
 | `get_activity` | Combined read + action feed, chronological. |
 | `get_related` | Bidirectional entry relationships — entries referenced via `related_ids` and entries that reference the given entry. |
-| `search` | Hybrid search — finds entries by meaning (vector) and by exact terms (FTS), fused via Reciprocal Rank Fusion. Combines with tag/source/type/date filters. Marks results below a relevance cutoff, set per search (`min_similarity`) or for the server. The vector branch needs an embedding provider; without one, results match by words only and the reply says so (`degraded`). |
+| `search` | Hybrid search — finds entries by meaning (vector) and by exact terms (FTS), fused via Reciprocal Rank Fusion. Combines with tag/source/type/date filters. Marks results below a relevance cutoff (except those with every word of the query), set per search (`min_similarity`) or for the server. The vector branch needs an embedding provider; without one, results match by words only and the reply says so (`degraded`). |
 | `semantic_search` | Deprecated alias for `search`. Will be removed in a future release. |
 
 ### Write tools

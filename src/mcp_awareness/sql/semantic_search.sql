@@ -36,8 +36,9 @@
    caller sees is the one a relevance cutoff is compared with.  best_cosine is
    the highest cosine among all the candidates, not only the rows returned, so a
    caller can tell whether any reached a cutoff past the limit.
-   word_match is true for a hit the lexical branch found, which contains every
-   word of the query; any_word_match says whether any candidate is one.
+   word_match is true for a hit that contains every word of the query: one the
+   lexical branch kept, or one past its limit that the vector branch found;
+   any_word_match says whether any candidate is one.
 */
 WITH vector_hits AS (
   SELECT id, ROW_NUMBER() OVER (ORDER BY distance) AS rnk
@@ -77,8 +78,13 @@ scored AS (
            AS cosine
   FROM fused f LEFT JOIN embeddings emb ON emb.entry_id = f.id AND emb.model = %s
 )
-SELECT e.*, c.score AS similarity, c.cosine, c.word_match,
-       MAX(c.cosine) OVER () AS best_cosine, BOOL_OR(c.word_match) OVER () AS any_word_match
+SELECT e.*, c.score AS similarity, c.cosine, w.word_match,
+       MAX(c.cosine) OVER () AS best_cosine, BOOL_OR(w.word_match) OVER () AS any_word_match
 FROM scored c JOIN entries e ON e.id = c.id
+CROSS JOIN LATERAL (
+  SELECT c.word_match OR EXISTS (
+    SELECT 1 FROM queries qq WHERE qq.language = e.language AND e.tsv @@ qq.q
+  ) AS word_match
+) w
 ORDER BY c.score DESC
 LIMIT %s

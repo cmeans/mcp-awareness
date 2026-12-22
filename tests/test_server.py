@@ -4015,6 +4015,21 @@ class TestSemanticSearchTool:
         assert page["relevance"] == self._relevance(1, False)
 
     @pytest.mark.anyio
+    async def test_search_cutoff_word_match_past_the_word_limit(self, monkeypatch) -> None:
+        """An entry with every query word that the word search's limit left out isn't marked."""
+        monkeypatch.setattr(server_mod, "_embedding_provider", self._mock_provider())
+        for i in range(80):
+            self._add_words(f"sensor battery note {i}", 0.1 + i * 0.005)
+        page = json.loads(
+            await server_mod.search(
+                query="sensor battery", min_similarity=0.9, limit=60, mode="list"
+            )
+        )
+        assert len(page["entries"]) == 60
+        assert self._marks(page) == [False] * 60
+        assert page["relevance"] == self._relevance(0, False, 0.9)
+
+    @pytest.mark.anyio
     async def test_search_cutoff_word_match_past_the_page(self, monkeypatch) -> None:
         """A word match ranked past the page keeps none_reached false."""
         monkeypatch.setattr(server_mod, "_embedding_provider", self._mock_provider())

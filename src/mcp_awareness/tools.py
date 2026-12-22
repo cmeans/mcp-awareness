@@ -1757,8 +1757,8 @@ async def search(
     (min_similarity), below_cutoff (how many results on this page are marked) and
     none_reached (true when no entry the search considered, on this page or past it,
     reached the cutoff or matched every word). A result that reaches it can rank
-    below marked ones, so when below_cutoff is high but none_reached is false, raise
-    the limit. Marked results are often unrelated, but not always: matches in
+    below marked ones, so when every result on the page is marked but none_reached
+    is false, raise the limit. Marked results are often unrelated, but not always: matches in
     another language often score below the cutoff. So when none_reached is true,
     read the results before saying there is no record, and use any that answer the
     question."""
