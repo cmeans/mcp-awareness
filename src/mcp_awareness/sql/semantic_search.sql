@@ -36,6 +36,8 @@
    caller sees is the one a relevance cutoff is compared with.  best_cosine is
    the highest cosine among all the candidates, not only the rows returned, so a
    caller can tell whether any reached a cutoff past the limit.
+   word_match is true for a hit the lexical branch found, which contains every
+   word of the query; any_word_match says whether any candidate is one.
 */
 WITH vector_hits AS (
   SELECT id, ROW_NUMBER() OVER (ORDER BY distance) AS rnk
@@ -61,21 +63,22 @@ lexical_hits AS (
   LIMIT %s
 ),
 fused AS (
-  SELECT id, SUM(1.0 / (60 + rnk)) AS score
+  SELECT id, SUM(1.0 / (60 + rnk)) AS score, BOOL_OR(lexical) AS word_match
   FROM (
-    SELECT id, rnk FROM vector_hits
+    SELECT id, rnk, false AS lexical FROM vector_hits
     UNION ALL
-    SELECT id, rnk FROM lexical_hits
+    SELECT id, rnk, true FROM lexical_hits
   ) r
   GROUP BY id
 ),
 scored AS (
-  SELECT f.id, f.score,
+  SELECT f.id, f.score, f.word_match,
          ROUND(NULLIF(1 - (emb.embedding <=> %s::vector), 'NaN'::float8)::numeric, 4)::float8
            AS cosine
   FROM fused f LEFT JOIN embeddings emb ON emb.entry_id = f.id AND emb.model = %s
 )
-SELECT e.*, c.score AS similarity, c.cosine, MAX(c.cosine) OVER () AS best_cosine
+SELECT e.*, c.score AS similarity, c.cosine, c.word_match,
+       MAX(c.cosine) OVER () AS best_cosine, BOOL_OR(c.word_match) OVER () AS any_word_match
 FROM scored c JOIN entries e ON e.id = c.id
 ORDER BY c.score DESC
 LIMIT %s

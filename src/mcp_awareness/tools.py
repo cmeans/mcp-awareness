@@ -1750,17 +1750,18 @@ async def search(
     says how close the meaning is (1 = same); it's missing if the entry has no
     embedding yet or the reply is 'degraded'.
     min_similarity: relevance cutoff from 0 to 1. It drops nothing: each result whose
-    cosine_similarity (not 'similarity') is below it or missing gets
-    'below_cutoff': true. Omit it to use the server's own cutoff, if it has one;
-    pass 0 for none. With a cutoff, the reply has a 'relevance' object: the cutoff
-    (min_similarity), below_cutoff (how many results on this page are below it) and
-    none_reached (true when no candidate the search ranked reached it, on this page or
-    past it). A result that reaches the cutoff can rank below weaker word matches, so
-    when below_cutoff is high but none_reached is false, raise the limit. Results
-    below the cutoff are often unrelated, but not always: matches in another
-    language, or on one or two rare words, often score below it. So when
-    none_reached is true, read the results before saying there is no record, and
-    use any that answer the question."""
+    cosine_similarity (not 'similarity') is below it gets
+    'below_cutoff': true, unless it contains every word of the query (a word match
+    is never marked). Omit it to use the server's own cutoff, if it has one; pass 0
+    for none. With a cutoff, the reply has a 'relevance' object: the cutoff
+    (min_similarity), below_cutoff (how many results on this page are marked) and
+    none_reached (true when no entry the search considered, on this page or past it,
+    reached the cutoff or matched every word). A result that reaches it can rank
+    below marked ones, so when below_cutoff is high but none_reached is false, raise
+    the limit. Marked results are often unrelated, but not always: matches in
+    another language often score below the cutoff. So when none_reached is true,
+    read the results before saying there is no record, and use any that answer the
+    question."""
     from .language import iso_to_regconfig
 
     limit = max(1, min(limit, 100))
@@ -1813,7 +1814,11 @@ async def search(
         d["similarity"] = round(hit.score, 4)
         if hit.cosine is not None:
             d["cosine_similarity"] = hit.cosine
-        if cutoff is not None and (hit.cosine is None or hit.cosine < cutoff):
+        if (
+            cutoff is not None
+            and not hit.word_match
+            and (hit.cosine is None or hit.cosine < cutoff)
+        ):
             d["below_cutoff"] = True
         items.append(d)
     page = _paginate(items, limit, None)
@@ -1822,7 +1827,8 @@ async def search(
         page["relevance"] = {
             "min_similarity": cutoff,
             "below_cutoff": below,
-            "none_reached": results.best_cosine is None or results.best_cosine < cutoff,
+            "none_reached": not results.any_word_match
+            and (results.best_cosine is None or results.best_cosine < cutoff),
         }
     if embedding is None:
         if not configured:

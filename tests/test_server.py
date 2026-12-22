@@ -3982,31 +3982,64 @@ class TestSemanticSearchTool:
         assert page["has_more"] is True
         assert page["relevance"] == self._relevance(0, False)
 
+    def _add_words(self, description: str, cosine: float | None) -> str:
+        """Add an entry with this text and, unless None, this cosine to the query."""
+        s = _store()
+        entry = Entry(
+            id=make_id(),
+            type=EntryType.NOTE,
+            source="gate-test",
+            tags=["gate-test"],
+            created=now_utc(),
+            expires=None,
+            data={"description": description},
+        )
+        s.add(TEST_OWNER, entry)
+        if cosine is not None:
+            vec = [0.0] * 768
+            vec[0], vec[1] = cosine, (1 - cosine**2) ** 0.5
+            s.upsert_embedding(TEST_OWNER, entry.id, "mock", 768, "h", vec)
+        return entry.id
+
     @pytest.mark.anyio
-    async def test_search_cutoff_none_reached_looks_past_the_page(self, monkeypatch) -> None:
+    async def test_search_cutoff_leaves_word_matches_unmarked(self, monkeypatch) -> None:
+        """A result with every word of the query isn't marked, however low its cosine."""
+        monkeypatch.setattr(server_mod, "_embedding_provider", self._mock_provider())
+        word = self._add_words("basement sensor battery", 0.1)
+        other = self._add_words("quarterly tax payment", 0.2)
+        page = json.loads(
+            await server_mod.search(query="sensor battery", min_similarity=0.5, mode="list")
+        )
+        marks = {e["id"]: e.get("below_cutoff", False) for e in page["entries"]}
+        assert marks == {word: False, other: True}
+        assert page["relevance"] == self._relevance(1, False)
+
+    @pytest.mark.anyio
+    async def test_search_cutoff_word_match_past_the_page(self, monkeypatch) -> None:
+        """A word match ranked past the page keeps none_reached false."""
+        monkeypatch.setattr(server_mod, "_embedding_provider", self._mock_provider())
+        self._add_scored([0.4, 0.3, 0.2])
+        self._add_words("sensor", None)
+        page = json.loads(
+            await server_mod.search(query="sensor", min_similarity=0.5, limit=1, mode="list")
+        )
+        assert page["has_more"] is True
+        assert page["relevance"]["none_reached"] is False
+
+    @pytest.mark.anyio
+    async def test_search_cutoff_cosine_past_the_page(self, monkeypatch) -> None:
         """A result above the cutoff ranked past the page keeps none_reached false."""
         monkeypatch.setattr(server_mod, "_embedding_provider", self._mock_provider())
-        s = _store()
-        for i in range(3):
-            entry = Entry(
-                id=make_id(),
-                type=EntryType.NOTE,
-                source="gate-test",
-                tags=["gate-test"],
-                created=now_utc(),
-                expires=None,
-                data={"description": f"sensor reading {i}"},
-            )
-            s.add(TEST_OWNER, entry)
-            vec = [0.0] * 768
-            vec[0], vec[1] = 0.1, (1 - 0.1**2) ** 0.5
-            s.upsert_embedding(TEST_OWNER, entry.id, "mock", 768, "h", vec)
-        self._add_scored([0.9])
+        self._add_scored([0.9, 0.2])
         page = json.loads(
-            await server_mod.search(query="sensor", min_similarity=0.5, limit=2, mode="list")
+            await server_mod.search(query="zzz", min_similarity=0.95, limit=1, mode="list")
         )
-        assert self._marks(page) == [True, True]
-        assert page["relevance"] == self._relevance(2, False)
+        assert self._marks(page) == [True]
+        assert page["relevance"]["none_reached"] is True
+        page = json.loads(
+            await server_mod.search(query="zzz", min_similarity=0.5, limit=1, mode="list")
+        )
+        assert page["relevance"] == self._relevance(0, False)
 
     @pytest.mark.anyio
     @pytest.mark.parametrize("cosine", [0.45, 0.49996, 0.7, 0.95])
@@ -4022,25 +4055,14 @@ class TestSemanticSearchTool:
         assert self._marks(above) == [True]
 
     @pytest.mark.anyio
-    async def test_search_cutoff_marks_a_result_without_a_score(self, monkeypatch) -> None:
-        """A word match with no embedding is marked: nothing says how close it is."""
+    async def test_search_cutoff_word_match_without_a_score(self, monkeypatch) -> None:
+        """An entry without an embedding is found only by its words, so it isn't marked."""
         monkeypatch.setattr(server_mod, "_embedding_provider", self._mock_provider())
-        _store().add(
-            TEST_OWNER,
-            Entry(
-                id=make_id(),
-                type=EntryType.NOTE,
-                source="gate-test",
-                tags=["gate-test"],
-                created=now_utc(),
-                expires=None,
-                data={"description": "zzz"},
-            ),
-        )
+        self._add_words("zzz", None)
         page = json.loads(await server_mod.search(query="zzz", min_similarity=0.5))
-        assert self._marks(page) == [True]
+        assert self._marks(page) == [False]
         assert "cosine_similarity" not in page["entries"][0]
-        assert page["relevance"] == self._relevance(1, True)
+        assert page["relevance"] == self._relevance(0, False)
 
     @pytest.mark.anyio
     async def test_search_uses_the_server_cutoff(self, monkeypatch) -> None:

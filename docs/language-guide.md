@@ -365,9 +365,12 @@ also has `cosine_similarity`, the raw closeness in meaning to the query.
 Results with no embedding don't have one, and no result does when the
 reply is `degraded`.
 
-A cutoff marks every result whose `cosine_similarity` is below it, or
-missing, with `"below_cutoff": true`. It never removes a result or
-changes the order. A search can set its own with `min_similarity`:
+A cutoff marks every result whose `cosine_similarity` is below it with
+`"below_cutoff": true`, unless the full-text search found it: a result
+that contains every word of the query is never marked, because searches
+for a name or a rare word often have a low `cosine_similarity`. A result
+with no embedding can only be found by its words, so it isn't marked.
+It never removes a result or changes the order. A search can set its own with `min_similarity`:
 
 ```
 search(query="NAS server basement", mode="list", limit=5, min_similarity=0.625)
@@ -380,14 +383,14 @@ search(query="NAS server basement", mode="list", limit=5, min_similarity=0.625)
 - **To turn it off** for one search, pass `min_similarity=0`.
 - With a cutoff, the reply has a `relevance` object: the cutoff
   (`min_similarity`), how many results on the page are `below_cutoff`, and
-  `none_reached`, true when no result the search ranked reached it, on the
-  page or past it. A result that reaches the cutoff can rank below weaker
-  word matches: if `none_reached` is false but every result on the page is
-  marked, raise `limit`.
+  `none_reached`, true when no entry the search considered, on the page or
+  past it, reached the cutoff or matched every word. A result that reaches
+  the cutoff can rank below marked ones: if `none_reached` is false but
+  every result on the page is marked, raise `limit`.
 - `none_reached` means the results are probably unrelated, not certainly.
-  Right answers can score below the cutoff, especially queries in another
-  language than the entry and searches for one or two rare words. Read the
-  results before deciding there's nothing stored.
+  Right answers can score below the cutoff, especially for queries in
+  another language than the entry. Read the results before deciding
+  there's nothing stored.
 - When the reply is `degraded`, nothing has a score, so no cutoff applies
   and nothing is marked.
 
@@ -449,8 +452,8 @@ right answer marked too.
 |----------|:---:|:---:|--------|
 | Same-language query (e.g., English → English) | ✓ strong | ✓ strong | Best recall — both branches contribute |
 | Cross-language query (e.g., French → English) | ✓ strong | ✗ miss | Vector carries the match; still works |
-| Rare identifier or exact term | ✗ weak | ✓ strong | FTS rescues the match, though a [cutoff](#marking-weak-matches) may mark it |
-| Long document (>500 chars) | ✗ partial (first 500 chars embedded) | ✓ full text indexed | FTS rescues buried terms, though a [cutoff](#marking-weak-matches) may mark them |
+| Rare identifier or exact term | ✗ weak | ✓ strong | FTS rescues the match, and a [cutoff](#marking-weak-matches) doesn't mark it |
+| Long document (>500 chars) | ✗ partial (first 500 chars embedded) | ✓ full text indexed | FTS rescues buried terms, and a [cutoff](#marking-weak-matches) doesn't mark them |
 | Embeddings unavailable (no provider configured, Ollama is down, or it took more than 10 seconds) | ✗ skipped | ✓ only branch | Word matches only; the reply has a `degraded` object |
 
 **Graceful degradation:** if the query can't be embedded (no provider
@@ -458,7 +461,7 @@ configured, Ollama is down, or it takes more than 10 seconds), search
 runs FTS only. Once a search finds Ollama down, searches don't wait for
 it for the next 30 seconds, or until an embedding works again. If an entry has no
 embedding yet (just written, or written during an outage), it still participates in
-FTS, and a cutoff marks it. If the query
+FTS, and a cutoff doesn't mark it. If the query
 text is too short for meaningful FTS (stop words only), the vector
 branch carries. Each branch compensates for the other's gaps.
 

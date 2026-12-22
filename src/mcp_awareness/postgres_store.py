@@ -1537,8 +1537,14 @@ class PostgresStore:
             cur.execute(query, tuple(ordered_params))
             rows = cur.fetchall()
         return SearchResults(
-            [SearchHit(self._row_to_entry(r), float(r["similarity"]), r["cosine"]) for r in rows],
+            [
+                SearchHit(
+                    self._row_to_entry(r), float(r["similarity"]), r["cosine"], r["word_match"]
+                )
+                for r in rows
+            ],
             rows[0]["best_cosine"] if rows else None,
+            bool(rows and rows[0]["any_word_match"]),
         )
 
     def semantic_search(

@@ -33,21 +33,25 @@ TRASH_RETENTION_DAYS = 30
 
 class SearchHit(NamedTuple):
     """One search result. score is the fused RRF score, which only ranks hits;
-    cosine is the raw similarity to 4 decimals, or None if the entry has no embedding."""
+    cosine is the raw similarity to 4 decimals, or None if the entry has no embedding;
+    word_match is true if the full-text search found it (it has every word of the query)."""
 
     entry: Entry
     score: float
     cosine: float | None
+    word_match: bool = False
 
 
 class SearchResults(NamedTuple):
     """Search results, best first.
 
     best_cosine is the highest cosine among all the candidates the search ranked,
-    including those past the limit; None if none has one."""
+    including those past the limit; None if none has one. any_word_match is true if
+    any candidate, past the limit included, is a word match."""
 
     hits: list[SearchHit]
     best_cosine: float | None = None
+    any_word_match: bool = False
 
 
 @runtime_checkable

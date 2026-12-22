@@ -2646,7 +2646,7 @@ class TestHybridRetrieval:
 
     def test_weak_hits_come_back(self, store):
         """Nothing is dropped for a low cosine; an empty store returns no hits."""
-        assert self._hybrid(store) == ([], None)
+        assert self._hybrid(store) == ([], None, False)
         self._add_at(store, "weak", 0.0)
         self._add_at(store, "opposite", -0.9)
         assert len(self._hybrid(store).hits) == 2
@@ -2657,8 +2657,12 @@ class TestHybridRetrieval:
             self._add_at(store, f"sensor reading {i}", 0.1)
         self._add_at(store, "basement storage unit", 0.9)
         results = self._hybrid(store, "sensor", limit=2)
-        assert [h.cosine for h in results.hits] == [0.1, 0.1]
+        assert [(h.cosine, h.word_match) for h in results.hits] == [(0.1, True), (0.1, True)]
         assert results.best_cosine == pytest.approx(0.9, abs=1e-5)
+        assert results.any_word_match is True
+        meaning_only = self._hybrid(store, "zzz")
+        assert not any(h.word_match for h in meaning_only.hits)
+        assert meaning_only.any_word_match is False
         text_only = store.hybrid_search(TEST_OWNER, embedding=None, model="m", query_text="sensor")
         assert text_only.best_cosine is None
 
