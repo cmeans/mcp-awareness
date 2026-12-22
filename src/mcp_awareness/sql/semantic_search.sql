@@ -15,9 +15,7 @@
    index; calling plainto_tsquery(e.language, ...) per row could not.  An
    explicit query_language replaces the entry's language in every one.
    Each branch keeps its branch_limit best rows: at least 50, and at least the
-   caller's limit, so a page can fill from one branch alone (#428).  The floor
-   of 50 keeps the gate's counts (removed, removed_word_matches) covering the
-   same candidates for small pages as they did before.
+   caller's limit, so a page can fill from one branch alone (#428).
    {{where}} — conditional WHERE clauses (e.owner_id, e.deleted IS NULL,
                optionally AND e.type/source/tags/updated/id filters)
    Params (positional):
@@ -32,16 +30,15 @@
      9: branch_limit (rows the lexical branch keeps)
     10: query_vector (cosine of each hit)
     11: model        (embedding model name)
-    12: min_cosine   (NULL = no gate)
-    13: min_cosine
-    14: limit
+    12: limit
    Each hit carries its raw cosine, whichever branch found it; it's NULL if the
    entry has no embedding for the model.  It's rounded here, so the score a
-   caller sees is the one the gate compares.  With min_cosine, hits that pass sort
-   first, so the limit can't be used up by hits that don't.  Those still come
-   back if there's room (passes = false), for the caller to drop: without them,
-   an empty result couldn't say how many were removed, or how many of those
-   the lexical branch had found.
+   caller sees is the one a relevance cutoff is compared with.  best_cosine is
+   the highest cosine among all the candidates, not only the rows returned, so a
+   caller can tell whether any reached a cutoff past the limit.
+   word_match is true for a hit that contains every word of the query: one the
+   lexical branch kept, or one past its limit that the vector branch found;
+   any_word_match says whether any candidate is one.
 */
 WITH vector_hits AS (
   SELECT id, ROW_NUMBER() OVER (ORDER BY distance) AS rnk
@@ -67,7 +64,7 @@ lexical_hits AS (
   LIMIT %s
 ),
 fused AS (
-  SELECT id, SUM(1.0 / (60 + rnk)) AS score, BOOL_OR(lexical) AS lexical
+  SELECT id, SUM(1.0 / (60 + rnk)) AS score, BOOL_OR(lexical) AS word_match
   FROM (
     SELECT id, rnk, false AS lexical FROM vector_hits
     UNION ALL
@@ -76,25 +73,18 @@ fused AS (
   GROUP BY id
 ),
 scored AS (
-  SELECT f.id, f.score, f.lexical,
+  SELECT f.id, f.score, f.word_match,
          ROUND(NULLIF(1 - (emb.embedding <=> %s::vector), 'NaN'::float8)::numeric, 4)::float8
            AS cosine
   FROM fused f LEFT JOIN embeddings emb ON emb.entry_id = f.id AND emb.model = %s
-),
-gated AS (
-  SELECT id, score, lexical, cosine,
-         %s::float8 IS NULL OR COALESCE(cosine >= %s::float8, false) AS passes
-  FROM scored
-),
-counted AS (
-  SELECT id, score, cosine, passes,
-         COUNT(*) FILTER (WHERE NOT passes) OVER () AS removed,
-         MAX(cosine) FILTER (WHERE NOT passes) OVER () AS best_removed,
-         COUNT(*) FILTER (WHERE NOT passes AND lexical) OVER () AS removed_word_matches
-  FROM gated
 )
-SELECT e.*, c.score AS similarity, c.cosine, c.passes, c.removed, c.best_removed,
-       c.removed_word_matches
-FROM counted c JOIN entries e ON e.id = c.id
-ORDER BY c.passes DESC, c.score DESC
+SELECT e.*, c.score AS similarity, c.cosine, w.word_match,
+       MAX(c.cosine) OVER () AS best_cosine, BOOL_OR(w.word_match) OVER () AS any_word_match
+FROM scored c JOIN entries e ON e.id = c.id
+CROSS JOIN LATERAL (
+  SELECT c.word_match OR EXISTS (
+    SELECT 1 FROM queries qq WHERE qq.language = e.language AND e.tsv @@ qq.q
+  ) AS word_match
+) w
+ORDER BY c.score DESC
 LIMIT %s

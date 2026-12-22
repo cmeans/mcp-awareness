@@ -1455,7 +1455,6 @@ class PostgresStore:
         since: datetime | None = None,
         until: datetime | None = None,
         limit: int = 10,
-        min_cosine: float | None = None,
         ids: list[str] | None = None,
     ) -> SearchResults:
         """Hybrid search: vector + FTS fused via Reciprocal Rank Fusion.
@@ -1464,8 +1463,6 @@ class PostgresStore:
         embedding=None searches by words only: no hit has a cosine.
         query_language is a regconfig for parsing query_text; None parses it
         in each entry's own language.
-        min_cosine drops every hit whose cosine (to 4 decimals) is below it or
-        unknown, full-text matches included.
         ids, if given, limits the search to those entries.
         Each branch keeps max(50, limit) rows, so limit hits can come back
         even when only one branch finds them.
@@ -1501,8 +1498,8 @@ class PostgresStore:
             clauses.append(psql.SQL("e.id = ANY(%s)"))
             filter_params.append(list(ids))
         where = psql.SQL(" AND ").join(clauses)
-        # At least the caller's limit, so one branch alone can fill it (#428); never
-        # fewer than 50, so the gate counts the same candidates as before.
+        # At least the caller's limit, so one branch alone can fill it (#428), and
+        # never fewer than 50.
         branch_limit = max(_MIN_BRANCH_LIMIT, limit)
 
         query = psql.SQL(_load_sql("semantic_search")).format(where=where)
@@ -1519,8 +1516,7 @@ class PostgresStore:
         #   9: branch_limit (lexical_hits)
         #   10: query_vector (cosine of each hit)
         #   11: model
-        #   12, 13: min_cosine
-        #   14: limit
+        #   12: limit
         ordered_params: list[Any] = [
             vector_literal,
             model,
@@ -1533,8 +1529,6 @@ class PostgresStore:
             branch_limit,
             vector_literal,
             model,
-            min_cosine,
-            min_cosine,
             limit,
         ]
 
@@ -1542,16 +1536,15 @@ class PostgresStore:
             self._set_rls_context(cur, owner_id)
             cur.execute(query, tuple(ordered_params))
             rows = cur.fetchall()
-        hits = [
-            SearchHit(self._row_to_entry(r), float(r["similarity"]), r["cosine"])
-            for r in rows
-            if r["passes"]
-        ]
-        if not rows:
-            return SearchResults(hits, 0, None, 0)
-        first = rows[0]
         return SearchResults(
-            hits, first["removed"], first["best_removed"], first["removed_word_matches"]
+            [
+                SearchHit(
+                    self._row_to_entry(r), float(r["similarity"]), r["cosine"], r["word_match"]
+                )
+                for r in rows
+            ],
+            rows[0]["best_cosine"] if rows else None,
+            bool(rows and rows[0]["any_word_match"]),
         )
 
     def semantic_search(
@@ -1569,7 +1562,7 @@ class PostgresStore:
         limit: int = 10,
         ids: list[str] | None = None,
     ) -> list[tuple[Entry, float]]:
-        """hybrid_search without the gate, as (entry, rrf_score) pairs."""
+        """hybrid_search, as (entry, rrf_score) pairs."""
         results = self.hybrid_search(
             owner_id,
             embedding,

@@ -33,22 +33,25 @@ TRASH_RETENTION_DAYS = 30
 
 class SearchHit(NamedTuple):
     """One search result. score is the fused RRF score, which only ranks hits;
-    cosine is the raw similarity to 4 decimals, or None if the entry has no embedding."""
+    cosine is the raw similarity to 4 decimals, or None if the entry has no embedding;
+    word_match is true if the full-text search found it (it has every word of the query)."""
 
     entry: Entry
     score: float
     cosine: float | None
+    word_match: bool = False
 
 
 class SearchResults(NamedTuple):
-    """Search results, plus what the min_cosine gate removed from the candidates.
+    """Search results, best first.
 
-    removed_word_matches is how many of the removed ones matched the query's words."""
+    best_cosine is the highest cosine among all the candidates the search ranked,
+    including those past the limit; None if none has one. any_word_match is true if
+    any candidate, past the limit included, is a word match."""
 
     hits: list[SearchHit]
-    removed: int
-    best_removed: float | None
-    removed_word_matches: int
+    best_cosine: float | None = None
+    any_word_match: bool = False
 
 
 @runtime_checkable
@@ -392,14 +395,12 @@ class Store(Protocol):
         since: datetime | None = None,
         until: datetime | None = None,
         limit: int = 10,
-        min_cosine: float | None = None,
         ids: list[str] | None = None,
     ) -> SearchResults:
-        """Hybrid search: vector + FTS fused via RRF, with an optional relevance gate.
+        """Hybrid search: vector + FTS fused via RRF.
 
         embedding: None searches by words only, so no hit has a cosine.
         query_language: regconfig for query_text; None uses each entry's own language.
-        min_cosine: drop hits whose cosine (to 4 decimals) is below it or unknown.
         ids: search only these entries.
         Returns up to limit hits, even when only one of the two branches finds them.
         """
@@ -420,7 +421,7 @@ class Store(Protocol):
         limit: int = 10,
         ids: list[str] | None = None,
     ) -> list[tuple[Entry, float]]:
-        """hybrid_search without the gate. Returns (entry, score) pairs."""
+        """hybrid_search, as (entry, score) pairs."""
         ...
 
     def get_referencing_entries(self, owner_id: str, entry_id: str) -> list[Entry]:
