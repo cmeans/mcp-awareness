@@ -41,9 +41,13 @@ class SearchHit(NamedTuple):
 
 
 class SearchResults(NamedTuple):
-    """Search results, best first."""
+    """Search results, best first.
+
+    best_cosine is the highest cosine among all the candidates the search ranked,
+    including those past the limit; None if none has one."""
 
     hits: list[SearchHit]
+    best_cosine: float | None = None
 
 
 @runtime_checkable
@@ -413,7 +417,7 @@ class Store(Protocol):
         limit: int = 10,
         ids: list[str] | None = None,
     ) -> list[tuple[Entry, float]]:
-        """hybrid_search without the gate. Returns (entry, score) pairs."""
+        """hybrid_search, as (entry, score) pairs."""
         ...
 
     def get_referencing_entries(self, owner_id: str, entry_id: str) -> list[Entry]:

@@ -33,7 +33,9 @@
     12: limit
    Each hit carries its raw cosine, whichever branch found it; it's NULL if the
    entry has no embedding for the model.  It's rounded here, so the score a
-   caller sees is the one a relevance cutoff is compared with.
+   caller sees is the one a relevance cutoff is compared with.  best_cosine is
+   the highest cosine among all the candidates, not only the rows returned, so a
+   caller can tell whether any reached a cutoff past the limit.
 */
 WITH vector_hits AS (
   SELECT id, ROW_NUMBER() OVER (ORDER BY distance) AS rnk
@@ -73,7 +75,7 @@ scored AS (
            AS cosine
   FROM fused f LEFT JOIN embeddings emb ON emb.entry_id = f.id AND emb.model = %s
 )
-SELECT e.*, c.score AS similarity, c.cosine
+SELECT e.*, c.score AS similarity, c.cosine, MAX(c.cosine) OVER () AS best_cosine
 FROM scored c JOIN entries e ON e.id = c.id
 ORDER BY c.score DESC
 LIMIT %s

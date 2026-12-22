@@ -1537,7 +1537,8 @@ class PostgresStore:
             cur.execute(query, tuple(ordered_params))
             rows = cur.fetchall()
         return SearchResults(
-            [SearchHit(self._row_to_entry(r), float(r["similarity"]), r["cosine"]) for r in rows]
+            [SearchHit(self._row_to_entry(r), float(r["similarity"]), r["cosine"]) for r in rows],
+            rows[0]["best_cosine"] if rows else None,
         )
 
     def semantic_search(
@@ -1555,7 +1556,7 @@ class PostgresStore:
         limit: int = 10,
         ids: list[str] | None = None,
     ) -> list[tuple[Entry, float]]:
-        """hybrid_search without the gate, as (entry, rrf_score) pairs."""
+        """hybrid_search, as (entry, rrf_score) pairs."""
         results = self.hybrid_search(
             owner_id,
             embedding,

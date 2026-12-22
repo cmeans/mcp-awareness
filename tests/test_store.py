@@ -2646,10 +2646,21 @@ class TestHybridRetrieval:
 
     def test_weak_hits_come_back(self, store):
         """Nothing is dropped for a low cosine; an empty store returns no hits."""
-        assert self._hybrid(store) == ([],)
+        assert self._hybrid(store) == ([], None)
         self._add_at(store, "weak", 0.0)
         self._add_at(store, "opposite", -0.9)
         assert len(self._hybrid(store).hits) == 2
+
+    def test_best_cosine_covers_hits_past_the_limit(self, store):
+        """best_cosine is the best of every candidate, even one ranked past the limit."""
+        for i in range(3):
+            self._add_at(store, f"sensor reading {i}", 0.1)
+        self._add_at(store, "basement storage unit", 0.9)
+        results = self._hybrid(store, "sensor", limit=2)
+        assert [h.cosine for h in results.hits] == [0.1, 0.1]
+        assert results.best_cosine == pytest.approx(0.9, abs=1e-5)
+        text_only = store.hybrid_search(TEST_OWNER, embedding=None, model="m", query_text="sensor")
+        assert text_only.best_cosine is None
 
     def test_zero_vector_has_no_cosine(self, store):
         """A zero vector's cosine is undefined: reported as None."""

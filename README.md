@@ -381,7 +381,7 @@ If you believe you've found a security issue in `mcp-awareness`, please do **not
 
 ### Hybrid search
 - `search` tool — hybrid vector + full-text search fused via Reciprocal Rank Fusion (RRF, k=60). Finds entries by meaning *and* by exact terms — long documents are rescued by lexical matches, rare identifiers are found by FTS, semantic queries still use vector similarity. A relevance cutoff, if set, marks results from both
-- Optional relevance cutoff, per search (`min_similarity`) or for the whole server, with each result's raw `cosine_similarity`: results below it are marked, and the reply says when none reached it
+- Optional relevance cutoff, per search (`min_similarity`) or for the whole server, with each result's raw `cosine_similarity`: results below it are marked, and the reply says when no result the search ranked reached it
 - `semantic_search` — deprecated alias for `search`, will be removed in a future release
 - `backfill_embeddings` tool — embed pre-existing entries and re-embed stale ones
 - `hint` parameter on `get_knowledge` — re-rank each page of tag-filtered results by hybrid similarity

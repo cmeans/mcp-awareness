@@ -380,7 +380,10 @@ search(query="NAS server basement", mode="list", limit=5, min_similarity=0.625)
 - **To turn it off** for one search, pass `min_similarity=0`.
 - With a cutoff, the reply has a `relevance` object: the cutoff
   (`min_similarity`), how many results on the page are `below_cutoff`, and
-  `none_reached`, true when none of them reached it.
+  `none_reached`, true when no result the search ranked reached it, on the
+  page or past it. A result that reaches the cutoff can rank below weaker
+  word matches: if `none_reached` is false but every result on the page is
+  marked, raise `limit`.
 - `none_reached` means the results are probably unrelated, not certainly.
   Right answers can score below the cutoff, especially queries in another
   language than the entry and searches for one or two rare words. Read the
@@ -390,10 +393,11 @@ search(query="NAS server basement", mode="list", limit=5, min_similarity=0.625)
 
 The cutoff marks results instead of dropping them because no single value
 separates right answers from unrelated ones. On a store of about 8,900
-entries, the right answers to 93 questions in five languages scored as low
-as 0.591, and the best results of 60 searches for things that weren't
-stored scored as high as 0.682. Any value between them either misses
-unrelated results or would have dropped right ones.
+entries with an embedding (a later copy of the store in the table below),
+the right answers to 93 questions in five languages scored as low as 0.591,
+and the best results of 60 searches for things that weren't stored scored
+as high as 0.682. Any value between them either misses unrelated results
+or would have dropped right ones.
 
 #### Choosing a cutoff
 
@@ -410,7 +414,7 @@ embedding has no score.
    `cosine_similarity` among the entries that answer it. For the others,
    note the highest of all. Results are sorted by `similarity`, so the
    highest `cosine_similarity` can be far down the list. A limit of 100
-   covers every candidate.
+   covers the candidates that matter.
 3. Pick a value between the two groups. They often overlap, so decide
    which matters more: a lower cutoff marks fewer real matches, and a
    higher one marks more of the unrelated ones.

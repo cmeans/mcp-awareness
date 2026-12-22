@@ -3983,6 +3983,32 @@ class TestSemanticSearchTool:
         assert page["relevance"] == self._relevance(0, False)
 
     @pytest.mark.anyio
+    async def test_search_cutoff_none_reached_looks_past_the_page(self, monkeypatch) -> None:
+        """A result above the cutoff ranked past the page keeps none_reached false."""
+        monkeypatch.setattr(server_mod, "_embedding_provider", self._mock_provider())
+        s = _store()
+        for i in range(3):
+            entry = Entry(
+                id=make_id(),
+                type=EntryType.NOTE,
+                source="gate-test",
+                tags=["gate-test"],
+                created=now_utc(),
+                expires=None,
+                data={"description": f"sensor reading {i}"},
+            )
+            s.add(TEST_OWNER, entry)
+            vec = [0.0] * 768
+            vec[0], vec[1] = 0.1, (1 - 0.1**2) ** 0.5
+            s.upsert_embedding(TEST_OWNER, entry.id, "mock", 768, "h", vec)
+        self._add_scored([0.9])
+        page = json.loads(
+            await server_mod.search(query="sensor", min_similarity=0.5, limit=2, mode="list")
+        )
+        assert self._marks(page) == [True, True]
+        assert page["relevance"] == self._relevance(2, False)
+
+    @pytest.mark.anyio
     @pytest.mark.parametrize("cosine", [0.45, 0.49996, 0.7, 0.95])
     async def test_search_cutoff_at_a_shown_score(self, monkeypatch, cosine) -> None:
         """A score a result was shown with, passed back as the cutoff, doesn't mark it."""

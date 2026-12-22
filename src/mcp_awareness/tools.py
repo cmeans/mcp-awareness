@@ -1754,10 +1754,13 @@ async def search(
     'below_cutoff': true. Omit it to use the server's own cutoff, if it has one;
     pass 0 for none. With a cutoff, the reply has a 'relevance' object: the cutoff
     (min_similarity), below_cutoff (how many results on this page are below it) and
-    none_reached (true when none reached it). Results below the cutoff are often
-    unrelated, but not always: matches in another language, or on one or two rare
-    words, often score below it. So when none_reached is true, read the results before
-    saying there is no record, and use any that answer the question."""
+    none_reached (true when no candidate the search ranked reached it, on this page or
+    past it). A result that reaches the cutoff can rank below weaker word matches, so
+    when below_cutoff is high but none_reached is false, raise the limit. Results
+    below the cutoff are often unrelated, but not always: matches in another
+    language, or on one or two rare words, often score below it. So when
+    none_reached is true, read the results before saying there is no record, and
+    use any that answer the question."""
     from .language import iso_to_regconfig
 
     limit = max(1, min(limit, 100))
@@ -1819,7 +1822,7 @@ async def search(
         page["relevance"] = {
             "min_similarity": cutoff,
             "below_cutoff": below,
-            "none_reached": below == len(page["entries"]),
+            "none_reached": results.best_cosine is None or results.best_cosine < cutoff,
         }
     if embedding is None:
         if not configured:
