@@ -5009,8 +5009,7 @@ class TestSlowProvider:
     ) -> None:
         """The search only ends once another coroutine has run while it waits."""
         started, other_ran = threading.Event(), threading.Event()
-        method = "hybrid_search" if tool == "search" else "semantic_search"
-        real = getattr(server_mod.store, method)
+        real = server_mod.store.hybrid_search
         waited: list[bool] = []
 
         def waiting_search(*args: Any, **kwargs: Any) -> Any:
@@ -5024,7 +5023,7 @@ class TestSlowProvider:
             other_ran.set()
 
         self._add_note()
-        monkeypatch.setattr(server_mod.store, method, waiting_search)
+        monkeypatch.setattr(server_mod.store, "hybrid_search", waiting_search)
         text = {"query": "note"} if tool == "search" else {"hint": "note"}
         await asyncio.wait_for(
             asyncio.gather(getattr(server_mod, tool)(**text), other_request()), timeout=20
@@ -5175,8 +5174,23 @@ class TestBackfillEmbeddings:
         monkeypatch.setattr(server_mod, "_embedding_provider", NullEmbedding())
         with pytest.raises(ToolError) as exc_info:
             await server_mod.backfill_embeddings()
-        body = _parse_tool_error(exc_info)
-        assert body["error"]["code"] == "unavailable"
+        error = _parse_tool_error(exc_info)["error"]
+        assert error["code"] == "unavailable"
+        assert "Set AWARENESS_EMBEDDING_PROVIDER" in error["message"]
+        assert error["retryable"] is False
+
+    @pytest.mark.anyio
+    async def test_provider_down_is_not_reported_as_unset(self, monkeypatch) -> None:
+        """A provider that's down isn't reported as one that was never set (#477)."""
+        provider = _FakeProvider()
+        provider.up = False
+        monkeypatch.setattr(server_mod, "_embedding_provider", provider)
+        with pytest.raises(ToolError) as exc_info:
+            await server_mod.backfill_embeddings()
+        down = _parse_tool_error(exc_info)["error"]
+        assert "can't be reached or doesn't have the model 'mock'" in down["message"]
+        assert "AWARENESS_EMBEDDING_PROVIDER" not in down["message"]
+        assert down["retryable"] is True
 
     @pytest.mark.anyio
     async def test_backfill_creates_embeddings(self, monkeypatch) -> None:
@@ -5415,10 +5429,49 @@ class TestGetKnowledgeHint:
         entries = page["entries"]
         assert len(entries) == 10
         assert all("similarity" in e for e in entries)
+        # similarity is the same on every page; the cosine tells the pages apart (#479).
+        cosines = [e["cosine_similarity"] for e in entries]
+        assert cosines == (
+            [0.15, 0.149, 0.148, 0.147, 0.146, 0.145, 0.144, 0.143, 0.142, 0.141]
+            if offset == 0
+            else [0.9] * 10
+        )
         if offset == 0:
             # Ranked by the hint, not by recency: the oldest of the 10 is closest.
             assert [e["id"] for e in entries] == far
             assert page["has_more"] is True
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize("mode", [None, "list"])
+    async def test_hint_scores_without_an_embedding(self, monkeypatch, mode) -> None:
+        """A word match with no embedding is ranked but has no cosine; no match, no score."""
+        monkeypatch.setattr(server_mod, "_embedding_provider", _FakeProvider())
+        s = _store()
+        texts = ("zebra crossing", "disk health", "an embedded note")
+        ids = [make_id() for _ in texts]
+        for entry_id, text in zip(ids, texts, strict=True):
+            s.add(
+                TEST_OWNER,
+                Entry(
+                    id=entry_id,
+                    type=EntryType.NOTE,
+                    source="hint-none",
+                    tags=["hint-none"],
+                    created=now_utc(),
+                    expires=None,
+                    data={"description": text},
+                ),
+            )
+        s.upsert_embedding(TEST_OWNER, ids[2], "mock", 768, "h", [1.0] + [0.0] * 767)
+        entries = json.loads(
+            await server_mod.get_knowledge(tags=["hint-none"], hint="zebra", mode=mode)
+        )["entries"]
+        found = {e["id"]: e for e in entries}
+        assert "similarity" in found[ids[0]]
+        assert "cosine_similarity" not in found[ids[0]]
+        assert found[ids[2]]["cosine_similarity"] == 1.0
+        assert entries[-1]["id"] == ids[1]
+        assert not {"similarity", "cosine_similarity"} & found[ids[1]].keys()
 
     @pytest.mark.anyio
     async def test_hint_without_provider_falls_back(self) -> None:
