@@ -12,8 +12,8 @@ set -euo pipefail
 # For a stable URL, see the Deployment Guide in the repo.
 # ─────────────────────────────────────────────────────────────────────────────
 
-# The image the Compose file runs. The file is downloaded from the same release as
-# this image: main's can need things the released image doesn't have yet.
+# The image to run. The Compose file is downloaded from the same release as this
+# image, because main's can need things the released image doesn't have yet.
 IMAGE="ghcr.io/cmeans/mcp-awareness:latest"
 REPO_RAW="https://raw.githubusercontent.com/cmeans/mcp-awareness"
 DEFAULT_DIR="$HOME/mcp-awareness-demo"
@@ -39,16 +39,22 @@ warn() { printf "${YELLOW}!${RESET} %s\n" "$1"; }
 
 # Read an answer into REPLY. With 'curl … | bash', stdin is this script (it has no
 # file), so read from the terminal. With no terminal either, the answer is empty.
+# Ctrl-D at the terminal cancels.
 SCRIPT_FILE="${BASH_SOURCE[0]:-}"
 ask() {
   REPLY=""
   if [ -n "$SCRIPT_FILE" ]; then
-    read -r REPLY || true
+    read -r REPLY || [ ! -t 0 ] || cancel
   elif { : </dev/tty; } 2>/dev/null; then
-    read -r REPLY </dev/tty || true
+    read -r REPLY </dev/tty || cancel
   else
     echo ""
   fi
+}
+cancel() {
+  echo ""
+  echo "Cancelled."
+  exit 1
 }
 
 # ── Parse arguments ──────────────────────────────────────────────────────────
@@ -200,10 +206,13 @@ INSTALL_DIR="${INSTALL_DIR/#\~/$HOME}"
 
 if [ -f "$INSTALL_DIR/docker-compose-demo.yaml" ]; then
   warn "A docker-compose-demo.yaml already exists in $INSTALL_DIR"
-  printf "Overwrite it? [y/N]: "
+  echo "  Replacing it gives you the current version. Your data is kept, but any changes"
+  echo "  you made to the file are lost."
+  printf "Replace it? [y/N]: "
   ask
   if [[ ! "$REPLY" =~ ^[Yy] ]]; then
-    echo "Cancelled."
+    echo "Cancelled. To start what's already installed:"
+    echo "  docker compose -f $INSTALL_DIR/docker-compose-demo.yaml up -d"
     exit 0
   fi
 fi
@@ -226,8 +235,11 @@ fi
 
 info "Downloading docker-compose-demo.yaml for version $VERSION..."
 COMPOSE_URL="$REPO_RAW/v$VERSION/docker-compose.demo.yaml"
-# Replace an existing file only once the new one is complete.
+# Name the version in the file instead of 'latest', so a later pull can't pair the file
+# with a newer image. Replace an existing file only once the new one is complete.
 if curl -sfL "$COMPOSE_URL" -o "$INSTALL_DIR/docker-compose-demo.yaml.new"; then
+  sed -i.bak "s#image: $IMAGE#image: ${IMAGE%:*}:$VERSION#" "$INSTALL_DIR/docker-compose-demo.yaml.new"
+  rm -f "$INSTALL_DIR/docker-compose-demo.yaml.new.bak"
   mv -f "$INSTALL_DIR/docker-compose-demo.yaml.new" "$INSTALL_DIR/docker-compose-demo.yaml"
   ok "Downloaded compose file"
 else
