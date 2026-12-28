@@ -287,7 +287,7 @@ docker run --rm --network mcp-awareness_default -v "$(pwd)":/app -w /app -e UV_P
 
 The script's first run (2026-03-27: P50 under 4 ms from 500 to 10K entries) predates 0.19.0, whose `search` compares the query with every entry instead of using an approximate index that missed the closest ones ([#426](https://github.com/cmeans/mcp-awareness/issues/426)). See the [benchmark script](benchmarks/semantic_search_bench.py) for configuration and methodology.
 
-[Search quality and speed](docs/search-performance.md) compares 0.19.0 with 0.18.4 on a real store. In short, search finds more, but a single search takes about twice as long, and slows down as the store grows.
+[Search quality and speed](docs/search-performance.md) compares 0.19.0 with 0.18.4 on a real store. In short, search finds more, but a single search takes longer, about twice as long in our main test, and slows down as the store grows.
 
 ## Tools
 
