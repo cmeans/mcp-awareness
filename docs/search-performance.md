@@ -4,9 +4,9 @@
 What to expect from `search`: how often it finds the right entry, how long it
 takes, and what its limits are. The numbers compare 0.19.0 with 0.18.4.
 
-**In short:** 0.19.0 finds more of what you stored, and other requests wait
-much less while it searches. In exchange, a single search takes longer, and that
-time grows with your store.
+**In short:** 0.19.0 finds more of what you stored. In exchange, a single search
+takes about twice as long, and that time grows with your store. Several searches
+at once finish sooner than before if the database has 2 CPUs.
 
 Finding entries by meaning needs an embedding provider, which is off by default:
 see [Enable semantic search](deployment-guide.md#optional-enable-semantic-search).
@@ -37,33 +37,27 @@ Why it's better:
 
 ## Speed
 
-Median times, with the database limited to 2 CPUs and 50 ms allowed for the
-embedding provider to process the query:
-
-| | 0.18.4 | 0.19.0 |
-|---|---|---|
-| One search | 77 ms | 139 ms |
-| Ten searches at once: wait for each | 436 ms | 348 ms |
-| Ten searches at once: how long the server's other requests wait | 778 ms | 78 ms |
-
-One search is slower because of the comparison with every entry. With 2 CPUs,
-0.19.0 makes up for that when several searches arrive at once, by running up to
-four side by side.
-
-**With less CPU, several searches at once are slower than in 0.18.4.** The
-second test used the Compose files' Postgres settings, and changed only the CPU
-limit. Each cell shows 0.18.4 → 0.19.0:
+Typical times through the server, with `docker-compose.yaml`'s limits and 50 ms
+allowed for the embedding provider to process the query. Only the database's CPU
+limit changes. Each cell shows 0.18.4 → 0.19.0:
 
 | Postgres CPU limit | One search | Ten at once: wait for each | Ten at once: how long other requests wait |
 |---|---|---|---|
-| 2 (the default) | 68 → 161 ms | 376 → 379 ms | 666 → 102 ms |
-| 1 | 70 → 167 ms | 379 → 754 ms | 676 → 197 ms |
-| 0.5 (the default before 0.19.0) | 66 → 202 ms | 364 → 1,584 ms | 651 → 423 ms |
+| 2 (the default) | 72 → 149 ms | 637 → 441 ms | 151 → 67 ms |
+| 1 | 73 → 146 ms | 625 → 803 ms | 134 → 181 ms |
+| 0.5 (the default before 0.19.0) | 71 → 193 ms | 627 → 1,420 ms | 138 → 240 ms |
 
-Compose files from before 0.19.0 still have the 0.5 limit, so update yours when
-you upgrade. `AWARENESS_PG_CPUS` changes it: see the
-[README](../README.md#docker-compose). If Docker has only one CPU, set it to `1`
-first, or Postgres won't start.
+- **One search takes longer** because of the comparison with every entry.
+- **Several at once are faster with 2 CPUs**, because 0.19.0 runs up to four side
+  by side. With less, they're slower than in 0.18.4.
+- **How long other requests wait varies a lot.** With 2 CPUs it was between 51
+  and 186 ms on 0.19.0, over all our runs.
+
+**Update your Compose file when you upgrade.** Before 0.19.0, it gave Postgres
+half a CPU, and the server a tenth of a CPU and 64 MB of memory, which is too
+little for either version. `AWARENESS_PG_CPUS` changes the limit for Postgres: see
+the [README](../README.md#docker-compose). If Docker has only one CPU, set it to
+`1` first, or Postgres won't start.
 
 ## Limits to know about
 
@@ -72,7 +66,11 @@ first, or Postgres won't start.
   usually makes a search faster. `get_knowledge` with `hint` compares only the
   entries on the page you ask for, so it doesn't slow down this way.
 - **It depends on the database's CPU**, as the table above shows. If searches
-  feel slow, give Postgres more.
+  feel slow, check with `docker stats` which container is at its limit.
+- **Searching takes more memory than before.** With ten searches running all the
+  time, the server leveled off at about 270 to 340 MB, against about 105 MB for
+  0.18.4. Many clients asking for large pages of large entries can need more
+  ([#561](https://github.com/cmeans/mcp-awareness/issues/561)).
 - **A very large store may need another approach.** These tests stop at about
   10,000 entries.
 - **When it can search by meaning, `search` returns something even when nothing
@@ -89,8 +87,8 @@ first, or Postgres won't start.
   stayed about the same (45% and 42.5%).
 - **Some searches still miss.** Keyword searches had no right answer in the top
   10 for 28 of 160.
-- **Other requests can still wait briefly**, mostly while the server records
-  which entries were read
+- **Other requests can still wait briefly** while searches run, partly because
+  the server records which entries were read
   ([#552](https://github.com/cmeans/mcp-awareness/issues/552)).
 
 ## How this was measured
@@ -102,16 +100,16 @@ first, or Postgres won't start.
   containing those words; and 60 questions about things that aren't stored.
 - **Blind test:** run separately, on 2026-12-21, with an earlier build of 0.19.0
   and a copy of the same store. Its 32 searches aren't among the ones above.
-  They were written before seeing any results, and graded without knowing which
-  version each result came from.
+  Results were graded without knowing which version they came from.
 - **Embedding model:** the default, `granite-embedding:278m`. Another model
   gives other results and needs its own cutoff.
-- **Setup:** measured on 2026-12-28 on a workstation. The query embeddings were
-  made ahead of time, and a fixed 50 ms stood in for the provider in the speed
-  tests. The database role differed: row-level security applied to it in the
-  first speed test and in the test of which entries are found. The Compose files'
-  own role, used in the second speed test, bypasses it.
-- **Runs:** the 0.5 CPU row averages two runs. The other rows are one run each.
+- **Finding the right entry:** measured on 2026-12-28 on a workstation, with query
+  embeddings made ahead of time.
+- **Speed:** measured the same day over HTTP, with both versions' server images
+  limited to 0.5 CPU and 512 MB, and Postgres to 256 MB. A stand-in for the
+  embedding provider took a fixed 50 ms. Each figure is the middle one of three
+  runs. The Compose files' database role bypasses row-level security, so times
+  can differ where it applies.
 - **Versions:** 0.18.4, and 0.19.0's code just before its release.
 
 To time the search query on your own hardware, with made-up entries, see

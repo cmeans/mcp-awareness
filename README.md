@@ -258,7 +258,7 @@ See the [Auth Setup Guide](docs/auth-setup.md) for complete configuration instru
 |----------|---------|-------------|
 | `POSTGRES_PASSWORD` | `awareness-dev` | Postgres password. Change for any non-demo deployment. |
 | `AWARENESS_PG_DATA` | `~/awareness-pg` | Host path for Postgres data volume. |
-| `AWARENESS_PG_CPUS` | `2.0` | The most CPUs Postgres may use in the Compose files. Lower values slow down `search`, most of all several at once: with about 9,600 entries, ten at once took about 0.4 s each with 2 CPUs, 0.8 s with 1 and 1.6 s with 0.5. If Docker has only one CPU, set it to `1`, or Postgres won't start; `docker info --format '{{.NCPU}}'` shows how many it has (on Docker Desktop, that's its own CPU setting). |
+| `AWARENESS_PG_CPUS` | `2.0` | The most CPUs Postgres may use in the Compose files. Lower values slow down `search`, most of all several at once: with about 9,600 entries, ten at once took about 0.4 s each with 2 CPUs, 0.8 s with 1 and 1.4 s with 0.5. If Docker has only one CPU, set it to `1`, or Postgres won't start; `docker info --format '{{.NCPU}}'` shows how many it has (on Docker Desktop, that's its own CPU setting). |
 | `AWARENESS_OLLAMA_DATA` | `~/awareness-ollama` | Host path for Ollama model cache volume. |
 | `CLOUDFLARED_CONFIG` | `~/.cloudflared` | Path to cloudflared config directory (named tunnel). |
 | `CLOUDFLARED_CREDS` | _(required for named tunnel)_ | Path to tunnel credentials JSON file. |
@@ -287,7 +287,7 @@ docker run --rm --network mcp-awareness_default -v "$(pwd)":/app -w /app -e UV_P
 
 The script's first run (2026-03-27: P50 under 4 ms from 500 to 10K entries) predates 0.19.0, whose `search` compares the query with every entry instead of using an approximate index that missed the closest ones ([#426](https://github.com/cmeans/mcp-awareness/issues/426)). See the [benchmark script](benchmarks/semantic_search_bench.py) for configuration and methodology.
 
-[Search quality and speed](docs/search-performance.md) compares 0.19.0 with 0.18.4 on a real store. In short, search finds more and holds up other requests much less, but a single search takes longer and slows down as the store grows.
+[Search quality and speed](docs/search-performance.md) compares 0.19.0 with 0.18.4 on a real store. In short, search finds more, but a single search takes about twice as long, and slows down as the store grows.
 
 ## Tools
 
