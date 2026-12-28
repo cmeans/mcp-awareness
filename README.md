@@ -282,7 +282,9 @@ mypy src/mcp_awareness/    # type check
 docker compose exec mcp-awareness python benchmarks/semantic_search_bench.py
 ```
 
-`search` scans embeddings exactly rather than using the HNSW index, which missed the closest entries ([#426](https://github.com/cmeans/mcp-awareness/issues/426)). On a live store of about 9,200 entries (2026-12-19), the hybrid query's median time on the database server went from about 15 ms to 50-70 ms. It grows roughly in line with the number of embeddings that pass the filters, so a `source` or tag filter usually makes a search faster. The scan is limited by CPU, so it's slower under the 0.5-CPU Postgres limit in `docker-compose.yaml`, especially with several searches at once. `get_knowledge`'s `hint` compares the query only with the entries on the requested page, so its cost doesn't grow with the store ([#428](https://github.com/cmeans/mcp-awareness/issues/428)). A much larger store may need an approximate index again, with its recall measured. The script's initial run (2026-03-27: P50 under 4 ms from 500 to 10K entries, about 100 ms at 10 concurrent workers because of the connection pool size) predates that change. See the [benchmark script](benchmarks/semantic_search_bench.py) for configuration and methodology.
+The script's first run (2026-03-27: P50 under 4 ms from 500 to 10K entries) predates 0.19.0, whose `search` compares the query with every entry instead of using an approximate index that missed the closest ones ([#426](https://github.com/cmeans/mcp-awareness/issues/426)). See the [benchmark script](benchmarks/semantic_search_bench.py) for configuration and methodology.
+
+[Search quality and speed](docs/search-performance.md) compares 0.19.0 with 0.18.4 on a real store. In short, search finds more and no longer freezes the server, but a single search takes longer and slows down as the store grows.
 
 ## Tools
 
@@ -477,6 +479,7 @@ Read the full vision: **[What Knowledge Becomes When It's Ambient](docs/vision.m
 - [Collation Layer](docs/collation-layer.md) — briefing resource, token optimization, escalation logic
 - [Data Dictionary](docs/data-dictionary.md) — database schema, entry types, data field structures, lifecycle rules
 - [Schema + Record Guide](docs/schema-record-guide.md) — how to define typed data contracts with JSON Schema, with worked examples (music collection, reading list, recipes, home inventory, subscriptions, edge manifests, tag taxonomy)
+- [Search quality and speed](docs/search-performance.md) — how often search finds the right entry, how long it takes, and its limits, measured against 0.18.4
 - [Language Support Guide](docs/language-guide.md) — per-entry language detection, language-specific FTS stemming, supported languages, querying by language, unsupported-language alerts, deployment notes
 - [Memory Prompts](docs/memory-prompts.md) — how to configure your AI to use awareness (platform memory, global CLAUDE.md, project CLAUDE.md)
 - [Changelog](CHANGELOG.md) — version history
