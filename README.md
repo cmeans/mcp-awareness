@@ -407,7 +407,7 @@ If you believe you've found a security issue in `mcp-awareness`, please do **not
 
 ### Infrastructure
 - PostgreSQL 17 with pgvector, GIN-indexed tag queries, exact vector search, GIN-indexed tsvector for full-text search, Debezium CDC-ready
-- Connection pooling (psycopg_pool, min 2 / max 5) with automatic health checks and reconnection
+- Connection pooling (psycopg_pool, min 2 / max 10) with automatic health checks and reconnection
 - List mode and since/until/created_after/created_before filters for lightweight queries
 - Storage abstraction: `Store` protocol — backends are swappable without changing server or collator logic
 - Alembic migration framework (version-tracked, raw SQL, auto-runs on Docker startup)

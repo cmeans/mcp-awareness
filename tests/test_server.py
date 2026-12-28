@@ -5003,6 +5003,35 @@ class TestSlowProvider:
         assert "already running" in str(other)
 
     @pytest.mark.anyio
+    @pytest.mark.parametrize("tool", ["search", "get_knowledge"])
+    async def test_a_search_does_not_block_other_requests(
+        self, provider, monkeypatch, tool
+    ) -> None:
+        """The search only ends once another coroutine has run while it waits."""
+        started, other_ran = threading.Event(), threading.Event()
+        method = "hybrid_search" if tool == "search" else "semantic_search"
+        real = getattr(server_mod.store, method)
+        waited: list[bool] = []
+
+        def waiting_search(*args: Any, **kwargs: Any) -> Any:
+            started.set()
+            waited.append(other_ran.wait(timeout=5))
+            return real(*args, **kwargs)
+
+        async def other_request() -> None:
+            while not started.is_set():
+                await asyncio.sleep(0.01)
+            other_ran.set()
+
+        self._add_note()
+        monkeypatch.setattr(server_mod.store, method, waiting_search)
+        text = {"query": "note"} if tool == "search" else {"hint": "note"}
+        await asyncio.wait_for(
+            asyncio.gather(getattr(server_mod, tool)(**text), other_request()), timeout=20
+        )
+        assert waited == [True]
+
+    @pytest.mark.anyio
     async def test_one_users_backfill_does_not_block_another(self, provider, monkeypatch) -> None:
         release = threading.Event()
         embed = provider.embed

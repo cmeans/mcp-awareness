@@ -30,13 +30,15 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import contextlib
+import functools
 import json
 import logging
 import math
 import threading
 import time
+from collections.abc import Callable
 from datetime import timedelta
-from typing import Any, NamedTuple, NoReturn
+from typing import Any, NamedTuple, NoReturn, TypeVar
 
 from . import server as _srv
 from .collator import PATTERN_CONDITIONS, WEEKDAYS, generate_briefing, valid_hour_range
@@ -311,7 +313,8 @@ async def get_knowledge(
                 # entries would match the hint better (#428). The extra row
                 # fetched for has_more belongs to the next page: it stays last.
                 page_entries, next_page = entries[:limit], entries[limit:]
-                scored = _srv.store.semantic_search(
+                scored = await _off_loop(
+                    _srv.store.semantic_search,
                     _srv._owner_id(),
                     embedding=hint_vec,
                     model=provider.model_name,
@@ -1635,6 +1638,9 @@ QUERY_EMBEDDING_RETRY = 30.0
 # which use the default executor.
 _query_pool = concurrent.futures.ThreadPoolExecutor(4, thread_name_prefix="query-embed")
 _backfill_pool = concurrent.futures.ThreadPoolExecutor(2, thread_name_prefix="backfill")
+_T = TypeVar("_T")
+# Fewer than the store's database connections, so searches can't use them all.
+_search_pool = concurrent.futures.ThreadPoolExecutor(4, thread_name_prefix="search")
 _backfills_running: set[str] = set()  # owners with a backfill running, under _index_lock
 BACKFILL_MAX_LIMIT = 500
 
@@ -1672,6 +1678,17 @@ def _embed_query_blocking(
 class _QueryEmbedding(NamedTuple):
     vector: list[float] | None
     timed_out: bool = False
+
+
+async def _off_loop(search: Callable[..., _T], *args: Any, **kwargs: Any) -> _T:
+    """Run a store search in a worker thread, so other requests don't wait for it.
+
+    A search compares the query with every embedding that passes its filters, which
+    takes long enough to notice when several run at once.
+    """
+    return await asyncio.get_running_loop().run_in_executor(
+        _search_pool, functools.partial(search, *args, **kwargs)
+    )
 
 
 async def _embed_query(provider: EmbeddingProvider, query: str) -> _QueryEmbedding:
@@ -1793,7 +1810,8 @@ async def search(
     if cutoff == 0 or embedding is None:
         # Without a query embedding no result has a score to compare.
         cutoff = None
-    results = _srv.store.hybrid_search(
+    results = await _off_loop(
+        _srv.store.hybrid_search,
         _srv._owner_id(),
         embedding=embedding,
         model=provider.model_name,
