@@ -76,10 +76,10 @@ you upgrade. `AWARENESS_PG_CPUS` changes it: see the
 - **When it can search by meaning, `search` returns something even when nothing
   fits**, unless no entry passes your filters. You can set a
   [relevance cutoff](language-guide.md#marking-weak-matches), which is off by
-  default, to mark weak results. It's a guide, not a guarantee: with the cutoff at 0.625,
-  search said that nothing reached it for 41 of 60 questions about things that
-  weren't stored. It also marked the right answer as weak for 2 of the 48
-  questions in other languages. It never drops a result.
+  default, to mark weak results. It's a guide, not a guarantee: with the cutoff
+  at 0.625, search said that nothing reached it for 41 of 60 questions about
+  things that weren't stored. It also marked the right answer as weak for 2 of
+  the 48 questions in other languages. It never drops a result.
 - **Some searches still miss.** Keyword searches had no right answer in the top
   10 for 28 of 160.
 - **Other requests can still wait briefly**, mostly while the server records
