@@ -65,6 +65,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The Docker image no longer includes pip**, whose bundled packages had known vulnerabilities. To add packages to an image built on this one, use `uv pip install --system`. ([#432](https://github.com/cmeans/mcp-awareness/pull/432))
 
 ### Maintenance
+- Bump python-development group: hypothesis 6.173.2→6.177.1, mypy 2.4.1→2.5.0, ruff 0.17.7→0.17.8 (#546)
+- Bump docker-compose group: ollama/ollama 0.40.22→0.40.25 (#545)
 - Bump github-actions group: actions/create-github-app-token 3.4.0→3.5.0 (#544)
 - Bump docker-compose group: ollama/ollama 0.23.0→0.40.22 (#486)
 - The integration tests pick a free port on the loopback interface instead of all interfaces (CodeQL alert #10), and close each server's database pool before starting the next, which removes an occasional 5-second stall that timed out a request. ([#500](https://github.com/cmeans/mcp-awareness/pull/500))
