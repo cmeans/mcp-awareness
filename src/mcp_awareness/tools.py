@@ -238,7 +238,9 @@ async def get_knowledge(
     the 10 newest finance entries, with the page's retirement-related ones first.
     With hint, 'similarity' only gives the order within one page: don't compare it
     between pages. 'cosine_similarity' says how close the meaning is (1 = same) and
-    can be compared; it's missing if the entry has no embedding yet.
+    can be compared; it's missing if the entry has no embedding. If no entry has either
+    score, the hint wasn't applied (the embedding provider may be down) and the page
+    is in date order.
     mode: omit for full entries, 'list' for metadata only (id, type, source,
     description, tags, created, updated, read_count, last_read, plus short
     type-specific fields: goal/state for intentions, key/value/scope for
@@ -1775,7 +1777,7 @@ async def search(
     raise limit or narrow the search with filters.
     Scores: 'similarity' only ranks results within one search. 'cosine_similarity'
     says how close the meaning is (1 = same); it's missing if the entry has no
-    embedding yet or the reply is 'degraded'.
+    embedding or the reply is 'degraded'.
     min_similarity: relevance cutoff from 0 to 1. It drops nothing: each result whose
     cosine_similarity (not 'similarity') is below it gets
     'below_cutoff': true, unless it contains every word of the query (a word match
@@ -1921,8 +1923,8 @@ def _backfill(oid: str, limit: int) -> str:
     if not provider.is_available():
         _error_response(
             "unavailable",
-            "The embedding provider is configured, but it can't be reached or doesn't have "
-            f"the model '{provider.model_name}'. If it's only down for now, try again later.",
+            "The embedding provider is configured, but it isn't answering properly or doesn't "
+            f"have the model '{provider.model_name}'. If it's only down for now, try again later.",
             retryable=True,
         )
 

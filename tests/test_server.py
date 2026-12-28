@@ -5188,7 +5188,7 @@ class TestBackfillEmbeddings:
         with pytest.raises(ToolError) as exc_info:
             await server_mod.backfill_embeddings()
         down = _parse_tool_error(exc_info)["error"]
-        assert "can't be reached or doesn't have the model 'mock'" in down["message"]
+        assert "isn't answering properly or doesn't have the model 'mock'" in down["message"]
         assert "AWARENESS_EMBEDDING_PROVIDER" not in down["message"]
         assert down["retryable"] is True
 
@@ -5429,7 +5429,9 @@ class TestGetKnowledgeHint:
         entries = page["entries"]
         assert len(entries) == 10
         assert all("similarity" in e for e in entries)
-        # similarity is the same on every page; the cosine tells the pages apart (#479).
+        # With no word match, similarity is the same on both pages: it's the rank.
+        # The cosine tells the pages apart (#479).
+        assert [e["similarity"] for e in entries] == [round(1 / (61 + i), 4) for i in range(10)]
         cosines = [e["cosine_similarity"] for e in entries]
         assert cosines == (
             [0.15, 0.149, 0.148, 0.147, 0.146, 0.145, 0.144, 0.143, 0.142, 0.141]
