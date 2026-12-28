@@ -64,14 +64,9 @@ services:
       - ${CLOUDFLARED_CONFIG:-~/.cloudflared}/config.yml:/etc/cloudflared/config.yml:ro
       # Set CLOUDFLARED_CREDS to your tunnel credentials file path
       # (e.g., ~/.cloudflared/<tunnel-id>.json from 'cloudflared tunnel create').
-      # Without it, only this service fails to start, and the error names the
-      # path below.
-      - type: bind
-        source: ${CLOUDFLARED_CREDS:-/CLOUDFLARED_CREDS-is-not-set}
-        target: /etc/cloudflared/credentials.json
-        read_only: true
-        bind:
-          create_host_path: false
+      # Without it, the rest of the stack still runs, but this tunnel can't: its
+      # log says the credentials file contains invalid JSON.
+      - ${CLOUDFLARED_CREDS:-/dev/null}:/etc/cloudflared/credentials.json:ro
     depends_on:
       mcp-awareness:
         condition: service_healthy

@@ -256,7 +256,7 @@ See the [Auth Setup Guide](docs/auth-setup.md) for complete configuration instru
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `POSTGRES_PASSWORD` | `awareness-dev` | Postgres password. Change for any non-demo deployment. |
+| `POSTGRES_PASSWORD` | `awareness-dev` | Postgres password. Change for any non-demo deployment. If it contains `'` or `\`, set `AWARENESS_DATABASE_URL` yourself too. |
 | `AWARENESS_PG_DATA` | `~/awareness-pg` | Host path for Postgres data volume. |
 | `AWARENESS_PG_CPUS` | `2.0` | The most CPUs Postgres may use in the Compose files. Lower values slow down `search`, most of all several at once: with about 9,600 entries, ten at once took about 0.4 s each with 2 CPUs, 0.8 s with 1 and 1.6 s with 0.5. If Docker has only one CPU, set it to `1`, or Postgres won't start; `docker info --format '{{.NCPU}}'` shows how many it has (on Docker Desktop, that's its own CPU setting). |
 | `AWARENESS_OLLAMA_DATA` | `~/awareness-ollama` | Host path for Ollama model cache volume. |
