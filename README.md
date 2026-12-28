@@ -278,13 +278,15 @@ mypy src/mcp_awareness/    # type check
 
 `benchmarks/semantic_search_bench.py` measures semantic search latency across scale tiers (500–10K entries), filter combinations, and concurrency levels. It creates an isolated database, generates synthetic data, embeds via Ollama, and cleans up after itself.
 
+From a checkout, with the Compose stack running with its `embeddings` profile:
+
 ```bash
-docker compose exec mcp-awareness python benchmarks/semantic_search_bench.py
+docker run --rm --network mcp-awareness_default -v "$(pwd)":/app -w /app -e UV_PROJECT_ENVIRONMENT=/tmp/venv "ghcr.io/astral-sh/uv:$(bash scripts/uv-version.sh)-python3.13-trixie-slim" uv run --locked --extra dev python benchmarks/semantic_search_bench.py
 ```
 
 The script's first run (2026-03-27: P50 under 4 ms from 500 to 10K entries) predates 0.19.0, whose `search` compares the query with every entry instead of using an approximate index that missed the closest ones ([#426](https://github.com/cmeans/mcp-awareness/issues/426)). See the [benchmark script](benchmarks/semantic_search_bench.py) for configuration and methodology.
 
-[Search quality and speed](docs/search-performance.md) compares 0.19.0 with 0.18.4 on a real store. In short, search finds more and no longer freezes the server, but a single search takes longer and slows down as the store grows.
+[Search quality and speed](docs/search-performance.md) compares 0.19.0 with 0.18.4 on a real store. In short, search finds more and holds up other requests much less, but a single search takes longer and slows down as the store grows.
 
 ## Tools
 
