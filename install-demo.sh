@@ -12,7 +12,10 @@ set -euo pipefail
 # For a stable URL, see the Deployment Guide in the repo.
 # ─────────────────────────────────────────────────────────────────────────────
 
-COMPOSE_URL="https://raw.githubusercontent.com/cmeans/mcp-awareness/main/docker-compose.demo.yaml"
+# The image the Compose file runs. The file is downloaded from the same release as
+# this image: main's can need things the released image doesn't have yet.
+IMAGE="ghcr.io/cmeans/mcp-awareness:latest"
+REPO_RAW="https://raw.githubusercontent.com/cmeans/mcp-awareness"
 DEFAULT_DIR="$HOME/mcp-awareness-demo"
 INSTALL_DIR=""
 
@@ -33,6 +36,20 @@ ok()   { printf "${GREEN}✓${RESET} %s\n" "$1"; }
 fail() { printf "${RED}✗${RESET} %s\n" "$1"; }
 info() { printf "${BLUE}→${RESET} %s\n" "$1"; }
 warn() { printf "${YELLOW}!${RESET} %s\n" "$1"; }
+
+# Read an answer into REPLY. With 'curl … | bash', stdin is this script (it has no
+# file), so read from the terminal. With no terminal either, the answer is empty.
+SCRIPT_FILE="${BASH_SOURCE[0]:-}"
+ask() {
+  REPLY=""
+  if [ -n "$SCRIPT_FILE" ]; then
+    read -r REPLY || true
+  elif { : </dev/tty; } 2>/dev/null; then
+    read -r REPLY </dev/tty || true
+  else
+    echo ""
+  fi
+}
 
 # ── Parse arguments ──────────────────────────────────────────────────────────
 
@@ -174,8 +191,8 @@ echo ""
 
 if [ -z "$INSTALL_DIR" ]; then
   printf "Install location? [${BOLD}%s${RESET}]: " "$DEFAULT_DIR"
-  read -r INSTALL_DIR
-  INSTALL_DIR="${INSTALL_DIR:-$DEFAULT_DIR}"
+  ask
+  INSTALL_DIR="${REPLY:-$DEFAULT_DIR}"
 fi
 
 # Expand ~ if present
@@ -184,8 +201,8 @@ INSTALL_DIR="${INSTALL_DIR/#\~/$HOME}"
 if [ -f "$INSTALL_DIR/docker-compose-demo.yaml" ]; then
   warn "A docker-compose-demo.yaml already exists in $INSTALL_DIR"
   printf "Overwrite it? [y/N]: "
-  read -r OVERWRITE
-  if [[ ! "$OVERWRITE" =~ ^[Yy] ]]; then
+  ask
+  if [[ ! "$REPLY" =~ ^[Yy] ]]; then
     echo "Cancelled."
     exit 0
   fi
@@ -196,17 +213,28 @@ ok "Install directory: $INSTALL_DIR"
 
 # ── Download compose file ────────────────────────────────────────────────────
 
-if [ -f "$INSTALL_DIR/docker-compose-demo.yaml" ]; then
-  ok "Using existing docker-compose-demo.yaml"
+info "Downloading the Awareness image..."
+if ! docker pull "$IMAGE"; then
+  fail "Failed to download $IMAGE"
+  exit 1
+fi
+VERSION=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$IMAGE" || true)
+if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+  fail "Can't tell which version $IMAGE is (its version label is '$VERSION')."
+  exit 1
+fi
+
+info "Downloading docker-compose-demo.yaml for version $VERSION..."
+COMPOSE_URL="$REPO_RAW/v$VERSION/docker-compose.demo.yaml"
+# Replace an existing file only once the new one is complete.
+if curl -sfL "$COMPOSE_URL" -o "$INSTALL_DIR/docker-compose-demo.yaml.new"; then
+  mv -f "$INSTALL_DIR/docker-compose-demo.yaml.new" "$INSTALL_DIR/docker-compose-demo.yaml"
+  ok "Downloaded compose file"
 else
-  info "Downloading docker-compose-demo.yaml..."
-  if curl -sfL "$COMPOSE_URL" -o "$INSTALL_DIR/docker-compose-demo.yaml"; then
-    ok "Downloaded compose file"
-  else
-    fail "Failed to download compose file from:"
-    echo "  $COMPOSE_URL"
-    exit 1
-  fi
+  rm -f "$INSTALL_DIR/docker-compose-demo.yaml.new"
+  fail "Failed to download compose file from:"
+  echo "  $COMPOSE_URL"
+  exit 1
 fi
 
 # Docker won't start a container whose CPU limit is above the number of CPUs it has,
@@ -224,7 +252,7 @@ fi
 
 echo ""
 info "Starting services..."
-echo "  This pulls three Docker images on first run — it may take a minute or two."
+echo "  This pulls two more Docker images on first run — it may take a minute or two."
 echo ""
 
 if ! docker compose -f "$INSTALL_DIR/docker-compose-demo.yaml" up -d 2>&1; then
