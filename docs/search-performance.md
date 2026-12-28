@@ -66,7 +66,13 @@ the [README](../README.md#docker-compose). If Docker has only one CPU, set it to
   usually makes a search faster. `get_knowledge` with `hint` compares only the
   entries on the page you ask for, so it doesn't slow down this way.
 - **It depends on the database's CPU**, as the table above shows. If searches
-  feel slow, check with `docker stats` which container is at its limit.
+  feel slow, check with `docker stats` which container is at its limit. 100% there
+  is one CPU, so by default Postgres is at its limit at 200%, and the server at
+  50%.
+- **Postgres needs more memory as the store grows.** The Compose files give it
+  256 MB, which is enough for the roughly 10,000 entries tested here. In a test
+  with about 38,000 made-up entries it wasn't: searches read from disk every
+  time. Raise `memory` for Postgres in your Compose file if yours is that large.
 - **Searching takes more memory than before.** With ten searches running all the
   time, the server leveled off at about 270 to 340 MB, against about 105 MB for
   0.18.4. Many clients asking for large pages of large entries can need more
