@@ -22,7 +22,8 @@ and measures query latency across different filter combinations and
 concurrency levels. Uses a separate database to avoid polluting production.
 
 Usage (from the repo root, with the Compose stack and its embeddings profile
-running; the server image doesn't include this script):
+running, and the default POSTGRES_PASSWORD; the server image doesn't include
+this script):
     docker run --rm --network mcp-awareness_default \
       -v "$(pwd)":/app -w /app -e UV_PROJECT_ENVIRONMENT=/tmp/venv \
       "ghcr.io/astral-sh/uv:$(bash scripts/uv-version.sh)-python3.13-trixie-slim" \

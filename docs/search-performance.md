@@ -32,7 +32,8 @@ Why it's better:
 - **More kinds of entry can be found by meaning**, including intentions and
   preferences.
 - **If the embedding provider is down, search still answers**, matching by
-  words only, and says so.
+  words only, and says so. If the provider is slow, a search waits up to 10
+  seconds for it first.
 
 ## Speed
 
@@ -61,7 +62,8 @@ limit. Each cell shows 0.18.4 → 0.19.0:
 
 Compose files from before 0.19.0 still have the 0.5 limit, so update yours when
 you upgrade. `AWARENESS_PG_CPUS` changes it: see the
-[README](../README.md#docker-compose).
+[README](../README.md#docker-compose). If Docker has only one CPU, set it to `1`
+first, or Postgres won't start.
 
 ## Limits to know about
 
@@ -80,11 +82,11 @@ you upgrade. `AWARENESS_PG_CPUS` changes it: see the
   at 0.625, search said that nothing reached it for 41 of 60 questions about
   things that weren't stored. It also marked the right answer as weak for 2 of
   the 48 questions in other languages. It never drops a result.
-- **The right entry turns up more often, but the rest of the list isn't always
-  better.** In a blind test, each result in the top 5 got 2 points if it
-  answered the search, 1 if it was on topic and 0 if it was unrelated. Of the
-  most points possible, keyword searches went from 41% in 0.18.4 to 59%, but
-  everyday questions went from 45% to 42%.
+- **Everyday questions may not get better results overall.** In a small blind
+  test, each result in the top 5 got 2 points if it answered the search, 1 if it
+  was on topic and 0 if it was unrelated. Of the most points possible, 16
+  keyword searches went from 41% in 0.18.4 to 59%, but 16 everyday questions
+  stayed about the same (45% and 42.5%).
 - **Some searches still miss.** Keyword searches had no right answer in the top
   10 for 28 of 160.
 - **Other requests can still wait briefly**, mostly while the server records
@@ -98,8 +100,10 @@ you upgrade. `AWARENESS_PG_CPUS` changes it: see the
 - **Queries:** 45 questions in English and 48 in other languages, each with a
   known right answer; 160 keyword searches, whose right answers are the entries
   containing those words; and 60 questions about things that aren't stored.
-- **Blind test:** run separately, on 2026-12-21, on a copy of the same store.
-  Whoever graded the results didn't know which version they came from.
+- **Blind test:** run separately, on 2026-12-21, with an earlier build of 0.19.0
+  and a copy of the same store. Its 32 searches aren't among the ones above.
+  They were written before seeing any results, and graded without knowing which
+  version each result came from.
 - **Embedding model:** the default, `granite-embedding:278m`. Another model
   gives other results and needs its own cutoff.
 - **Setup:** measured on 2026-12-28 on a workstation. The query embeddings were

@@ -279,7 +279,7 @@ mypy src/mcp_awareness/    # type check
 
 `benchmarks/semantic_search_bench.py` measures semantic search latency across scale tiers (500–10K entries), filter combinations, and concurrency levels. It creates an isolated database, generates synthetic data, embeds via Ollama, and cleans up after itself.
 
-From a checkout, with the Compose stack running with its `embeddings` profile:
+From a checkout, with the Compose stack running with its `embeddings` profile and the default `POSTGRES_PASSWORD`:
 
 ```bash
 docker run --rm --network mcp-awareness_default -v "$(pwd)":/app -w /app -e UV_PROJECT_ENVIRONMENT=/tmp/venv "ghcr.io/astral-sh/uv:$(bash scripts/uv-version.sh)-python3.13-trixie-slim" uv run --locked --extra dev python benchmarks/semantic_search_bench.py
