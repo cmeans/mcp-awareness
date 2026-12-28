@@ -50,10 +50,10 @@ If you just want to test locally without public access:
 ```bash
 git clone https://github.com/cmeans/mcp-awareness.git
 cd mcp-awareness
-docker compose up -d
+docker compose up -d mcp-awareness
 ```
 
-The server is running on port 8420 with Postgres for storage. Use `http://localhost:8420/mcp` as the endpoint in Claude Desktop or Claude Code.
+This starts the server and its database, without a tunnel. The server is running on port 8420 with Postgres for storage. Use `http://localhost:8420/mcp` as the endpoint in Claude Desktop or Claude Code.
 
 ## Secure deployment (recommended)
 
@@ -110,6 +110,8 @@ Create a `.env` file in your project directory (**do not commit this file**):
 
 ```bash
 AWARENESS_MOUNT_PATH=/your-generated-secret-here
+# The credentials file from `cloudflared tunnel create`
+CLOUDFLARED_CREDS=~/.cloudflared/<your-tunnel-id>.json
 ```
 
 ### Step 4: Start the stack

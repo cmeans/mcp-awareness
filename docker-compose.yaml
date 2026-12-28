@@ -16,7 +16,8 @@ services:
       - "127.0.0.1:${AWARENESS_PORT:-8420}:8420"
     environment:
       - AWARENESS_MOUNT_PATH=${AWARENESS_MOUNT_PATH:-}
-      - AWARENESS_DATABASE_URL=${AWARENESS_DATABASE_URL:-}
+      # Defaults to the postgres service below, with its password.
+      - AWARENESS_DATABASE_URL=${AWARENESS_DATABASE_URL:-host=postgres dbname=awareness user=awareness password='${POSTGRES_PASSWORD:-awareness-dev}'}
       - AWARENESS_AUTH_REQUIRED=${AWARENESS_AUTH_REQUIRED:-false}
       - AWARENESS_JWT_SECRET=${AWARENESS_JWT_SECRET:-}
       - AWARENESS_JWT_ALGORITHM=${AWARENESS_JWT_ALGORITHM:-HS256}
@@ -53,6 +54,7 @@ services:
   # Named tunnel — stable URL (see docs/deployment-guide.md)
   # Requires: cloudflared tunnel login + tunnel create
   # To use quick tunnel instead: docker compose --profile quick up -d mcp-awareness tunnel-quick
+  # Without a tunnel: docker compose up -d mcp-awareness
   tunnel:
     image: cloudflare/cloudflared:latest
     container_name: awareness-tunnel
@@ -61,8 +63,15 @@ services:
     volumes:
       - ${CLOUDFLARED_CONFIG:-~/.cloudflared}/config.yml:/etc/cloudflared/config.yml:ro
       # Set CLOUDFLARED_CREDS to your tunnel credentials file path
-      # (e.g., ~/.cloudflared/<tunnel-id>.json from 'cloudflared tunnel create')
-      - ${CLOUDFLARED_CREDS:?Set CLOUDFLARED_CREDS to your tunnel credentials file}:/etc/cloudflared/credentials.json:ro
+      # (e.g., ~/.cloudflared/<tunnel-id>.json from 'cloudflared tunnel create').
+      # Without it, only this service fails to start, and the error names the
+      # path below.
+      - type: bind
+        source: ${CLOUDFLARED_CREDS:-/CLOUDFLARED_CREDS-is-not-set}
+        target: /etc/cloudflared/credentials.json
+        read_only: true
+        bind:
+          create_host_path: false
     depends_on:
       mcp-awareness:
         condition: service_healthy
