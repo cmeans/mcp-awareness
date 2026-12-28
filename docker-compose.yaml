@@ -94,6 +94,13 @@ services:
     deploy:
       resources:
         limits:
+          # The most CPU Postgres may use; it's a limit, not a reservation. Search
+          # compares the query with every entry, so it needs CPU. Measured with
+          # about 9,600 entries, the typical wait for each of ten searches at once:
+          # 2 CPUs 0.4 s, 1 CPU 0.8 s, 0.5 CPU 1.6 s. Below 2, other requests also
+          # wait longer while searches run.
+          # Docker won't start Postgres if this is higher than the number of CPUs
+          # Docker has: if that's 1, set AWARENESS_PG_CPUS=1 in .env.
           cpus: '${AWARENESS_PG_CPUS:-2.0}'
           memory: 256M
     healthcheck:

@@ -209,13 +209,16 @@ else
   fi
 fi
 
-# Docker won't start a container whose CPU limit is above the machine's count, and
-# the compose file lets Postgres use 2. Saved in .env so later restarts work too.
-if [ "$(docker info --format '{{.NCPU}}' 2>/dev/null)" = "1" ] && [ -z "${AWARENESS_PG_CPUS:-}" ] && \
-   ! grep -qs '^AWARENESS_PG_CPUS=' "$INSTALL_DIR/.env"; then
-  printf '\nAWARENESS_PG_CPUS=1\n' >> "$INSTALL_DIR/.env"
-  ok "Only one CPU: set AWARENESS_PG_CPUS=1 in $INSTALL_DIR/.env"
+# Docker won't start a container whose CPU limit is above the number of CPUs it has,
+# and the compose file lets Postgres use 2. With one CPU, save a limit in .env (the
+# shell's, or 1), so later restarts work too.
+if [ "$(docker info --format '{{.NCPU}}' 2>/dev/null)" = "1" ] && \
+   ! grep -qsE '^[[:space:]]*(export[[:space:]]+)?AWARENESS_PG_CPUS[[:space:]]*=[[:space:]]*[^[:space:]]' "$INSTALL_DIR/.env"; then
+  printf '\nAWARENESS_PG_CPUS=%s\n' "${AWARENESS_PG_CPUS:-1}" >> "$INSTALL_DIR/.env"
+  ok "Docker has one CPU: set AWARENESS_PG_CPUS=${AWARENESS_PG_CPUS:-1} in $INSTALL_DIR/.env"
 fi
+# Set but empty, it would hide the value in .env.
+[ -n "${AWARENESS_PG_CPUS:-}" ] || unset AWARENESS_PG_CPUS
 
 # ── Start services ───────────────────────────────────────────────────────────
 
