@@ -80,6 +80,11 @@ you upgrade. `AWARENESS_PG_CPUS` changes it: see the
   at 0.625, search said that nothing reached it for 41 of 60 questions about
   things that weren't stored. It also marked the right answer as weak for 2 of
   the 48 questions in other languages. It never drops a result.
+- **The right entry turns up more often, but the rest of the list isn't always
+  better.** In a blind test, each result in the top 5 got 2 points if it
+  answered the search, 1 if it was on topic and 0 if it was unrelated. Of the
+  most points possible, keyword searches went from 41% in 0.18.4 to 59%, but
+  everyday questions went from 45% to 42%.
 - **Some searches still miss.** Keyword searches had no right answer in the top
   10 for 28 of 160.
 - **Other requests can still wait briefly**, mostly while the server records
@@ -93,6 +98,8 @@ you upgrade. `AWARENESS_PG_CPUS` changes it: see the
 - **Queries:** 45 questions in English and 48 in other languages, each with a
   known right answer; 160 keyword searches, whose right answers are the entries
   containing those words; and 60 questions about things that aren't stored.
+- **Blind test:** run separately, on 2026-12-21, on a copy of the same store.
+  Whoever graded the results didn't know which version they came from.
 - **Embedding model:** the default, `granite-embedding:278m`. Another model
   gives other results and needs its own cutoff.
 - **Setup:** measured on 2026-12-28 on a workstation. The query embeddings were
