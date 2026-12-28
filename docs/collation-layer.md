@@ -258,7 +258,7 @@ The awareness service needs to be reachable by edge processes (writing) and MCP 
 
 **PoC:** Local (developer machine via stdio). Proves the concept without deployment complexity.
 
-**Phase 1:** Proxmox (LXC container). The awareness service is an infrastructure concern — it belongs on the infrastructure layer, not on the thing being monitored. Lightweight LXC container, minimal resources (64MB RAM, 0.1 CPU). Edge processes on the NAS connect via HTTP.
+**Phase 1:** Proxmox (LXC container). The awareness service is an infrastructure concern — it belongs on the infrastructure layer, not on the thing being monitored. Lightweight LXC container, minimal resources (512MB RAM, 0.5 CPU). Edge processes on the NAS connect via HTTP.
 
 **Phase 2+:** Consider cloud if remote access becomes important (e.g., monitoring while traveling). Cloudflare Tunnel or similar for secure exposure without opening ports.
 

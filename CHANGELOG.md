@@ -37,7 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Python 3.10 is no longer supported**; the server needs Python 3.11 or newer. Python 3.10 reached end of life in October 2026. The Docker image already runs 3.13, so it's unaffected; if you install with pip on 3.10, stay on 0.18.4 or upgrade Python. ([#514](https://github.com/cmeans/mcp-awareness/pull/514))
 
 ### Fixed
-- **The Compose files give the server enough memory and CPU.** Its limits were 64 MB and 0.1 CPU, so it started slowly, and Docker could kill it at startup or during searches. They're now 512 MB and 0.5 CPU. Update your Compose file to get them. ([#559](https://github.com/cmeans/mcp-awareness/pull/559))
+- **The Compose files give the server enough memory and CPU.** Its limits were 64 MB and 0.1 CPU, so it started slowly, and Docker could kill it at startup or during searches. They're now 512 MB and 0.5 CPU. Update your Compose file to get them. ([#560](https://github.com/cmeans/mcp-awareness/pull/560))
 - **`get_knowledge`'s `hint` adds `cosine_similarity` to each entry that has an embedding**, so you can compare how well entries on different pages match. `similarity` only gives the order within one page. ([#554](https://github.com/cmeans/mcp-awareness/pull/554))
 - **`backfill_embeddings` says when the embedding provider isn't working or doesn't have the model**, instead of telling you to set a provider that's already set. ([#554](https://github.com/cmeans/mcp-awareness/pull/554))
 - **`search`'s description says what `has_more` means** and how to see more results: raise `limit`, or add filters. ([#554](https://github.com/cmeans/mcp-awareness/pull/554))
