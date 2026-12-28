@@ -258,6 +258,7 @@ See the [Auth Setup Guide](docs/auth-setup.md) for complete configuration instru
 |----------|---------|-------------|
 | `POSTGRES_PASSWORD` | `awareness-dev` | Postgres password. Change for any non-demo deployment. |
 | `AWARENESS_PG_DATA` | `~/awareness-pg` | Host path for Postgres data volume. |
+| `AWARENESS_PG_CPUS` | `2.0` | The most CPUs Postgres may use in the Compose files. Set it to `1` on a machine with one CPU: Docker won't start a container whose limit is higher than the machine has. |
 | `AWARENESS_OLLAMA_DATA` | `~/awareness-ollama` | Host path for Ollama model cache volume. |
 | `CLOUDFLARED_CONFIG` | `~/.cloudflared` | Path to cloudflared config directory (named tunnel). |
 | `CLOUDFLARED_CREDS` | _(required for named tunnel)_ | Path to tunnel credentials JSON file. |
@@ -282,7 +283,7 @@ mypy src/mcp_awareness/    # type check
 docker compose exec mcp-awareness python benchmarks/semantic_search_bench.py
 ```
 
-`search` scans embeddings exactly rather than using the HNSW index, which missed the closest entries ([#426](https://github.com/cmeans/mcp-awareness/issues/426)). On a live store of about 9,200 entries (2026-12-19), the hybrid query's median time on the database server went from about 15 ms to 50-70 ms. It grows roughly in line with the number of embeddings that pass the filters, so a `source` or tag filter usually makes a search faster. The scan is limited by CPU, so it's slower under the 0.5-CPU Postgres limit in `docker-compose.yaml`, especially with several searches at once. `get_knowledge`'s `hint` compares the query only with the entries on the requested page, so its cost doesn't grow with the store ([#428](https://github.com/cmeans/mcp-awareness/issues/428)). A much larger store may need an approximate index again, with its recall measured. The script's initial run (2026-03-27: P50 under 4 ms from 500 to 10K entries, about 100 ms at 10 concurrent workers because of the connection pool size) predates that change. See the [benchmark script](benchmarks/semantic_search_bench.py) for configuration and methodology.
+`search` scans embeddings exactly rather than using the HNSW index, which missed the closest entries ([#426](https://github.com/cmeans/mcp-awareness/issues/426)). On a live store of about 9,200 entries (2026-12-19), the hybrid query's median time on the database server went from about 15 ms to 50-70 ms. It grows roughly in line with the number of embeddings that pass the filters, so a `source` or tag filter usually makes a search faster. The scan is limited by CPU, so a low `AWARENESS_PG_CPUS` makes it slower, especially with several searches at once. `get_knowledge`'s `hint` compares the query only with the entries on the requested page, so its cost doesn't grow with the store ([#428](https://github.com/cmeans/mcp-awareness/issues/428)). A much larger store may need an approximate index again, with its recall measured. The script's initial run (2026-03-27: P50 under 4 ms from 500 to 10K entries, about 100 ms at 10 concurrent workers because of the connection pool size) predates that change. See the [benchmark script](benchmarks/semantic_search_bench.py) for configuration and methodology.
 
 ## Tools
 

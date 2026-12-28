@@ -209,6 +209,14 @@ else
   fi
 fi
 
+# Docker won't start a container whose CPU limit is above the machine's count, and
+# the compose file lets Postgres use 2. Saved in .env so later restarts work too.
+if [ "$(docker info --format '{{.NCPU}}' 2>/dev/null)" = "1" ] && [ -z "${AWARENESS_PG_CPUS:-}" ] && \
+   ! grep -qs '^AWARENESS_PG_CPUS=' "$INSTALL_DIR/.env"; then
+  printf '\nAWARENESS_PG_CPUS=1\n' >> "$INSTALL_DIR/.env"
+  ok "Only one CPU: set AWARENESS_PG_CPUS=1 in $INSTALL_DIR/.env"
+fi
+
 # ── Start services ───────────────────────────────────────────────────────────
 
 echo ""

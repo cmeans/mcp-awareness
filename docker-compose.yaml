@@ -94,7 +94,7 @@ services:
     deploy:
       resources:
         limits:
-          cpus: '0.5'
+          cpus: '${AWARENESS_PG_CPUS:-2.0}'
           memory: 256M
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U awareness"]
