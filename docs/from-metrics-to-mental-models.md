@@ -563,7 +563,7 @@ services:
       - "8420:8420"
     deploy:
       resources:
-        limits: { cpus: '0.1', memory: 64M }
+        limits: { cpus: '0.5', memory: 512M }
 
   homelab-edge:
     build: ./homelab-edge

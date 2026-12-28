@@ -17,8 +17,11 @@ services:
     deploy:
       resources:
         limits:
-          cpus: '0.1'
-          memory: 64M
+          # The server needs about 100 MB to start, and 0.19.0 has used about
+          # 340 MB with ten searches at once. With too little memory, Docker kills
+          # it. These are limits, not reservations.
+          cpus: '0.5'
+          memory: 512M
     healthcheck:
       # Liveness (/livez), not readiness (/health): a database outage mustn't mark the
       # server unhealthy and get it restarted; /health reports that instead.
