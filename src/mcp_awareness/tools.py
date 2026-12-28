@@ -236,6 +236,11 @@ async def get_knowledge(
     relevant appear first; it doesn't move entries between pages. Example:
     get_knowledge(tags=["finance"], hint="retirement savings", limit=10) returns
     the 10 newest finance entries, with the page's retirement-related ones first.
+    With hint, 'similarity' only gives the order within one page: don't compare it
+    between pages. 'cosine_similarity' says how close the meaning is (1 = same) and
+    can be compared; it's missing if the entry has no embedding. If no entry has either
+    score, the hint wasn't applied (the embedding provider may be down) and the page
+    is in date order.
     mode: omit for full entries, 'list' for metadata only (id, type, source,
     description, tags, created, updated, read_count, last_read, plus short
     type-specific fields: goal/state for intentions, key/value/scope for
@@ -302,8 +307,10 @@ async def get_knowledge(
         offset=offset,
     )
     # Semantic re-ranking: if hint is provided and embeddings are available,
-    # re-order results by cosine similarity to the hint text.
-    similarity_map: dict[str, float] = {}
+    # re-order the page by the hybrid search's score. That score depends only on
+    # an entry's rank within the page, so each entry also gets its cosine, which
+    # can be compared between pages (#479).
+    hint_scores: dict[str, dict[str, float]] = {}
     if hint and entries:
         provider = _srv._get_embedding_provider()
         hint_vec = (await _embed_query(provider, hint)).vector if provider.model_name else None
@@ -313,8 +320,8 @@ async def get_knowledge(
                 # entries would match the hint better (#428). The extra row
                 # fetched for has_more belongs to the next page: it stays last.
                 page_entries, next_page = entries[:limit], entries[limit:]
-                scored = await _off_loop(
-                    _srv.store.semantic_search,
+                ranked = await _off_loop(
+                    _srv.store.hybrid_search,
                     _srv._owner_id(),
                     embedding=hint_vec,
                     model=provider.model_name,
@@ -322,10 +329,14 @@ async def get_knowledge(
                     limit=len(page_entries),
                     ids=[e.id for e in page_entries],
                 )
-                similarity_map = {e.id: s for e, s in scored}
-                # Re-sort: entries with embeddings by similarity (desc),
-                # entries without embeddings at the end
-                page_entries.sort(key=lambda e: similarity_map.get(e.id, -1.0), reverse=True)
+                scores = {hit.entry.id: hit.score for hit in ranked.hits}
+                # Best first. Ties keep their order, and so do the entries the search
+                # didn't return (no embedding and no word match), at the end.
+                page_entries.sort(key=lambda e: scores.get(e.id, -1.0), reverse=True)
+                for hit in ranked.hits:
+                    hint_scores[hit.entry.id] = {"similarity": round(hit.score, 4)}
+                    if hit.cosine is not None:
+                        hint_scores[hit.entry.id]["cosine_similarity"] = hit.cosine
                 entries = page_entries + next_page
             except Exception:  # pragma: no cover
                 logger.debug("Hint re-ranking failed", exc_info=True)
@@ -338,8 +349,7 @@ async def get_knowledge(
             counts = read_counts.get(e.id, {})
             d["read_count"] = counts.get("read_count", 0)
             d["last_read"] = counts.get("last_read")
-            if e.id in similarity_map:
-                d["similarity"] = round(similarity_map[e.id], 4)
+            d.update(hint_scores.get(e.id, {}))
             result_items.append(d)
         page = _paginate(result_items, limit, offset)
         return json.dumps(page, indent=2)
@@ -349,8 +359,7 @@ async def get_knowledge(
     items = []
     for e in entries:
         d = e.to_dict()
-        if e.id in similarity_map:
-            d["similarity"] = round(similarity_map[e.id], 4)
+        d.update(hint_scores.get(e.id, {}))
         items.append(d)
     page = _paginate(items, limit, offset)
     return json.dumps(page, indent=2)
@@ -1763,9 +1772,12 @@ async def search(
     unsupported codes are ignored. 'simple' doesn't stem the query, so it's mainly
     for entries with no detected language.
     mode: omit for full entries, 'list' for metadata only + scores.
+    limit: at most 100. 'has_more' is usually true: it means lower-ranked candidates
+    were left out, not that they're relevant. There is no offset, so to see more,
+    raise limit or narrow the search with filters.
     Scores: 'similarity' only ranks results within one search. 'cosine_similarity'
     says how close the meaning is (1 = same); it's missing if the entry has no
-    embedding yet or the reply is 'degraded'.
+    embedding or the reply is 'degraded'.
     min_similarity: relevance cutoff from 0 to 1. It drops nothing: each result whose
     cosine_similarity (not 'similarity') is below it gets
     'below_cutoff': true, unless it contains every word of the query (a word match
@@ -1902,10 +1914,17 @@ async def semantic_search(
 
 def _backfill(oid: str, limit: int) -> str:
     provider = _srv._get_embedding_provider()
-    if not provider.is_available():
+    if not provider.model_name:
         _error_response(
             "unavailable",
             "Backfill requires an embedding provider. Set AWARENESS_EMBEDDING_PROVIDER=ollama.",
+            retryable=False,
+        )
+    if not provider.is_available():
+        _error_response(
+            "unavailable",
+            "The embedding provider is configured, but it isn't answering properly or doesn't "
+            f"have the model '{provider.model_name}'. If it's only down for now, try again later.",
             retryable=True,
         )
 
