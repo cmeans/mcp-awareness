@@ -49,7 +49,7 @@ jobs:
     steps:
       - name: Mint GitHub App installation token
         id: app-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ secrets.BOT_APP_ID }}
           private-key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
@@ -96,11 +96,20 @@ jobs:
           DEPS_JSON: ${{ steps.meta.outputs.updated-dependencies-json }}
           DEPENDENCY_GROUP: ${{ steps.meta.outputs.dependency-group }}
           ECOSYSTEM: ${{ steps.meta.outputs.package-ecosystem }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_LOCK: ${{ runner.temp }}/base-uv.lock
         run: |
+          # For Python packages, the base branch's uv.lock has the old version.
+          if [[ "$ECOSYSTEM" =~ ^(pip|uv)$ ]] && ! { git fetch -q --depth=1 origin "$BASE_SHA" && git show "$BASE_SHA:uv.lock" > "$BASE_LOCK"; }; then
+            echo "::warning::Couldn't read the base branch's uv.lock; an entry may have a wrong old version, or none."
+            rm -f "$BASE_LOCK"
+          fi
           python3 -I - <<'PY'
           import json
           import os
           import pathlib
+          import re
+          import tomllib
 
           pr_number = os.environ["PR_NUMBER"]
           deps_json = os.environ.get("DEPS_JSON") or "[]"
@@ -117,11 +126,31 @@ jobs:
               print("No dependencies in metadata; skipping.")
               raise SystemExit(0)
 
-          parts = [
-              f"{d['dependencyName']} {d.get('prevVersion', '?')}→{d.get('newVersion', '?')}"
-              for d in deps
-          ]
-          summary = ", ".join(parts)
+          def normalize(name: str) -> str:
+              return re.sub(r"[-_.]+", "-", name.split("[")[0].strip()).lower()
+
+          # Package name to locked versions (a lockfile can hold more than one).
+          locked: dict[str, set[str]] = {}
+          lock_path = pathlib.Path(os.environ["BASE_LOCK"])
+          if ecosystem in ("pip", "uv") and lock_path.exists():
+              for package in tomllib.loads(lock_path.read_text(encoding="utf-8"))["package"]:
+                  if "version" in package:
+                      locked.setdefault(normalize(package["name"]), set()).add(package["version"])
+
+          def describe(dep: dict) -> str:
+              name, new = dep["dependencyName"], dep.get("newVersion") or "?"
+              old = dep.get("prevVersion") or ""
+              # When Dependabot changes a range, prevVersion comes from the range:
+              # "2.4,>=2.3" for <2.4,>=2.3 (#548), or "4.0" for >=4.0. So the locked
+              # version wins. Without a single one, leave out what isn't a version.
+              versions = locked.get(normalize(name), set())
+              if len(versions) == 1:
+                  old = next(iter(versions))
+              elif re.search(r"[\s,<>=~^*]", old):
+                  old = ""
+              return f"{name} {old}→{new}" if old and old != new else f"{name} {new}"
+
+          summary = ", ".join(describe(d) for d in deps)
 
           # update-type is only ever version-update:semver-*, so this can't
           # tell a security update from any other. The release process in

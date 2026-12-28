@@ -2624,15 +2624,6 @@ class TestHybridRetrieval:
         )
         assert len(words_only.hits) == 65
 
-    def test_gate_counts_past_50_candidates(self, store):
-        """With a limit past 50, the gate counts every candidate it removed (#428)."""
-        for _ in range(60):
-            self._add_at(store, "weak", 0.2)
-        strong = self._add_at(store, "strong", 0.8)
-        results = self._hybrid(store, limit=61, min_cosine=0.5)
-        assert [h.entry.id for h in results.hits] == [strong]
-        assert results.removed == 60
-
     def test_ids_limits_the_search(self, store):
         """ids searches only those entries, in both branches."""
         closer = [self._add_at(store, "sensor", 0.9) for _ in range(60)]
@@ -2646,26 +2637,6 @@ class TestHybridRetrieval:
         )
         assert {e.id for e, _ in pairs} == set(closer[:3])
 
-    def test_gate_drops_weak_hits(self, store):
-        """min_cosine keeps hits at or above it, and reports what it removed."""
-        strong = self._add_at(store, "strong", 0.8)
-        edge = self._add_at(store, "edge", 0.5)
-        self._add_at(store, "weak", 0.4)
-        self._add_at(store, "weaker", 0.2)
-        results = self._hybrid(store, min_cosine=0.5)
-        assert [h.entry.id for h in results.hits] == [strong, edge]
-        assert results.removed == 2
-        assert results.best_removed == pytest.approx(0.4, abs=1e-5)
-
-    @pytest.mark.parametrize("cosine", [0.45, 0.49996, 0.7, 0.95])
-    def test_gate_keeps_a_result_at_its_own_score(self, store, cosine):
-        """A score a result was shown with, passed back as the cutoff, keeps that result."""
-        self._add_at(store, "edge", cosine)
-        shown = self._hybrid(store).hits[0].cosine
-        assert shown == round(cosine, 4)
-        assert len(self._hybrid(store, min_cosine=shown).hits) == 1
-        assert self._hybrid(store, min_cosine=shown + 0.0001).hits == []
-
     def test_cosine_comes_from_the_searched_model(self, store):
         """An entry embedded under two models is one hit, with the searched model's cosine."""
         entry_id = self._add_at(store, "sensor", 0.3)
@@ -2673,52 +2644,33 @@ class TestHybridRetrieval:
         hits = self._hybrid(store, "sensor").hits
         assert [h.cosine for h in hits] == [0.3]
 
-    def test_gate_applies_to_text_matches(self, store):
-        """A full-text match doesn't pass on its words alone: weak or no cosine is dropped."""
-        self._add_at(store, "sensor", 0.2)
-        self._add_at(store, "sensor", None)
-        results = self._hybrid(store, "sensor", min_cosine=0.5)
-        assert results.hits == []
-        assert results.removed == 2
-        assert results.best_removed == pytest.approx(0.2, abs=1e-5)
-
-    def test_gate_counts_the_text_matches_it_removed(self, store):
-        """removed_word_matches tells a dropped text match from an unrelated neighbor."""
-        self._add_at(store, "sensor one", 0.9)
-        self._add_at(store, "sensor two", 0.2)
-        self._add_at(store, "sensor three", None)
-        self._add_at(store, "unrelated", 0.1)
-        results = self._hybrid(store, "sensor", min_cosine=0.5)
-        assert (results.removed, results.removed_word_matches) == (3, 2)
-        assert self._hybrid(store, "zebra", min_cosine=0.5).removed_word_matches == 0
-
-    def test_gate_runs_before_the_limit(self, store):
-        """Weak hits that rank first don't use up the limit."""
-        for i in range(3):
-            self._add_at(store, f"sensor {i}", 0.1)
-        for i in range(3):
-            self._add_at(store, f"strong {i}", 0.9)
-        weak_first = self._hybrid(store, "sensor", limit=2)
-        assert all(h.cosine == pytest.approx(0.1, abs=1e-5) for h in weak_first.hits)
-        gated = self._hybrid(store, "sensor", limit=2, min_cosine=0.5)
-        assert len(gated.hits) == 2
-        assert all(h.cosine == pytest.approx(0.9, abs=1e-5) for h in gated.hits)
-        assert gated.removed == 3
-
-    def test_gate_off_removes_nothing(self, store):
-        """Without min_cosine nothing is removed; an empty store reports nothing either."""
-        assert self._hybrid(store, min_cosine=0.5) == ([], 0, None, 0)
+    def test_weak_hits_come_back(self, store):
+        """Nothing is dropped for a low cosine; an empty store returns no hits."""
+        assert self._hybrid(store) == ([], None, False)
         self._add_at(store, "weak", 0.0)
-        results = self._hybrid(store)
-        assert len(results.hits) == 1
-        assert (results.removed, results.best_removed) == (0, None)
+        self._add_at(store, "opposite", -0.9)
+        assert len(self._hybrid(store).hits) == 2
+
+    def test_best_cosine_covers_hits_past_the_limit(self, store):
+        """best_cosine is the best of every candidate, even one ranked past the limit."""
+        for i in range(3):
+            self._add_at(store, f"sensor reading {i}", 0.1)
+        self._add_at(store, "basement storage unit", 0.9)
+        results = self._hybrid(store, "sensor", limit=2)
+        assert [(h.cosine, h.word_match) for h in results.hits] == [(0.1, True), (0.1, True)]
+        assert results.best_cosine == pytest.approx(0.9, abs=1e-5)
+        assert results.any_word_match is True
+        meaning_only = self._hybrid(store, "zzz")
+        assert not any(h.word_match for h in meaning_only.hits)
+        assert meaning_only.any_word_match is False
+        text_only = store.hybrid_search(TEST_OWNER, embedding=None, model="m", query_text="sensor")
+        assert text_only.best_cosine is None
 
     def test_zero_vector_has_no_cosine(self, store):
-        """A zero vector's cosine is undefined: reported as None and dropped by the gate."""
+        """A zero vector's cosine is undefined: reported as None."""
         entry_id = self._add_at(store, "zero", None)
         store.upsert_embedding(TEST_OWNER, entry_id, "m", 768, "h", [0.0] * 768)
         assert self._hybrid(store).hits[0].cosine is None
-        assert self._hybrid(store, min_cosine=0.5).hits == []
 
     def test_hybrid_fuses_both_branches(self, store):
         """Entries matching both vector and FTS branches rank higher than single-branch hits."""
