@@ -98,6 +98,7 @@ src/mcp_awareness/
 ├── prompts.py         # MCP prompt handlers (briefing, catchup, diagnostics, knowledge-audit, onboarding)
 ├── middleware.py      # ASGI middleware: SecretPath, Health, WellKnown, AuthMiddleware (JWT + OAuth)
 ├── agent_keys.py      # Named key format: making, recognizing and hashing keys
+├── caller.py          # Who is making the request, for recording who changed an entry
 ├── failed_keys.py     # Slows down an address that keeps sending named keys that don't work
 ├── oauth.py           # OAuth 2.1 resource server — JWKS-based token validation for external providers
 ├── cli.py             # CLI entry points: mcp-awareness-user, -agent, -token, -secret
@@ -123,6 +124,7 @@ src/mcp_awareness/
 - update_entry works on note/pattern/context/preference/intention/record entries (record content re-validated against its schema); status/alert/suppression/schema can't be updated. Changes tracked in changelog array, including fields the entry didn't have before
 - Suppressions use expiry timestamps + escalation override (critical breaks through warning-level suppression)
 - A pattern matches only alerts equal in every alert field its conditions name (source, alert_type, alert_id, metric); unless they name alert_id or metric, its effect must also overlap the alert's words (two shared words, or half the effect's, filler not counted; hyphens/dashes normalized); hour ranges handle overnight wraparound
+- Who changed an entry: triggers on `entries` fill `created_by`/`updated_by` and add a row to `entry_events` (statuses excepted), from `app.caller`, which `_set_rls_context` sets. The name comes from the sign-in, never from a tool argument. Work the server does by itself runs in `acting_as(SERVER)`
 - Soft delete: `delete_entry` moves to trash (30-day retention), `restore_entry` recovers, `get_deleted` lists trash. Bulk deletes require `confirm=True` (dry-run by default). Auto-purged by existing `_cleanup_expired`.
 - Entry relationships: optional `related_ids` list in data field, traversed by `get_related` (bidirectional via JSONB containment)
 - Resource descriptions carry behavioral hints — duplicate guidance in both server instructions and docstrings

@@ -117,6 +117,15 @@ class TestOAuthTokenValidator:
         result = validator.validate(token)
         assert result["owner_id"] == TEST_OWNER
 
+    @pytest.mark.parametrize(
+        ("claims", "expected"),
+        [({"client_id": "app"}, "app"), ({"azp": "app2"}, "app2"), ({}, None)],
+    )
+    def test_token_that_names_the_app(self, claims: dict[str, str], expected: str | None) -> None:
+        validator = self._make_validator()
+        self._mock_jwk_client(validator)
+        assert validator.validate(_make_token(claims=claims)).get("client_id") == expected
+
     def test_token_with_null_email_and_name(self) -> None:
         validator = self._make_validator()
         self._mock_jwk_client(validator)
