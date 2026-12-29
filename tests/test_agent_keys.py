@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import json
 import threading
 import time
@@ -365,15 +366,37 @@ class TestLookupLimit:
 
     @pytest.mark.anyio
     async def test_waiting_too_long_is_refused(
-        self, slow: Any, monkeypatch: pytest.MonkeyPatch
+        self, slow: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:
         monkeypatch.setattr(middleware, "_KEY_LOOKUP_WAIT", 0.05)
         app = AuthMiddleware(lambda *_: None, _SECRET)
         burst = [asyncio.create_task(app._key_error("alice", "k")) for _ in range(5)]
         done, waiting = await asyncio.wait(burst, timeout=0.5)
         assert [type(d.exception()) for d in done] == [middleware._KeyLookupFailed] * 2
+        warnings = [r for r in caplog.records if "can't be checked" in r.message]
+        assert len(warnings) == 1  # Not one for each refused request.
         slow.release.set()
         assert await asyncio.gather(*waiting) == [None] * 3
+
+    @pytest.mark.anyio
+    async def test_a_failure_nobody_waits_for_is_quiet(
+        self, cli: Any, store: PostgresStore, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A lookup that fails after /health gave up isn't reported as never retrieved."""
+
+        def fail(*_: Any) -> None:
+            time.sleep(0.15)
+            raise RuntimeError("db down")
+
+        monkeypatch.setattr(middleware, "HEALTH_TIMEOUT", 0.05)
+        monkeypatch.setattr(store, "get_active_key_agent", fail)
+        reported: list[Any] = []
+        asyncio.get_running_loop().set_exception_handler(lambda _, ctx: reported.append(ctx))
+        app = AuthMiddleware(lambda *_: None, _SECRET)
+        assert await app._token_valid(_signed(jti="k")) is False
+        await asyncio.sleep(0.3)
+        gc.collect()
+        assert reported == []
 
 
 class TestLastUsed:

@@ -327,6 +327,7 @@ class AuthMiddleware:
         # Key lookups come before the limit above, so they have a limit of their own.
         # Weak: an owner's entry goes when no lookup of theirs is running or waiting.
         self._key_lookups: WeakValueDictionary[str, asyncio.Semaphore] = WeakValueDictionary()
+        self._key_lookups_stuck_logged_at: float | None = None
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -497,6 +498,18 @@ class AuthMiddleware:
                 error = None
         return owner_id, error
 
+    def _log_key_lookups_stuck(self) -> None:
+        """Warn that key lookups aren't finishing, at most once a minute."""
+        now = time.monotonic()
+        last = self._key_lookups_stuck_logged_at
+        if last is None or now - last >= _KEYS_UNAVAILABLE_LOG_INTERVAL:
+            self._key_lookups_stuck_logged_at = now
+            logger.warning(
+                "Named keys can't be checked: no lookup finished within %g s. "
+                "The database may be slow or stuck.",
+                _KEY_LOOKUP_WAIT,
+            )
+
     async def _key_error(self, owner_id: str, key_id: str) -> str | None:
         """Why a named key is refused, or None if it's active.
 
@@ -514,6 +527,7 @@ class AuthMiddleware:
             async with asyncio.timeout(_KEY_LOOKUP_WAIT):
                 await slots.acquire()
         except TimeoutError as exc:
+            self._log_key_lookups_stuck()
             raise _KeyLookupFailed from exc
 
         # In a thread, so the database can't block the event loop. The slot is freed when
