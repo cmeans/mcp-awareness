@@ -146,7 +146,7 @@ def _key_create(args: argparse.Namespace) -> None:
         if cur.fetchone() is None:
             print(
                 f"Error: user '{args.user}' not found. "
-                f"Add it with: mcp-awareness-user add {args.user}",
+                "Check the name with: mcp-awareness-user list",
                 file=sys.stderr,
             )
             sys.exit(1)
@@ -186,10 +186,11 @@ def _key_list(args: argparse.Namespace) -> None:
         return
     for row in rows:
         state = "revoked" if row["revoked"] else "expired" if row["expired"] else "active"
-        used = f"{row['last_used']:%Y-%m-%d}" if row["last_used"] else "never"
+        # In UTC, as create prints it: the database may use another timezone.
+        used = f"{row['last_used'].astimezone(UTC):%Y-%m-%d}" if row["last_used"] else "never"
         print(
             f"{row['id']}  {row['agent']}  {row['kind']}  {state}  "
-            f"expires={row['expires']:%Y-%m-%d}  last-used={used}"
+            f"expires={row['expires'].astimezone(UTC):%Y-%m-%d}  last-used={used}"
         )
 
 
@@ -217,6 +218,8 @@ def _key_revoke(args: argparse.Namespace) -> None:
 
 def _key_main(argv: list[str]) -> None:
     """Named keys: create, list and revoke."""
+    import psycopg
+
     parser = argparse.ArgumentParser(
         prog="mcp-awareness-token", description="Manage named keys for agents, scripts and services"
     )
@@ -235,7 +238,12 @@ def _key_main(argv: list[str]) -> None:
     revoke.add_argument("--user", required=True, help="User ID")
     revoke.set_defaults(run=_key_revoke)
     args = parser.parse_args(argv)
-    args.run(args)
+    try:
+        args.run(args)
+    except psycopg.Error as exc:
+        reason = (str(exc).strip() or type(exc).__name__).splitlines()[0]
+        print(f"Error: the database refused or can't be reached: {reason}", file=sys.stderr)
+        sys.exit(1)
 
 
 def token_main() -> None:

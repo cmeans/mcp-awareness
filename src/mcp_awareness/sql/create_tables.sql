@@ -1,6 +1,6 @@
 /* name: create_tables */
 /* mode: templated */
-/* DDL for all tables: users, entries, reads, actions, embeddings, tool_calls.
+/* DDL for all tables: users, entries, reads, actions, embeddings, tool_calls, agent_keys.
    Creates tables, indexes (B-tree, GIN, HNSW), and the pgvector extension.
    {{default_owner}} — escaped default owner ID for column DEFAULT values
    {{embedding_dimensions}} — vector dimension for the embeddings VECTOR column

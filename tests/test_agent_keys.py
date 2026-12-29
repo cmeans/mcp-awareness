@@ -105,15 +105,19 @@ async def _request(token: str, path: str = "/mcp") -> tuple[int, dict[str, Any],
         "headers": [(b"authorization", f"Bearer {token}".encode())],
     }
     await AuthMiddleware(app, _SECRET, mount_path="/m")(scope, receive, send)
+    seen["headers"] = dict(sent[0]["headers"])
     return sent[0]["status"], json.loads(sent[1]["body"]), seen
 
 
 class TestCommands:
-    def test_create_prints_only_the_key_on_stdout(self, cli: Any) -> None:
+    def test_create_prints_only_the_key_on_stdout(self, cli: Any, pg_dsn: str) -> None:
         out, err = cli("create", "--user", "alice", "--agent", "dev")
         claims = jwt.decode(out, _SECRET, algorithms=["HS256"])
         assert (claims["sub"], claims["client_id"]) == ("alice", "dev")
         assert claims["jti"] in err
+        with psycopg.connect(pg_dsn) as conn:
+            row = conn.execute("SELECT expires FROM agent_keys").fetchone()
+        assert row is not None and int(row[0].timestamp()) == claims["exp"]
         assert out not in err
 
     def test_list_shows_state_but_never_the_key(self, cli: Any, pg_dsn: str) -> None:
@@ -134,6 +138,38 @@ class TestCommands:
         assert "revoked" in lines["qa"] and "script" in lines["qa"]
         assert "expired" in lines["old"]
         assert dev not in out
+
+    def test_list_dates_are_in_utc(self, cli: Any, pg_dsn: str) -> None:
+        cli("create", "--user", "alice", "--agent", "dev")
+        with psycopg.connect(pg_dsn) as conn:
+            conn.execute(
+                "UPDATE agent_keys SET expires = '2099-01-01 23:00+00', "
+                "last_used = '2026-01-01 23:00+00'"
+            )
+            conn.execute("ALTER ROLE CURRENT_USER SET timezone = 'Pacific/Kiritimati'")
+        try:
+            out, _ = cli("list", "--user", "alice")
+        finally:
+            with psycopg.connect(pg_dsn) as conn:
+                conn.execute("ALTER ROLE CURRENT_USER RESET timezone")
+        assert "expires=2099-01-01" in out and "last-used=2026-01-01" in out
+
+    @pytest.mark.parametrize(
+        "args", [("create", "--user", "alice", "--agent", "dev"), ("list", "--user", "alice")]
+    )
+    def test_database_down_is_one_line(
+        self,
+        cli: Any,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        args: tuple[str, ...],
+    ) -> None:
+        monkeypatch.setenv("AWARENESS_DATABASE_URL", "postgresql://127.0.0.1:1/none")
+        with pytest.raises(SystemExit) as exc:
+            cli(*args)
+        captured = capsys.readouterr()
+        assert (exc.value.code, captured.out, captured.err.count("\n")) == (1, "", 1)
+        assert "can't be reached" in captured.err
 
     def test_list_without_keys(self, cli: Any) -> None:
         assert cli("list", "--user", "alice")[0] == "No keys for 'alice'."
@@ -204,7 +240,7 @@ class TestSignIn:
         status, body, seen = await _request(token)
         assert status == 401
         assert "revoked" in body["error"]
-        assert seen == {}
+        assert "owner" not in seen
 
     @pytest.mark.anyio
     async def test_unknown_key_refused(self, cli: Any) -> None:
@@ -245,7 +281,8 @@ class TestSignIn:
         status, body, seen = await _request(_signed(jti="k"))
         assert status == 503
         assert "db down" not in body["error"]
-        assert seen == {}
+        assert seen["headers"][b"retry-after"] == b"5"
+        assert "owner" not in seen
 
     @pytest.mark.anyio
     async def test_health_details_only_for_an_active_key(self, cli: Any) -> None:
@@ -261,8 +298,32 @@ class TestSignIn:
     ) -> None:
         monkeypatch.setattr(middleware, "HEALTH_TIMEOUT", 0.05)
         monkeypatch.setattr(store, "get_active_key_agent", lambda *_: time.sleep(1))
-        status, _, seen = await asyncio.wait_for(_request(_signed(jti="k"), "/m/health"), 0.8)
+        start = time.monotonic()
+        status, _, seen = await _request(_signed(jti="k"), "/m/health")
+        # wait_for couldn't tell: a lookup on the event loop would block it too.
+        assert time.monotonic() - start < 0.8
         assert (status, seen["state"]) == (200, {})
+
+    @pytest.mark.anyio
+    async def test_one_owners_burst_is_limited(
+        self, cli: Any, store: PostgresStore, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        running: list[str] = []
+        most = 0
+
+        def lookup(owner_id: str, key_id: str) -> None:
+            nonlocal most
+            running.append(owner_id)
+            most = max(most, running.count("alice"))
+            time.sleep(0.02)
+            running.remove(owner_id)
+
+        monkeypatch.setattr(store, "get_active_key_agent", lookup)
+        app = AuthMiddleware(lambda *_: None, _SECRET, max_concurrent_per_owner=3)
+        errors = await asyncio.gather(*(app._key_error("alice", "k") for _ in range(12)))
+        assert len(errors) == 12 and all(errors)
+        assert most == 3
+        assert len(app._key_checks) == 0
 
 
 class TestLastUsed:

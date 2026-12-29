@@ -55,10 +55,10 @@ claude mcp add --transport http \
   awareness https://your-host/mcp
 ```
 
-**Claude Code** — with self-signed JWT:
+**Claude Code** — with a named key:
 ```bash
 claude mcp add --transport http \
-  --header "Authorization: Bearer $(mcp-awareness-token --user alice)" \
+  --header "Authorization: Bearer $(mcp-awareness-token create --user alice --agent claude-code)" \
   awareness https://your-host/mcp
 ```
 

@@ -33,6 +33,7 @@ ran as superuser. Do not add a new RLS test that skips the role switch.
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import psycopg
@@ -1092,3 +1093,40 @@ class TestRLSAgentKeys:
         with psycopg.connect(pg_dsn) as conn:
             row = conn.execute("SELECT last_used IS NOT NULL FROM agent_keys").fetchone()
         assert row == (True,)
+
+    def test_commands_work_under_rls(
+        self,
+        rls_store: PostgresStore,
+        pg_dsn: str,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """Each command sets the owner, so a role subject to RLS sees that user's rows."""
+        from mcp_awareness.cli import token_main, user_main
+
+        from .test_cli import _ensure_users_table
+
+        _ensure_users_table(pg_dsn)
+        with psycopg.connect(pg_dsn) as conn:
+            conn.execute("INSERT INTO users (id) VALUES ('alice') ON CONFLICT DO NOTHING")
+            conn.execute(f"GRANT SELECT, DELETE ON users TO {RLS_TEST_ROLE}")
+            conn.execute("INSERT INTO tool_calls (owner_id, tool) VALUES ('alice', 'search')")
+        dsn = psycopg.conninfo.make_conninfo(pg_dsn, options=f"-c role={RLS_TEST_ROLE}")
+        monkeypatch.setenv("AWARENESS_DATABASE_URL", dsn)
+        monkeypatch.setenv("AWARENESS_JWT_SECRET", "test-secret-for-rls-commands-0123456789")
+
+        def run(main: Any, *args: str) -> str:
+            monkeypatch.setattr("sys.argv", ["cli", *args])
+            capsys.readouterr()
+            main()
+            return capsys.readouterr().out
+
+        run(token_main, "create", "--user", "alice", "--agent", "dev")
+        listed = run(token_main, "list", "--user", "alice")
+        assert "active" in listed
+        run(token_main, "revoke", listed.split()[0], "--user", "alice")
+        assert "revoked" in run(token_main, "list", "--user", "alice")
+        exported = json.loads(run(user_main, "export", "alice"))
+        assert (len(exported["agent_keys"]), len(exported["tool_calls"])) == (1, 1)
+        deleted = run(user_main, "delete", "alice", "--confirm")
+        assert "1 tool calls, 1 named keys" in deleted

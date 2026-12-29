@@ -25,6 +25,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from typing import Any
+from weakref import WeakValueDictionary
 
 from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -318,6 +319,9 @@ class AuthMiddleware:
         self._max_concurrent = max_concurrent_per_owner
         self._owner_inflight: OrderedDict[str, int] = OrderedDict()
         self._owner_lock = asyncio.Lock()
+        # Key checks come before the limit above, so each owner's are limited here.
+        # Weak: an owner's entry goes when no check of theirs is running or waiting.
+        self._key_checks: WeakValueDictionary[str, asyncio.Semaphore] = WeakValueDictionary()
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -433,13 +437,13 @@ class AuthMiddleware:
                     self._owner_inflight[owner_id] = new_count
 
     async def _token_valid(self, token: str) -> bool:
-        """Whether a token is valid, for /<mount>/health: no user lookup, no writes.
+        """Whether a token is valid, for /<mount>/health, without looking up the user.
 
         Unlike _authenticate it never looks up the user or the provider's userinfo, so
         it also accepts a token of someone who has no user here (they'd see only
-        counts). A named key is looked up, so a revoked one isn't accepted. Those
-        checks are given up after HEALTH_TIMEOUT, so a hung database or provider
-        can't hold up /health.
+        counts). A named key is looked up, which counts as using it, so a revoked one
+        isn't accepted. Those checks are given up after HEALTH_TIMEOUT, so a hung
+        database or provider can't hold up /health.
         """
         owner_id, _, key_id = self._decode_self_signed(token)
         if owner_id is not None:
@@ -497,9 +501,13 @@ class AuthMiddleware:
 
         if not _can_be_stored(owner_id + key_id):
             return "Invalid token"
+        checks = self._key_checks.get(owner_id)
+        if checks is None:
+            checks = self._key_checks[owner_id] = asyncio.Semaphore(self._max_concurrent)
         try:
             # In a thread, so the database can't block the event loop.
-            agent = await asyncio.to_thread(store.get_active_key_agent, owner_id, key_id)
+            async with checks:
+                agent = await asyncio.to_thread(store.get_active_key_agent, owner_id, key_id)
         except Exception as exc:
             logger.warning("Looking up a named key failed", exc_info=True)
             raise _KeyLookupFailed from exc
