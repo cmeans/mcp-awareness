@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -304,26 +305,75 @@ class TestSignIn:
         assert time.monotonic() - start < 0.8
         assert (status, seen["state"]) == (200, {})
 
+
+class TestLookupLimit:
+    """One owner's key lookups can't take every database connection."""
+
+    @pytest.fixture
+    def slow(self, cli: Any, store: PostgresStore, monkeypatch: pytest.MonkeyPatch) -> Any:
+        """Make alice's lookups hang until released; count how many run at once."""
+
+        class Slow:
+            release = threading.Event()
+            running = 0
+            most = 0
+            lock = threading.Lock()
+
+            def lookup(self, owner_id: str, key_id: str) -> str:
+                if owner_id != "alice":
+                    return "dev"
+                with self.lock:
+                    self.running += 1
+                    self.most = max(self.most, self.running)
+                self.release.wait(10)
+                with self.lock:
+                    self.running -= 1
+                return "dev"
+
+        slow = Slow()
+        slow.release = threading.Event()
+        monkeypatch.setattr(store, "get_active_key_agent", slow.lookup)
+        yield slow
+        slow.release.set()
+
     @pytest.mark.anyio
-    async def test_one_owners_burst_is_limited(
-        self, cli: Any, store: PostgresStore, monkeypatch: pytest.MonkeyPatch
+    async def test_a_burst_leaves_room_for_others(self, slow: Any, store: PostgresStore) -> None:
+        """With the default settings: alice's lookups hang, bob's request still works."""
+        app = AuthMiddleware(lambda *_: None, _SECRET)
+        burst = [asyncio.create_task(app._key_error("alice", "k")) for _ in range(12)]
+        await asyncio.sleep(0.1)
+        assert await asyncio.wait_for(app._key_error("bob", "k"), 1) is None
+        assert slow.most < store._pool.max_size
+        slow.release.set()
+        assert await asyncio.gather(*burst) == [None] * 12
+        assert slow.most == middleware._MAX_KEY_LOOKUPS_PER_OWNER
+        await asyncio.sleep(0)
+        assert len(app._key_lookups) == 0
+
+    @pytest.mark.anyio
+    async def test_giving_up_does_not_free_a_running_lookup(
+        self, slow: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        running: list[str] = []
-        most = 0
+        """/health stops waiting for a hung lookup, but the lookup still counts."""
+        monkeypatch.setattr(middleware, "HEALTH_TIMEOUT", 0.05)
+        app = AuthMiddleware(lambda *_: None, _SECRET)
+        token = _signed(jti="k")
+        for _ in range(4):
+            assert await asyncio.gather(*(app._token_valid(token) for _ in range(3))) == [False] * 3
+        assert slow.most == middleware._MAX_KEY_LOOKUPS_PER_OWNER
+        slow.release.set()
 
-        def lookup(owner_id: str, key_id: str) -> None:
-            nonlocal most
-            running.append(owner_id)
-            most = max(most, running.count("alice"))
-            time.sleep(0.02)
-            running.remove(owner_id)
-
-        monkeypatch.setattr(store, "get_active_key_agent", lookup)
-        app = AuthMiddleware(lambda *_: None, _SECRET, max_concurrent_per_owner=3)
-        errors = await asyncio.gather(*(app._key_error("alice", "k") for _ in range(12)))
-        assert len(errors) == 12 and all(errors)
-        assert most == 3
-        assert len(app._key_checks) == 0
+    @pytest.mark.anyio
+    async def test_waiting_too_long_is_refused(
+        self, slow: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(middleware, "_KEY_LOOKUP_WAIT", 0.05)
+        app = AuthMiddleware(lambda *_: None, _SECRET)
+        burst = [asyncio.create_task(app._key_error("alice", "k")) for _ in range(5)]
+        done, waiting = await asyncio.wait(burst, timeout=0.5)
+        assert [type(d.exception()) for d in done] == [middleware._KeyLookupFailed] * 2
+        slow.release.set()
+        assert await asyncio.gather(*waiting) == [None] * 3
 
 
 class TestLastUsed:

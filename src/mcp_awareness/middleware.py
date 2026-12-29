@@ -217,6 +217,11 @@ class WellKnownMiddleware:
 _KEYS_UNAVAILABLE_RETRY_AFTER = 10
 # The same, when the user a token belongs to can't be looked up.
 _USER_LOOKUP_RETRY_AFTER = 5
+# Key lookups one owner may have in the database at once. Well below the store's 10
+# connections, so a burst from one owner leaves some for everyone else.
+_MAX_KEY_LOOKUPS_PER_OWNER = 3
+# Seconds a request waits for its turn to look up its key, before a 503.
+_KEY_LOOKUP_WAIT = 5.0
 # Owns the shared schemas. Nobody can sign in as it with an OAuth token.
 _SYSTEM_OWNER = "_system"
 
@@ -319,9 +324,9 @@ class AuthMiddleware:
         self._max_concurrent = max_concurrent_per_owner
         self._owner_inflight: OrderedDict[str, int] = OrderedDict()
         self._owner_lock = asyncio.Lock()
-        # Key checks come before the limit above, so each owner's are limited here.
-        # Weak: an owner's entry goes when no check of theirs is running or waiting.
-        self._key_checks: WeakValueDictionary[str, asyncio.Semaphore] = WeakValueDictionary()
+        # Key lookups come before the limit above, so they have a limit of their own.
+        # Weak: an owner's entry goes when no lookup of theirs is running or waiting.
+        self._key_lookups: WeakValueDictionary[str, asyncio.Semaphore] = WeakValueDictionary()
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -501,13 +506,30 @@ class AuthMiddleware:
 
         if not _can_be_stored(owner_id + key_id):
             return "Invalid token"
-        checks = self._key_checks.get(owner_id)
-        if checks is None:
-            checks = self._key_checks[owner_id] = asyncio.Semaphore(self._max_concurrent)
+        slots = self._key_lookups.get(owner_id)
+        if slots is None:
+            slots = asyncio.Semaphore(_MAX_KEY_LOOKUPS_PER_OWNER)
+            self._key_lookups[owner_id] = slots
         try:
-            # In a thread, so the database can't block the event loop.
-            async with checks:
-                agent = await asyncio.to_thread(store.get_active_key_agent, owner_id, key_id)
+            async with asyncio.timeout(_KEY_LOOKUP_WAIT):
+                await slots.acquire()
+        except TimeoutError as exc:
+            raise _KeyLookupFailed from exc
+
+        # In a thread, so the database can't block the event loop. The slot is freed when
+        # the lookup ends, not when its request gives up: the thread runs on regardless.
+        lookup = asyncio.ensure_future(
+            asyncio.to_thread(store.get_active_key_agent, owner_id, key_id)
+        )
+
+        def ended(done: asyncio.Future[str | None]) -> None:
+            slots.release()
+            if not done.cancelled():
+                done.exception()  # Seen, even if nobody is waiting for it any more.
+
+        lookup.add_done_callback(ended)
+        try:
+            agent = await asyncio.shield(lookup)
         except Exception as exc:
             logger.warning("Looking up a named key failed", exc_info=True)
             raise _KeyLookupFailed from exc

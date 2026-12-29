@@ -128,9 +128,9 @@ src/mcp_awareness/
 - Transport: stdio (default) or streamable-http via AWARENESS_TRANSPORT env var; HTTP on AWARENESS_HOST:AWARENESS_PORT/mcp
 - Secret path auth: `AWARENESS_MOUNT_PATH` env var (e.g., `/my-secret`) rewrites `/my-secret/mcp` → `/mcp`, returns 404 for all other paths. Used with Cloudflare WAF to block unauthenticated traffic at the edge.
 - Multi-tenant: `owner_id` column on all data tables, threaded via `contextvars.ContextVar` from auth middleware through store/collator. Default owner from `AWARENESS_DEFAULT_OWNER` or `getpass.getuser()`
-- JWT auth: opt-in via `AWARENESS_AUTH_REQUIRED=true`. `AuthMiddleware` validates Bearer tokens, extracts `sub` claim. Dual auth: self-signed JWTs (HS256) + OAuth provider tokens (RS256 via JWKS). Postgres RLS policies as defense-in-depth
+- JWT auth: opt-in via `AWARENESS_AUTH_REQUIRED=true`. `AuthMiddleware` validates Bearer tokens, extracts `sub` claim. A token with a `jti` is a named key and must match an active `agent_keys` row. Dual auth: self-signed JWTs (HS256) + OAuth provider tokens (RS256 via JWKS). Postgres RLS policies as defense-in-depth
 - OAuth 2.1 resource server: provider-agnostic JWKS validation (WorkOS, Auth0, Cloudflare Access, Keycloak). `/.well-known/oauth-protected-resource` serves RFC 9728 metadata. User identity resolved via OAuth lookup → email linking → auto-provisioning
-- CLI tools: `mcp-awareness-user` (add/list/set-password/export/delete), `mcp-awareness-token` (JWT generation), `mcp-awareness-secret` (signing secret), `mcp-awareness-migrate` (Alembic migrations). All registered as console_scripts in pyproject.toml
+- CLI tools: `mcp-awareness-user` (add/list/set-password/export/delete), `mcp-awareness-token` (create/list/revoke named keys; unnamed JWTs), `mcp-awareness-secret` (signing secret), `mcp-awareness-migrate` (Alembic migrations). All registered as console_scripts in pyproject.toml
 
 ## Deployment
 
