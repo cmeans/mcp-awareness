@@ -1,9 +1,10 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later | Copyright (C) 2026 Chris Means -->
 # Authentication Setup
 
-Awareness supports two authentication modes that can work independently or together:
+Awareness accepts three kinds of credentials, which can be used together:
 
-- **Self-signed JWT** — generate tokens with the CLI for scripts, edge providers, and programmatic access
+- **Named keys** — one for each agent, script or service, made with the CLI. Each can be revoked on its own
+- **Self-signed JWT** — unnamed tokens made with the CLI, which can't be revoked. Use a named key instead where you can
 - **OAuth 2.1** — external provider (WorkOS, Auth0, Cloudflare Access, Keycloak) for interactive clients like Claude Desktop and Claude Code
 
 Single-user deployments behind a Cloudflare tunnel + WAF don't need either — secret path auth is sufficient. Enable authentication when you need multi-user isolation.
@@ -14,9 +15,11 @@ Single-user deployments behind a Cloudflare tunnel + WAF don't need either — s
 
 | Mode | Use case | Setup |
 |------|----------|-------|
-| Self-signed JWT only | Scripts, edge providers, single admin | Generate secret + token via CLI |
+| CLI only | Scripts, edge providers, single admin | Generate secret + named keys via CLI |
 | OAuth only | Interactive AI clients, multi-user | Configure external provider |
-| Both (recommended) | Full deployment | OAuth for users, JWT for automation |
+| Both (recommended) | Full deployment | OAuth for users, named keys for automation |
+
+With sign-in on, the server starts only if `AWARENESS_JWT_SECRET` or `AWARENESS_OAUTH_ISSUER` is set, even if you use only named keys.
 
 ### 2. Set environment variables
 
@@ -124,7 +127,7 @@ mcp-awareness-token revoke <key-id> --user alice
 | `--kind` | `ai-agent` | `ai-agent`, `script`, `service` or `human` |
 | `--expires` | `90d` | Lifetime (`30d`, `24h`, `90d`, etc.) |
 
-The key is shown once; the server stores only a hash of it. It looks like `awareness_<key-id>_…`, so if you find one where it shouldn't be, its middle part is the ID to revoke. To replace one, create a second key with the same name, switch over, then revoke the first. The commands need `AWARENESS_DATABASE_URL`. If the database can't be reached, a request with a named key gets a 503 and can be tried again.
+The key is shown once; the server stores only a hash of it. It looks like `awareness_<key-id>_…`, so if you find one where it shouldn't be, its middle part is the ID to revoke. To replace one, create a second key with the same name, switch over, then revoke the first. The commands need `AWARENESS_DATABASE_URL`. If the database doesn't answer within 5 seconds, a request with a named key gets a 503 and can be tried again.
 
 **Unnamed tokens**, as before. They can't be listed or revoked:
 
@@ -230,15 +233,16 @@ Alembic migrations handle all schema changes automatically:
 2. Restart the server — migrations add `owner_id` columns, `users` table, OAuth columns, and RLS policies
 3. Existing data is backfilled to `AWARENESS_DEFAULT_OWNER`
 4. Pre-provision users with `mcp-awareness-user add`
-5. Generate tokens or configure OAuth provider
+5. Make named keys or configure OAuth provider
 
 ## How it works
 
 Awareness is an **OAuth 2.1 resource server** — it validates tokens but doesn't issue them.
 
+- **Named keys** (`awareness_…`) are looked up in the database, by hash, on every request
 - **Self-signed JWTs** are validated against `AWARENESS_JWT_SECRET` (symmetric HS256)
 - **OAuth tokens** are validated against the provider's public keys via JWKS (asymmetric RS256/ES256)
-- The server tries self-signed first, then falls back to OAuth validation
+- A named key is recognized by its prefix. For any other token, the server tries self-signed first, then falls back to OAuth validation
 - `/.well-known/oauth-protected-resource` serves RFC 9728 metadata for client discovery
 - 401 responses include `WWW-Authenticate` headers pointing to the OAuth provider
 - The provider's signing keys are cached for 5 minutes and refreshed in the background, so a request whose key is cached never waits for the provider. If a refresh fails or returns no usable keys, the server keeps using the cached keys and waits 30 seconds before trying again, for up to 24 hours after the last successful fetch; after that it drops them until a fetch succeeds. It answers 503 with `Retry-After`, not 401, when it can't get the key a token needs (a fetch gives up after about 5 seconds): it has no keys yet (or dropped them after 24 hours), the token names a key it hasn't seen and the fetch for it failed, or the key set was fetched less than 10 seconds ago (the key may be brand new). Clients then keep their token and retry. A token from another issuer, or a self-signed token that failed, gets 401 without a fetch. The JWKS URI must be http or https, and redirects aren't followed

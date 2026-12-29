@@ -315,6 +315,7 @@ class TestAgentKeysMigration:
             }
             _provision_rls_role(conn)
             cur.execute(f"GRANT SELECT, INSERT, UPDATE ON agent_keys TO {RLS_TEST_ROLE}")
+            cur.execute(f"GRANT SELECT ON users TO {RLS_TEST_ROLE}")
 
         # Under a non-superuser role, alice's key is hers alone.
         insert = (
@@ -352,8 +353,9 @@ class TestAgentKeysMigration:
         with ConnectionPool(role_dsn, min_size=1, max_size=1) as pool:
             store = object.__new__(PostgresStore)  # Only its queries: no table setup.
             store._pool = pool
-            assert store.get_key_owner("hash1") == "alice"
             assert store.get_key_owner("unknown") is None
+            # Last, so that a setting left behind would show this row below.
+            assert store.get_key_owner("hash1") == "alice"
             with pool.connection() as conn:
                 assert conn.execute("SELECT COUNT(*) FROM agent_keys").fetchone() == (0,)
             with pool.connection() as conn:

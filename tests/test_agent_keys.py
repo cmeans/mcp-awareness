@@ -289,6 +289,13 @@ class TestSignIn:
         assert (await _request(token))[0] == 401
 
     @pytest.mark.anyio
+    async def test_key_of_a_deleted_user_refused(self, cli: Any, pg_dsn: str) -> None:
+        token, _ = cli("create", "--user", "alice", "--agent", "dev")
+        with psycopg.connect(pg_dsn) as conn:
+            conn.execute("UPDATE users SET deleted = now() WHERE id = 'alice'")
+        assert (await _request(token))[0] == 401
+
+    @pytest.mark.anyio
     async def test_signed_token_needs_no_lookup(
         self, cli: Any, store: PostgresStore, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -391,15 +398,36 @@ class TestLookupLimit:
     async def test_waiting_too_long_is_refused(
         self, slow: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:
-        monkeypatch.setattr(middleware, "_KEY_LOOKUP_WAIT", 0.05)
+        """Whether for a turn or for the database's answer."""
+        monkeypatch.setattr(middleware, "_KEY_LOOKUP_TIMEOUT", 0.05)
         app = AuthMiddleware(lambda *_: None, _SECRET)
-        burst = [asyncio.create_task(app._key_owner(new_key()[1])) for _ in range(5)]
-        done, waiting = await asyncio.wait(burst, timeout=0.5)
-        assert [type(d.exception()) for d in done] == [middleware._KeyLookupFailed] * 2
+        burst = (app._key_owner(new_key()[1]) for _ in range(5))
+        refused = await asyncio.wait_for(asyncio.gather(*burst, return_exceptions=True), 1)
+        assert [type(r) for r in refused] == [middleware._KeyLookupFailed] * 5
+        assert slow.most == middleware._MAX_KEY_LOOKUPS
         warnings = [r for r in caplog.records if "can't be checked" in r.message]
         assert len(warnings) == 1  # Not one for each refused request.
         slow.release.set()
-        assert await asyncio.gather(*waiting) == ["alice"] * 3
+        monkeypatch.setattr(middleware, "_KEY_LOOKUP_TIMEOUT", 5)
+        assert await app._key_owner(new_key()[1]) == "alice"
+
+    @pytest.mark.anyio
+    async def test_a_flood_of_failures_does_not_fill_the_log(
+        self,
+        cli: Any,
+        store: PostgresStore,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        def fail(*_: Any) -> None:
+            raise RuntimeError("db down")
+
+        monkeypatch.setattr(store, "get_key_owner", fail)
+        app = AuthMiddleware(lambda *_: None, _SECRET)
+        for _ in range(5):
+            with pytest.raises(middleware._KeyLookupFailed):
+                await app._key_owner(new_key()[1])
+        assert caplog.text.count("RuntimeError: db down") == 1
 
     @pytest.mark.anyio
     async def test_a_failure_nobody_waits_for_is_quiet(

@@ -352,7 +352,7 @@ The awareness store may contain personal information. Securing the endpoint is n
 |-------|---------|-------------|
 | **Cloudflare WAF** | Blocks unauthorized traffic at the edge | All deployments |
 | **Secret path** | Server returns 404 for requests without the path prefix | All deployments |
-| **JWT auth** | Self-signed tokens for scripts and edge providers | Programmatic access |
+| **Named keys** | A revocable key for each agent, script or service | Programmatic access |
 | **OAuth 2.1** | External provider (WorkOS, Auth0, etc.) with per-user isolation | Multi-user deployments |
 
 For single-user deployments, secret path + WAF is sufficient. For multi-user, enable OAuth — see the [Auth Setup Guide](docs/auth-setup.md).

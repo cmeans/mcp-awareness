@@ -221,8 +221,8 @@ _USER_LOOKUP_RETRY_AFTER = 5
 # is isn't known until it's found, and anyone can send a made-up one. Well below the
 # store's 10 connections, so a flood of them leaves some for everything else.
 _MAX_KEY_LOOKUPS = 3
-# Seconds a request waits for its turn to look up its key, before a 503.
-_KEY_LOOKUP_WAIT = 5.0
+# Seconds a request waits for its key to be looked up, its turn included, before a 503.
+_KEY_LOOKUP_TIMEOUT = 5.0
 # Owns the shared schemas. Nobody can sign in as it with an OAuth token.
 _SYSTEM_OWNER = "_system"
 
@@ -283,11 +283,12 @@ def _can_be_stored(text: str) -> bool:
 
 
 class AuthMiddleware:
-    """Validate JWT Bearer token and set owner context.
+    """Validate the Bearer token and set owner context.
 
-    Supports dual auth: self-signed JWTs (via shared secret) and OAuth provider
-    tokens (via JWKS). Self-signed is tried first; if it fails and an OAuth
-    validator is configured, the token is validated against the provider's keys.
+    Accepts named keys (``awareness_...``, looked up in the database), self-signed
+    JWTs (via shared secret) and OAuth provider tokens (via JWKS). A named key is
+    recognized by its prefix. For a JWT, self-signed is tried first; if it fails and
+    an OAuth validator is configured, it's validated against the provider's keys.
 
     Includes per-owner concurrency limiting to prevent a single aggressive
     client from saturating the connection pool and DOSing other tenants.
@@ -327,7 +328,7 @@ class AuthMiddleware:
         self._owner_lock = asyncio.Lock()
         # Key lookups come before the limit above, so they have a limit of their own.
         self._key_lookups = asyncio.Semaphore(_MAX_KEY_LOOKUPS)
-        self._key_lookups_stuck_logged_at: float | None = None
+        self._key_lookup_failure_logged_at: float | None = None
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -498,17 +499,21 @@ class AuthMiddleware:
                 error = None
         return owner_id, error
 
-    def _log_key_lookups_stuck(self) -> None:
-        """Warn that key lookups aren't finishing, at most once a minute."""
+    def _log_key_lookup_failed(self, exc: Exception) -> None:
+        """Warn that keys can't be checked, at most once a minute: anyone can cause it."""
         now = time.monotonic()
-        last = self._key_lookups_stuck_logged_at
-        if last is None or now - last >= _KEYS_UNAVAILABLE_LOG_INTERVAL:
-            self._key_lookups_stuck_logged_at = now
+        last = self._key_lookup_failure_logged_at
+        if last is not None and now - last < _KEYS_UNAVAILABLE_LOG_INTERVAL:
+            return
+        self._key_lookup_failure_logged_at = now
+        if isinstance(exc, TimeoutError):
             logger.warning(
-                "Named keys can't be checked: no lookup finished within %g s. "
+                "Named keys can't be checked: no answer within %g s. "
                 "The database may be slow or stuck.",
-                _KEY_LOOKUP_WAIT,
+                _KEY_LOOKUP_TIMEOUT,
             )
+        else:
+            logger.warning("Named keys can't be checked: the lookup failed", exc_info=exc)
 
     async def _key_owner(self, key: str) -> str | None:
         """The user a named key belongs to, or None if the key isn't active.
@@ -520,28 +525,25 @@ class AuthMiddleware:
         if not is_well_formed(key):
             return None
         try:
-            async with asyncio.timeout(_KEY_LOOKUP_WAIT):
+            async with asyncio.timeout(_KEY_LOOKUP_TIMEOUT):
                 await self._key_lookups.acquire()
-        except TimeoutError as exc:
-            self._log_key_lookups_stuck()
-            raise _KeyLookupFailed from exc
-
-        # In a thread, so the database can't block the event loop. The slot is freed when
-        # the lookup ends, not when its request gives up: the thread runs on regardless.
-        lookup = asyncio.ensure_future(asyncio.to_thread(store.get_key_owner, key_hash(key)))
-
-        def ended(done: asyncio.Future[str | None]) -> None:
-            self._key_lookups.release()
-            if not done.cancelled():
-                done.exception()  # Seen, even if nobody is waiting for it any more.
-
-        lookup.add_done_callback(ended)
-        try:
-            owner_id: str | None = await asyncio.shield(lookup)
+                # In a thread, so the database can't block the event loop. The slot is
+                # freed when the lookup ends, not when its request gives up: the thread
+                # runs on regardless.
+                lookup = asyncio.ensure_future(
+                    asyncio.to_thread(store.get_key_owner, key_hash(key))
+                )
+                lookup.add_done_callback(self._key_lookup_ended)
+                owner_id: str | None = await asyncio.shield(lookup)
         except Exception as exc:
-            logger.warning("Looking up a named key failed", exc_info=True)
+            self._log_key_lookup_failed(exc)
             raise _KeyLookupFailed from exc
         return owner_id
+
+    def _key_lookup_ended(self, lookup: asyncio.Future[str | None]) -> None:
+        self._key_lookups.release()
+        if not lookup.cancelled():
+            lookup.exception()  # Seen, even if nobody is waiting for it any more.
 
     def _try_self_signed(self, token: str) -> tuple[str | None, str | None]:
         """Validate a self-signed JWT (from mcp-awareness-token CLI).
