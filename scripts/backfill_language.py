@@ -60,6 +60,7 @@ def main() -> None:
 
     import psycopg
 
+    from mcp_awareness.caller import SERVER
     from mcp_awareness.language import resolve_language
 
     with psycopg.connect(dsn) as conn:
@@ -115,9 +116,11 @@ def main() -> None:
                             print(f"  [dry-run] {row_id[:8]}... -> {lang:12s} | {desc}")
                         else:
                             with conn.transaction():
+                                # Recorded as the server's change, not as unknown.
                                 conn.execute(
-                                    "SELECT set_config('app.current_user', %s, true)",
-                                    (owner_id,),
+                                    "SELECT set_config('app.current_user', %s, true), "
+                                    "set_config('app.caller', %s, true)",
+                                    (owner_id, SERVER.to_json()),
                                 )
                                 conn.execute(
                                     "UPDATE entries SET language = %s::regconfig WHERE id = %s",

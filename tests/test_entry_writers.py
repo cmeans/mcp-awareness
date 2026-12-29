@@ -18,6 +18,8 @@
 
 from __future__ import annotations
 
+import threading
+import time
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -164,6 +166,24 @@ class TestRecorded:
             assert _get(store, entry.id).updated_by == _QA
             assert _events(pg_dsn, entry.id) == [("create", "dev"), ("update", "qa")]
 
+    def test_updated_by_goes_with_updated(self, store: PostgresStore, pg_dsn: str) -> None:
+        """An alert reported again unchanged is newer, by whoever sent it, but no change."""
+        data = {"alert_id": "a", "message": "1"}
+        with acting_as(DEV):
+            alert = store.upsert_alert(OWNER, "nas", [], "a", data)
+        with acting_as(QA):
+            store.upsert_alert(OWNER, "nas", [], "a", data)
+        entry = _get(store, alert.id)
+        assert entry.updated is not None and entry.updated_by == _QA
+        assert _events(pg_dsn, alert.id) == [("create", "dev")]
+
+    def test_language_counts_as_a_change(self, store: PostgresStore, pg_dsn: str) -> None:
+        entry_id = _add(store)
+        with acting_as(QA):
+            store.update_entry(OWNER, entry_id, {"language": "french"})
+        assert _get(store, entry_id).updated_by == _QA
+        assert _events(pg_dsn, entry_id)[-1] == ("update", "qa")
+
     def test_status_says_who_reported_it_but_keeps_no_history(
         self, store: PostgresStore, pg_dsn: str
     ) -> None:
@@ -208,6 +228,19 @@ class TestTheServerItself:
         entry = _get(store, entry_id)
         assert entry.data["state"] == "fired"
         assert entry.updated_by == {"id": SERVER.id, "basis": "server"}
+
+    def test_health_reports(self, store: PostgresStore, monkeypatch: pytest.MonkeyPatch) -> None:
+        """They're written in a thread that doesn't know the caller."""
+        seen: list[Caller | None] = []
+        fake = MagicMock()
+        fake.upsert_status.side_effect = lambda *_, **__: seen.append(caller.current.get())
+        monkeypatch.setattr(server_mod, "store", fake)
+        worker = threading.Thread(
+            target=server_mod._write_health, args=((), {"inventory": {}, "metrics": {}})
+        )
+        worker.start()
+        worker.join(10)
+        assert seen == [SERVER]
 
     def test_cleanup(self, store: PostgresStore, pg_dsn: str) -> None:
         store.upsert_preference(
@@ -278,6 +311,11 @@ class TestSignIn:
         assert seen == Caller("https://claude.ai/x", "oauth-client")
 
     @pytest.mark.anyio
+    async def test_a_long_app_name_is_cut(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        seen = await _seen_by_the_app(monkeypatch, "oauth", client_id="x" * 5000)
+        assert seen == Caller("x" * 200, "oauth-client")
+
+    @pytest.mark.anyio
     @pytest.mark.parametrize("claims", [{}, {"client_id": "a\x00b"}])
     async def test_oauth_app_not_named(
         self, monkeypatch: pytest.MonkeyPatch, claims: dict[str, str]
@@ -298,3 +336,33 @@ def test_starting_a_second_server_changes_nothing(store: PostgresStore, pg_dsn: 
     with acting_as(QA):
         store.update_entry(OWNER, entry_id, {"description": "x"})
     assert _events(pg_dsn, entry_id) == [("create", "dev"), ("update", "qa")]
+
+
+def test_first_start_does_not_deadlock_with_a_live_write(store: PostgresStore, pg_dsn: str) -> None:
+    """A new server may start on a database that isn't migrated yet, while another serves."""
+    entry_id = _add(store)
+    with psycopg.connect(pg_dsn) as conn:
+        conn.execute("DROP TRIGGER entries_record_event ON entries")
+        conn.execute("DROP TRIGGER entries_record_writer ON entries")
+        conn.execute("DROP FUNCTION record_entry_event(), record_entry_writer()")
+        conn.execute("DROP TABLE entry_events")
+        conn.execute("ALTER TABLE entries DROP COLUMN created_by, DROP COLUMN updated_by")
+    with psycopg.connect(pg_dsn) as live, psycopg.connect(pg_dsn, autocommit=True) as watch:
+        live.execute("SELECT id FROM entries WHERE id = %s FOR UPDATE", (entry_id,))
+        start = threading.Thread(target=store._create_tables)
+        start.start()
+        for _ in range(100):
+            waiting = watch.execute(
+                "SELECT 1 FROM pg_locks WHERE relation = 'entries'::regclass AND NOT granted"
+            ).fetchone()
+            if waiting:
+                break
+            time.sleep(0.05)
+        assert waiting
+        live.execute("UPDATE entries SET updated = now() WHERE id = %s", (entry_id,))
+        live.commit()
+        start.join(10)
+    assert not start.is_alive()
+    with acting_as(QA):
+        store.update_entry(OWNER, entry_id, {"description": "x"})
+    assert _events(pg_dsn, entry_id) == [("update", "qa")]

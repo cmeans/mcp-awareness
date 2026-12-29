@@ -408,7 +408,7 @@ class TestEntryWritersMigration:
             _set_rls_ctx(cur, "alice")
             cur.execute("""SELECT set_config('app.caller', '{"id": "dev"}', true)""")
             cur.execute(self._INSERT, ("new",))
-            cur.execute("UPDATE entries SET source = 'x'")
+            cur.execute("UPDATE entries SET source = 'x', updated = now()")
             cur.execute("SELECT id, created_by->>'id', updated_by->>'id' FROM entries ORDER BY id")
             assert cur.fetchall() == [("new", "dev", "dev"), ("old", None, "dev")]
             # Rows can be added and read, not changed.

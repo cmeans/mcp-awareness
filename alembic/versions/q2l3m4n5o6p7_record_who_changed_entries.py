@@ -51,11 +51,7 @@ BEGIN
     END IF;
     NEW.created_by := OLD.created_by;
     NEW.updated_by := OLD.updated_by;
-    IF NEW.deleted IS NOT DISTINCT FROM OLD.deleted
-       AND (NEW.source, NEW.tags, NEW.data, NEW.language, NEW.expires, NEW.logical_key)
-           IS DISTINCT FROM
-           (OLD.source, OLD.tags, OLD.data, OLD.language, OLD.expires, OLD.logical_key)
-    THEN
+    IF NEW.updated IS DISTINCT FROM OLD.updated THEN
         NEW.updated_by := NULLIF(current_setting('app.caller', true), '')::jsonb;
     END IF;
     RETURN NEW;
@@ -105,7 +101,8 @@ def upgrade() -> None:
             owner_id  TEXT NOT NULL,
             entry_id  TEXT NOT NULL,
             timestamp TIMESTAMPTZ NOT NULL DEFAULT now(),
-            op        TEXT NOT NULL CHECK (op IN ('create', 'update', 'delete', 'restore', 'purge')),
+            op        TEXT NOT NULL
+                CHECK (op IN ('create', 'update', 'delete', 'restore', 'purge')),
             caller    JSONB
         )
     """)

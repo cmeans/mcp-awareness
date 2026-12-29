@@ -56,7 +56,7 @@ The UNIQUE constraint is on `canonical_email`, not `email`. Users see and use th
 | `data` | JSONB | No | Object with type-specific fields. Structure depends on `type` — see below. Default: `{}`. |
 | `logical_key` | TEXT | Yes | Optional key for upsert deduplication. Unique within a source, across types: an upsert onto an entry of another type is rejected with `type_mismatch`. |
 | `created_by` | JSONB | Yes | Who created the entry, as `{"id", "basis"}`; see [`entry_events`](#table-entry_events). Set by a trigger, never by the caller. `NULL` if not known, as for every entry from before this column. |
-| `updated_by` | JSONB | Yes | Who changed it last, in the same form. `NULL` if it was never changed, or that caller isn't known. Deleting and restoring don't count. |
+| `updated_by` | JSONB | Yes | Who changed it last, in the same form. Changes whenever `updated` does. `NULL` if it was never changed, or that caller isn't known. Deleting and restoring don't count. |
 
 ### Indexes
 
@@ -335,7 +335,7 @@ RLS: enabled and forced, with `owner_isolation` and `owner_insert` policies on `
 
 ## Table: `entry_events`
 
-One row per change to an entry: who did what, and when. Triggers on `entries` add them in the same transaction. Statuses have none, because each report replaces the last one; a status's `created_by` says who sent it. Old values aren't here: they stay in the entry's `changelog`. `mcp-awareness-user export` and `delete` include a user's rows.
+One row per change to an entry: who did what, and when. Triggers on `entries` add them in the same transaction. Statuses have none, because each report replaces the last one; a status's `created_by` says who sent it. Old values aren't here: they stay in the entry's `changelog`. Rows are kept until the user is deleted, even after the entry is purged. `mcp-awareness-user export` and `delete` include a user's rows.
 
 | Column | Type | Nullable | Description |
 |--------|------|----------|-------------|
