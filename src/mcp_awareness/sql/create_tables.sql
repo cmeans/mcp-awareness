@@ -1,7 +1,7 @@
 /* name: create_tables */
 /* mode: templated */
 /* DDL for all tables: users, entries, reads, actions, embeddings, tool_calls, agents,
-   agent_keys.
+   agent_keys, entry_events.
    Creates tables, indexes (B-tree, GIN, HNSW), and the pgvector extension.
    {{default_owner}} — escaped default owner ID for column DEFAULT values
    {{embedding_dimensions}} — vector dimension for the embeddings VECTOR column
@@ -152,3 +152,90 @@ CREATE TABLE IF NOT EXISTS agent_keys (
 );
 CREATE INDEX IF NOT EXISTS idx_agent_keys_owner_agent
     ON agent_keys(owner_id, agent_id);
+
+/* Who changed each entry. Triggers, so no write path can be missed: they read the
+   caller from app.caller, which the store sets in every transaction.
+   Added only if missing: these statements lock the entries table. */
+CREATE TABLE IF NOT EXISTS entry_events (
+    id        BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    owner_id  TEXT NOT NULL,
+    entry_id  TEXT NOT NULL,
+    timestamp TIMESTAMPTZ NOT NULL DEFAULT now(),
+    op        TEXT NOT NULL CHECK (op IN ('create', 'update', 'delete', 'restore', 'purge')),
+    caller    JSONB
+);
+CREATE INDEX IF NOT EXISTS idx_entry_events_entry
+    ON entry_events(owner_id, entry_id, id);
+
+
+DO $do$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM pg_trigger
+        WHERE tgrelid = 'entries'::regclass AND tgname = 'entries_record_event'
+    ) THEN
+        RETURN;
+    END IF;
+
+    ALTER TABLE entries ADD COLUMN IF NOT EXISTS created_by JSONB;
+    ALTER TABLE entries ADD COLUMN IF NOT EXISTS updated_by JSONB;
+
+    CREATE FUNCTION record_entry_writer() RETURNS trigger LANGUAGE plpgsql AS $fn$
+    BEGIN
+        IF TG_OP = 'INSERT' THEN
+            NEW.created_by := NULLIF(current_setting('app.caller', true), '')::jsonb;
+            NEW.updated_by := NULL;
+            RETURN NEW;
+        END IF;
+        NEW.created_by := OLD.created_by;
+        NEW.updated_by := OLD.updated_by;
+        IF NEW.deleted IS NOT DISTINCT FROM OLD.deleted
+           AND (NEW.source, NEW.tags, NEW.data, NEW.language, NEW.expires, NEW.logical_key)
+               IS DISTINCT FROM
+               (OLD.source, OLD.tags, OLD.data, OLD.language, OLD.expires, OLD.logical_key)
+        THEN
+            NEW.updated_by := NULLIF(current_setting('app.caller', true), '')::jsonb;
+        END IF;
+        RETURN NEW;
+    END
+    $fn$;
+
+    CREATE FUNCTION record_entry_event() RETURNS trigger LANGUAGE plpgsql AS $fn$
+    DECLARE
+        entry entries%ROWTYPE;
+        op TEXT;
+    BEGIN
+        IF TG_OP = 'DELETE' THEN
+            entry := OLD;
+            op := 'purge';
+        ELSIF TG_OP = 'INSERT' THEN
+            entry := NEW;
+            op := 'create';
+        ELSE
+            entry := NEW;
+            op := CASE
+                WHEN NEW.deleted IS NOT NULL AND OLD.deleted IS NULL THEN 'delete'
+                WHEN NEW.deleted IS NULL AND OLD.deleted IS NOT NULL THEN 'restore'
+                WHEN (NEW.source, NEW.tags, NEW.data, NEW.language, NEW.expires, NEW.logical_key)
+                     IS DISTINCT FROM
+                     (OLD.source, OLD.tags, OLD.data, OLD.language, OLD.expires, OLD.logical_key)
+                THEN 'update'
+            END;
+        END IF;
+        IF op IS NOT NULL AND entry.type <> 'status' THEN
+            INSERT INTO entry_events (owner_id, entry_id, op, caller)
+            VALUES (entry.owner_id, entry.id, op,
+                    NULLIF(current_setting('app.caller', true), '')::jsonb);
+        END IF;
+        RETURN NULL;
+    END
+    $fn$;
+
+    CREATE TRIGGER entries_record_writer
+        BEFORE INSERT OR UPDATE ON entries
+        FOR EACH ROW EXECUTE FUNCTION record_entry_writer();
+    CREATE TRIGGER entries_record_event
+        AFTER INSERT OR UPDATE OR DELETE ON entries
+        FOR EACH ROW EXECUTE FUNCTION record_entry_event();
+END
+$do$;

@@ -30,6 +30,7 @@ from typing import Any
 from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from . import caller
 from .agent_keys import KEY_PREFIX, is_well_formed, key_hash
 from .failed_keys import FailedKeys, address_group
 from .health import HEALTH_TIMEOUT
@@ -224,6 +225,8 @@ _USER_LOOKUP_RETRY_AFTER = 5
 # is isn't known until it's found, and anyone can send a made-up one. Well below the
 # store's 10 connections, so a flood of them leaves some for everything else.
 _MAX_KEY_LOOKUPS = 3
+# Longest OAuth client name to record with each change.
+_MAX_CLIENT_ID = 200
 # Seconds a request waits for its key to be looked up, its turn included, before a 503.
 _KEY_LOOKUP_TIMEOUT = 5.0
 # Owns the shared schemas. Nobody can sign in as it with an OAuth token.
@@ -387,6 +390,7 @@ class AuthMiddleware:
             await resp(scope, receive, send)
             return
 
+        caller.current.set(None)
         try:
             owner_id, error = await self._authenticate(token, scope)
         except _SigningKeysUnavailable:
@@ -507,7 +511,7 @@ class AuthMiddleware:
         _UserLookupFailed when the user can't be looked up, _KeyLookupFailed when a
         named key can't be, _TooManyFailedKeys when the caller's address sent too many
         that don't work, and _UnknownUser when the token is valid but belongs to no
-        user here.
+        user here. Sets caller.current when the token says who is calling.
         """
         if token.startswith(KEY_PREFIX):
             owner_id = await self._key_owner(token, scope)
@@ -595,16 +599,20 @@ class AuthMiddleware:
                 # runs on regardless.
                 lookup = asyncio.ensure_future(asyncio.to_thread(store.get_key_owner, hashed))
                 lookup.add_done_callback(partial(self._key_lookup_ended, group, hashed))
-                owner_id: str | None = await asyncio.shield(lookup)
+                found: tuple[str, str] | None = await asyncio.shield(lookup)
         except _TooManyFailedKeys:
             raise
         except Exception as exc:
             self._log_key_lookup_failed(exc)
             raise _KeyLookupFailed from exc
+        if found is None:
+            return None
+        owner_id, agent = found
+        caller.current.set(caller.Caller(agent, "key"))
         return owner_id
 
     def _key_lookup_ended(
-        self, group: str, hashed: str, lookup: asyncio.Future[str | None]
+        self, group: str, hashed: str, lookup: asyncio.Future[tuple[str, str] | None]
     ) -> None:
         """Free the slot and count the result, even if nobody is waiting for it any more."""
         self._key_lookups.release()
@@ -680,6 +688,8 @@ class AuthMiddleware:
         if resolved_id is None:
             logger.warning("Sign-in refused: no user for owner_id=%r", owner_id)
             raise _UnknownUser
+        if (client := claims.get("client_id")) and _can_be_stored(client):
+            caller.current.set(caller.Caller(client[:_MAX_CLIENT_ID], "oauth-client"))
         return resolved_id
 
     def _resolve_user(self, claims: dict[str, str], token: str) -> str | None:

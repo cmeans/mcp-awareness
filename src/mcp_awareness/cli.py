@@ -588,6 +588,16 @@ def _user_export(dsn: str, args: argparse.Namespace) -> None:
                     c[k] = v.isoformat()
         data["tool_calls"] = tool_calls
 
+        # Who changed each entry
+        cur.execute(
+            "SELECT * FROM entry_events WHERE owner_id = %s ORDER BY id",
+            (args.user_id,),
+        )
+        entry_events = cur.fetchall()
+        for event in entry_events:
+            event["timestamp"] = event["timestamp"].isoformat()
+        data["entry_events"] = entry_events
+
         # Registered agents
         cur.execute(
             "SELECT * FROM agents WHERE owner_id = %s ORDER BY name",
@@ -649,6 +659,8 @@ def _user_delete(dsn: str, args: argparse.Namespace) -> None:
         agents_deleted = cur.rowcount
         cur.execute("DELETE FROM entries WHERE owner_id = %s", (args.user_id,))
         entries_deleted = cur.rowcount
+        # After the entries: deleting those adds rows.
+        cur.execute("DELETE FROM entry_events WHERE owner_id = %s", (args.user_id,))
         cur.execute("DELETE FROM users WHERE id = %s", (args.user_id,))
         user_deleted = cur.rowcount
 
