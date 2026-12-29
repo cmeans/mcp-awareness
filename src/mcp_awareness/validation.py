@@ -23,12 +23,23 @@ protocol stays swappable (no jsonschema import in store.py).
 
 from __future__ import annotations
 
+import contextlib
 from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
     from mcp_awareness.schema import Entry
 
 from jsonschema import Draft202012Validator, ValidationError
+from jsonschema.exceptions import SchemaError
+from jsonschema.validators import SPECIFICATIONS
+from referencing import Resource
+from referencing.exceptions import (
+    InvalidAnchor,
+    NoSuchAnchor,
+    PointerToNowhere,
+    Unresolvable,
+)
+from referencing.jsonschema import DRAFT202012
 
 
 def compose_schema_logical_key(family: str, version: str) -> str:
@@ -43,11 +54,78 @@ def compose_schema_logical_key(family: str, version: str) -> str:
 def validate_schema_body(schema: Any) -> None:
     """Validate a schema body against the JSON Schema Draft 2020-12 meta-schema.
 
+    Every $ref and $dynamicRef must also point to a schema inside this one, or to
+    a standard meta-schema (drafts 3 to 2020-12).
+
     Raises jsonschema.exceptions.SchemaError on invalid schema. Callers at
     the MCP boundary translate this into a structured 'invalid_schema' error
     response; direct callers (CLI) format to stderr.
     """
     Draft202012Validator.check_schema(schema)
+    root = DRAFT202012.create_resource(schema)
+    uri = root.id() or ""
+    registry = SPECIFICATIONS.with_resource(uri, root)
+    # Index the anchors and embedded $ids once: otherwise each lookup of one
+    # goes through the whole schema again. A part written for an older draft can make
+    # that fail; pointers such as "#/$defs/x" still resolve without it.
+    with contextlib.suppress(Exception):
+        registry = registry.crawl()
+    _check_references(root, registry.resolver(uri))
+
+
+def _check_references(resource: Resource[Any], resolver: Any) -> None:
+    """Raise SchemaError for the first reference in resource that isn't to a schema.
+
+    Follows the schema's own structure, so a "$ref" inside plain data, such as a
+    const or a property of that name, isn't taken for a reference.
+    """
+    contents = resource.contents
+    if not isinstance(contents, dict):
+        return
+    for keyword in ("$ref", "$dynamicRef"):
+        if keyword not in contents:
+            continue
+        try:
+            target = resolver.lookup(contents[keyword]).contents
+        except Exception:  # referencing also lets ValueError, AttributeError, ... out
+            target = None
+        if not isinstance(target, (dict, bool)):
+            raise SchemaError(_missing_reference(f"{keyword} {contents[keyword]!r}"))
+    # Always 2020-12's structure, which is what check_schema has checked, even
+    # where a part names an older draft in its own $schema.
+    for sub_contents in DRAFT202012.subresources_of(contents):
+        sub = DRAFT202012.create_resource(sub_contents)
+        try:
+            sub_resolver = resolver.in_subresource(sub)
+        except ValueError:
+            raise SchemaError(f"$id {sub.id()!r} isn't a valid address.") from None
+        _check_references(sub, sub_resolver)
+
+
+def _missing_reference(reference: str) -> str:
+    return (
+        f"{reference} doesn't point to a schema inside this one. A schema must contain"
+        " everything it refers to: put the definition under $defs and refer to it as"
+        " '#/$defs/<name>'."
+    )
+
+
+def _reference_text(e: Unresolvable) -> str:
+    """The reference as the schema wrote it, as far as the error says."""
+    cause = e.__cause__ or e
+    if isinstance(cause, (NoSuchAnchor, InvalidAnchor)):
+        return f"#{cause.anchor}"
+    if isinstance(cause, PointerToNowhere):
+        return f"#{cause.ref}"
+    return str(e.ref)
+
+
+class SchemaReferenceError(Exception):
+    """Raised when a stored schema refers to something it doesn't contain.
+
+    register_schema refuses such a schema, but older versions stored it. Callers
+    at the MCP boundary translate this into a structured invalid_schema error.
+    """
 
 
 _MAX_VALIDATION_ERRORS = 50
@@ -68,9 +146,17 @@ def validate_record_content(schema_body: dict[str, Any], content: Any) -> list[d
 
     Empty list means valid. List truncated at _MAX_VALIDATION_ERRORS; when
     truncated, final entry is {'truncated': True, 'total_errors': <n>}.
+
+    Raises SchemaReferenceError if the schema refers to something it doesn't contain.
     """
-    validator = Draft202012Validator(schema_body)
-    all_errors = sorted(validator.iter_errors(content), key=lambda e: e.path)
+    # SPECIFICATIONS holds the standard meta-schemas, so a schema can refer to them.
+    validator = Draft202012Validator(schema_body, registry=SPECIFICATIONS)
+    try:
+        all_errors = sorted(validator.iter_errors(content), key=lambda e: e.path)
+    except Unresolvable as e:
+        raise SchemaReferenceError(
+            _missing_reference(f"The reference {_reference_text(e)!r}")
+        ) from None
     if len(all_errors) <= _MAX_VALIDATION_ERRORS:
         return [_flatten_error(e) for e in all_errors]
     kept = [_flatten_error(e) for e in all_errors[:_MAX_VALIDATION_ERRORS]]

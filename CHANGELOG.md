@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **`search` takes less time.** On one server with about 9,800 entries, the search query took about a quarter less time, with the same results. ([#569](https://github.com/cmeans/mcp-awareness/pull/569))
+- **A schema must contain everything it refers to.** `register_schema` and `mcp-awareness-register-schema` now refuse a `$ref` that points outside the schema or to nothing in it, and checking content against such a schema stored earlier gives an `invalid_schema` error when it reaches that `$ref`. If you have one, register a new version with the definitions under `$defs`. ([#570](https://github.com/cmeans/mcp-awareness/pull/570))
 
 ## [0.19.0] - 2026-12-29
 

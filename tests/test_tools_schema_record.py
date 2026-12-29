@@ -1575,3 +1575,115 @@ async def test_records_are_saved_side_by_side(configured_server, monkeypatch):
         saving.start()
         saving.join(timeout=10)
         assert not saving.is_alive()
+
+
+_REFERS_ELSEWHERE = {"$ref": "https://schemas.example/other.json"}
+
+
+@pytest.mark.anyio
+async def test_register_schema_refuses_a_reference_to_elsewhere(configured_server, store):
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    from mcp_awareness.tools import register_schema
+
+    with pytest.raises(ToolError) as excinfo:
+        await register_schema(
+            source="test",
+            tags=[],
+            description="refers elsewhere",
+            family="thing",
+            version="1",
+            schema={"properties": {"a": _REFERS_ELSEWHERE}},
+        )
+    err = _parse_tool_error(excinfo)["error"]
+    assert err["code"] == "invalid_schema"
+    assert "schemas.example/other.json" in err["message"]
+    assert "$defs" in err["message"]
+    assert store.find_schema(TEST_OWNER, "thing:1") is None
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("content", [{"a": 1}, '{"a": 1}'], ids=["object", "JSON as text"])
+async def test_stored_schema_that_refers_elsewhere(configured_server, store, monkeypatch, content):
+    """A schema stored by an older version gives a clear error, and nothing is saved."""
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    from mcp_awareness import validation
+    from mcp_awareness.tools import create_record, register_schema, update_entry
+
+    async def register(version, schema):
+        await register_schema(
+            source="test",
+            tags=[],
+            description="thing",
+            family="thing",
+            version=version,
+            schema=schema,
+        )
+
+    async def create(version):
+        return await create_record(
+            source="test",
+            tags=[],
+            description="a thing",
+            logical_key="thing-one",
+            schema_ref="thing",
+            schema_version=version,
+            content={"b": 1},
+        )
+
+    with monkeypatch.context() as m:
+        m.setattr(validation, "_check_references", lambda *a: None)
+        # A record without "a" doesn't reach the reference.
+        await register("1", {"type": "object", "properties": {"a": _REFERS_ELSEWHERE}})
+        await register("2", _REFERS_ELSEWHERE)
+    entry_id = json.loads(await create("1"))["id"]
+
+    with pytest.raises(ToolError) as excinfo:
+        await create("2")
+    err = _parse_tool_error(excinfo)["error"]
+    assert (err["code"], err["schema_ref"], err["schema_version"]) == (
+        "invalid_schema",
+        "thing",
+        "2",
+    )
+
+    with pytest.raises(ToolError) as excinfo:
+        await update_entry(entry_id=entry_id, content=content)
+    err = _parse_tool_error(excinfo)["error"]
+    assert (err["code"], err["schema_ref"], err["schema_version"]) == (
+        "invalid_schema",
+        "thing",
+        "1",
+    )
+    assert "Register a new version" in err["message"]
+    assert store.get_entry_by_id(TEST_OWNER, entry_id).data["content"] == {"b": 1}
+
+
+@pytest.mark.anyio
+async def test_update_entry_reports_an_unexpected_validation_error(configured_server, monkeypatch):
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    from mcp_awareness import validation
+    from mcp_awareness.tools import create_record, register_schema, update_entry
+
+    await register_schema(
+        source="test", tags=[], description="any", family="any", version="1", schema={}
+    )
+    created = await create_record(
+        source="test",
+        tags=[],
+        description="one",
+        logical_key="one",
+        schema_ref="any",
+        schema_version="1",
+        content={"b": 1},
+    )
+
+    def _boom(schema, content):
+        raise RecursionError("too deep")
+
+    monkeypatch.setattr(validation, "validate_record_content", _boom)
+    with pytest.raises(ToolError) as excinfo:
+        await update_entry(entry_id=json.loads(created)["id"], content={"b": 2})
+    assert _parse_tool_error(excinfo)["error"]["code"] == "validation_error"

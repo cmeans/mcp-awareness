@@ -84,11 +84,14 @@ def test_cli_register_schema_happy_path(pg_dsn, system_schema_file, monkeypatch,
     assert entry.data["learned_from"] == "cli-bootstrap"
 
 
-def test_cli_register_schema_rejects_invalid_schema_file(pg_dsn, monkeypatch, capsys):
+@pytest.mark.parametrize(
+    "schema", [{"type": "strng"}, {"$ref": "https://schemas.example/other.json"}]
+)
+def test_cli_register_schema_rejects_invalid_schema_file(pg_dsn, monkeypatch, capsys, schema):
     from mcp_awareness.cli_register_schema import main
 
     with tempfile.NamedTemporaryFile(suffix=".json", mode="w", delete=False) as f:
-        json.dump({"type": "strng"}, f)  # invalid
+        json.dump(schema, f)
         path = f.name
 
     monkeypatch.setenv("AWARENESS_DATABASE_URL", pg_dsn)
