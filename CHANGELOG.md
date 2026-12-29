@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **OAuth sign-in: a new sign-in is matched to a user by email only if the provider says the email is verified.** If yours doesn't send `email_verified`, see the [sign-in guide](https://github.com/cmeans/mcp-awareness/blob/main/docs/auth-setup.md#resolution-order). People already linked to their sign-in, with the same issuer URL, aren't affected. ([#572](https://github.com/cmeans/mcp-awareness/pull/572))
 - **OAuth sign-in: if your provider's issuer URL has changed since people first signed in, update it in the database when you upgrade**, or they are refused. The [sign-in guide](https://github.com/cmeans/mcp-awareness/blob/main/docs/auth-setup.md#resolution-order) has the command. ([#572](https://github.com/cmeans/mcp-awareness/pull/572))
 - **OAuth sign-in: if the database can't be reached, the request gets a 503** and the client can try again. ([#572](https://github.com/cmeans/mcp-awareness/pull/572))
+- **An entry's language is now detected from its first 5,000 characters.** Saving a very long text takes less time. To set the language yourself, pass a supported `language`. ([#573](https://github.com/cmeans/mcp-awareness/pull/573))
 
 ## [0.19.0] - 2026-12-29
 

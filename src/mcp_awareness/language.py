@@ -219,6 +219,10 @@ REGCONFIG_TO_ISO_639_1: Final[dict[str, str]] = {v: k for k, v in ISO_639_1_TO_R
 # the lower bound documented by lingua-py for acceptable accuracy.
 _MIN_DETECTION_LENGTH: Final[int] = 20
 
+# How much of a text detection reads: its start is enough to tell the language, and
+# reading all of a long text takes longer.
+_MAX_DETECTION_LENGTH: Final[int] = 5000
+
 # Lazy singleton state for the lingua detector.
 # ``_detector_probed`` flips to True after the first load attempt so we
 # don't re-probe on every call.  ``_detector`` is None either because we
@@ -324,12 +328,13 @@ def detect_language(text: str) -> str | None:
     ``compute_language_confidence_values`` are normalized across all
     languages and are not comparable across inputs.
     """
-    if not text or len(text.strip()) < _MIN_DETECTION_LENGTH:
+    sample = text.strip()[:_MAX_DETECTION_LENGTH]
+    if len(sample) < _MIN_DETECTION_LENGTH:
         return None
     detector = _get_detector()
     if detector is None:
         return None
-    detected = detector.detect_language_of(text)
+    detected = detector.detect_language_of(sample)
     if detected is None:
         return None
     iso = detected.iso_code_639_1.name.lower()
@@ -344,12 +349,13 @@ def detect_language_iso(text: str) -> str | None:
     detection fails or text is too short.  Used by the unsupported-language
     alert infrastructure to identify *which* unsupported language was detected.
     """
-    if not text or len(text.strip()) < _MIN_DETECTION_LENGTH:
+    sample = text.strip()[:_MAX_DETECTION_LENGTH]
+    if len(sample) < _MIN_DETECTION_LENGTH:
         return None
     detector = _get_detector()
     if detector is None:
         return None
-    detected = detector.detect_language_of(text)
+    detected = detector.detect_language_of(sample)
     if detected is None:
         return None
     return detected.iso_code_639_1.name.lower()
