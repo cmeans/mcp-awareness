@@ -526,11 +526,7 @@ class AuthMiddleware:
             raise _UserLookupFailed from exc
 
         if resolved_id is None:
-            logger.warning(
-                "Sign-in refused: no user for owner_id=%r (issuer %r)",
-                owner_id,
-                claims.get("oauth_issuer"),
-            )
+            logger.warning("Sign-in refused: no user for owner_id=%r", owner_id)
             raise _UnknownUser
         return resolved_id
 
