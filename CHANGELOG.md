@@ -15,8 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Two changes to the same entry at the same moment are now both kept.** Before, `update_entry` or `update_intention` could undo the other change, `report_status` could leave two statuses for one source, and a briefing could set an intention back to `fired` just after it was completed. ([#576](https://github.com/cmeans/mcp-awareness/pull/576))
 
 ### Security
-- **An address that keeps sending named keys that don't work is refused for a while**, except for keys that worked in the last day. If your server isn't behind Cloudflare, check that `AWARENESS_OAUTH_PROXY_IP_HEADERS` names the right header: see the [sign-in guide](https://github.com/cmeans/mcp-awareness/blob/main/docs/auth-setup.md#mcp-awareness-token). ([#NNN](https://github.com/cmeans/mcp-awareness/pull/NNN))
-- **With `AWARENESS_MOUNT_PATH` and `AWARENESS_AUTH_REQUIRED` both set, a request outside the secret path gets a 404 before its token is checked.** Before, it was checked first, and one without a valid token got a 401. ([#NNN](https://github.com/cmeans/mcp-awareness/pull/NNN))
+- **An address that keeps sending named keys that don't work is refused for a while**, except for keys that worked in the last day. If your server isn't behind Cloudflare, check that `AWARENESS_OAUTH_PROXY_IP_HEADERS` names the right header: see the [sign-in guide](https://github.com/cmeans/mcp-awareness/blob/main/docs/auth-setup.md#mcp-awareness-token). ([#578](https://github.com/cmeans/mcp-awareness/pull/578))
+- **With `AWARENESS_MOUNT_PATH` and `AWARENESS_AUTH_REQUIRED` both set, a request outside the secret path gets a 404 before its token is checked.** Before, it was checked first, and one without a valid token got a 401. ([#578](https://github.com/cmeans/mcp-awareness/pull/578))
 
 ## [0.19.1] - 2026-12-29
 
