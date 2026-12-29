@@ -53,7 +53,11 @@ limit changes. Each cell shows 0.18.4 → 0.19.0:
   by side. With less, they're slower than in 0.18.4.
 - **Other requests wait less while searches run.** 0.18.4 did one thing at a time,
   so another request had to wait for the searches ahead of it. The more CPU the
-  database has, the bigger the gain.
+  database has, the bigger the gain. With nothing else running, the call takes
+  about 45 ms in both versions.
+- **People who share a server also share its speed.** One person's searches can
+  slow down another person's requests, as in the last column. A search compares
+  only that person's own entries.
 - **A faster embedding provider changes the comparison.** With one that takes
   5 ms and 2 CPUs, one search went from 23 to 105 ms, and ten at once from 212 to
   392 ms each. 0.18.4 handled one search at a time, so it gained the most from a
@@ -120,9 +124,10 @@ the [README](../README.md#docker-compose). If Docker has only one CPU, set it to
 - **Speed:** measured the same day over HTTP, with both versions' server images
   limited to 0.5 CPU and 512 MB, and Postgres to 256 MB. A stand-in for the
   embedding provider took a fixed 50 ms, or 5 ms where noted. Each figure is the
-  middle one of three runs. For the `get_knowledge` column, ten clients each
-  kept one search running, while another client asked for one entry at a time. The Compose files' database role bypasses row-level security, so times
-  can differ where it applies.
+  middle one of three runs. For the `get_knowledge` column, ten clients each kept
+  one search running, while another client asked for one entry at a time. The
+  Compose files' database role bypasses row-level security, so times can differ
+  where it applies.
 - **Versions:** 0.18.4, and 0.19.0's code just before its release.
 
 To time the search query on your own hardware, with made-up entries, see
