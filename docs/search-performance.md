@@ -6,7 +6,8 @@ takes, and what its limits are. The numbers compare 0.19.0 with 0.18.4.
 
 **In short:** 0.19.0 finds more of what you stored. In exchange, a single search
 takes longer, about twice as long in our main test, and that time grows with
-your store. Give the database 2 CPUs if several searches run at once.
+your store. Other requests wait much less while searches run. Give the database
+2 CPUs if several searches run at once.
 
 Finding entries by meaning needs an embedding provider, which is off by default:
 see [Enable semantic search](deployment-guide.md#optional-enable-semantic-search).
@@ -41,18 +42,18 @@ Typical times through the server, with `docker-compose.yaml`'s limits and 50 ms
 allowed for the embedding provider to process the query. Only the database's CPU
 limit changes. Each cell shows 0.18.4 → 0.19.0:
 
-| Postgres CPU limit | One search | Ten at once: wait for each | A `get_knowledge` call while ten searches run |
+| Postgres CPU limit | One search | Ten at once: wait for each | A `get_knowledge` call while ten searches keep running |
 |---|---|---|---|
-| 2 (the default) | 72 → 149 ms | 637 → 441 ms | 119 → 68 ms |
-| 1 | 73 → 146 ms | 625 → 803 ms | 119 → 111 ms |
-| 0.5 (the default before 0.19.0) | 71 → 193 ms | 627 → 1,420 ms | 136 → 276 ms |
+| 2 (the default) | 72 → 149 ms | 637 → 441 ms | 697 → 147 ms |
+| 1 | 73 → 146 ms | 625 → 803 ms | 700 → 207 ms |
+| 0.5 (the default before 0.19.0) | 71 → 193 ms | 627 → 1,420 ms | 710 → 382 ms |
 
 - **One search takes longer** because of the comparison with every entry.
 - **Several at once are faster with 2 CPUs**, because 0.19.0 runs up to four side
   by side. With less, they're slower than in 0.18.4.
-- **Other requests also depend on the database's CPU.** With 2 CPUs they wait less
-  than in 0.18.4, and the slowest `get_knowledge` call took 0.4 s instead of
-  0.9 s. With half a CPU they wait longer.
+- **Other requests wait less while searches run.** 0.18.4 did one thing at a time,
+  so another request had to wait for the searches ahead of it. The more CPU the
+  database has, the bigger the gain.
 - **A faster embedding provider changes the comparison.** With one that takes
   5 ms and 2 CPUs, one search went from 23 to 105 ms, and ten at once from 212 to
   392 ms each. 0.18.4 handled one search at a time, so it gained the most from a
@@ -82,8 +83,8 @@ the [README](../README.md#docker-compose). If Docker has only one CPU, set it to
   time, the server leveled off at about 270 to 340 MB, against about 105 MB for
   0.18.4. Many clients asking for large pages of large entries can need more
   ([#561](https://github.com/cmeans/mcp-awareness/issues/561)).
-- **A very large store may need another approach.** These tests stop at about
-  10,000 entries.
+- **A very large store may need another approach.** The timings above stop at
+  about 10,000 entries.
 - **When it can search by meaning, `search` returns something even when nothing
   fits**, unless no entry passes your filters. You can set a
   [relevance cutoff](language-guide.md#marking-weak-matches), which is off by
@@ -119,8 +120,8 @@ the [README](../README.md#docker-compose). If Docker has only one CPU, set it to
 - **Speed:** measured the same day over HTTP, with both versions' server images
   limited to 0.5 CPU and 512 MB, and Postgres to 256 MB. A stand-in for the
   embedding provider took a fixed 50 ms, or 5 ms where noted. Each figure is the
-  middle one of three runs. The `get_knowledge` calls asked for one entry, one
-  call after another. The Compose files' database role bypasses row-level security, so times
+  middle one of three runs. For the `get_knowledge` column, ten clients each
+  kept one search running, while another client asked for one entry at a time. The Compose files' database role bypasses row-level security, so times
   can differ where it applies.
 - **Versions:** 0.18.4, and 0.19.0's code just before its release.
 
