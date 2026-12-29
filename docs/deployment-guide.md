@@ -38,7 +38,7 @@ When you're ready for a stable URL, continue to the secure deployment section be
 
 > **Platform note:** These instructions were developed on Fedora Linux. Other Linux distributions and macOS should work with minor adjustments. Windows is untested and likely requires WSL or similar.
 
-- Docker and Docker Compose. If Docker has only one CPU (`docker info --format '{{.NCPU}}'`), put `AWARENESS_PG_CPUS=1` in a `.env` file next to the Compose file, or Postgres won't start
+- Docker and Docker Compose 2.18 or newer (`docker compose version`). If Docker has only one CPU (`docker info --format '{{.NCPU}}'`), put `AWARENESS_PG_CPUS=1` in a `.env` file next to the Compose file, or Postgres won't start
 - [cloudflared](https://github.com/cloudflare/cloudflared/releases) installed
 - A [Cloudflare account](https://dash.cloudflare.com/sign-up) with a domain (for named tunnel)
 - An MCP-compatible AI client. Best results with capable models like Claude Sonnet 4.6 or Opus 4.6
@@ -50,10 +50,10 @@ If you just want to test locally without public access:
 ```bash
 git clone https://github.com/cmeans/mcp-awareness.git
 cd mcp-awareness
-docker compose up -d
+docker compose up -d mcp-awareness
 ```
 
-The server is running on port 8420 with Postgres for storage. Use `http://localhost:8420/mcp` as the endpoint in Claude Desktop or Claude Code.
+This starts the server and its database, without a tunnel. The server is running on port 8420 with Postgres for storage. Use `http://localhost:8420/mcp` as the endpoint in Claude Desktop or Claude Code.
 
 ## Secure deployment (recommended)
 
@@ -110,6 +110,8 @@ Create a `.env` file in your project directory (**do not commit this file**):
 
 ```bash
 AWARENESS_MOUNT_PATH=/your-generated-secret-here
+# The credentials file from `cloudflared tunnel create`
+CLOUDFLARED_CREDS=~/.cloudflared/<your-tunnel-id>.json
 ```
 
 ### Step 4: Start the stack
