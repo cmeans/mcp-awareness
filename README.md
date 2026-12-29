@@ -258,7 +258,7 @@ See the [Auth Setup Guide](docs/auth-setup.md) for complete configuration instru
 |----------|---------|-------------|
 | `POSTGRES_PASSWORD` | `awareness-dev` | Postgres password. Change for any non-demo deployment. If it contains `'` or `\`, set `AWARENESS_DATABASE_URL` yourself too. |
 | `AWARENESS_PG_DATA` | `~/awareness-pg` | Host path for Postgres data volume. |
-| `AWARENESS_PG_CPUS` | `2.0` | The most CPUs Postgres may use in the Compose files. Lower values slow down `search`, most of all several at once: with about 9,600 entries, ten at once took about 0.4 s each with 2 CPUs, 0.8 s with 1 and 1.6 s with 0.5. If Docker has only one CPU, set it to `1`, or Postgres won't start; `docker info --format '{{.NCPU}}'` shows how many it has (on Docker Desktop, that's its own CPU setting). |
+| `AWARENESS_PG_CPUS` | `2.0` | The most CPUs Postgres may use in the Compose files. Lower values slow down `search`, most of all several at once: with about 9,600 entries, ten at once took about 0.4 s each with 2 CPUs, 0.8 s with 1 and 1.4 s with 0.5. If Docker has only one CPU, set it to `1`, or Postgres won't start; `docker info --format '{{.NCPU}}'` shows how many it has (on Docker Desktop, that's its own CPU setting). |
 | `AWARENESS_OLLAMA_DATA` | `~/awareness-ollama` | Host path for Ollama model cache volume. |
 | `CLOUDFLARED_CONFIG` | `~/.cloudflared` | Path to cloudflared config directory (named tunnel). |
 | `CLOUDFLARED_CREDS` | _(required for named tunnel)_ | Path to tunnel credentials JSON file. |
@@ -279,11 +279,15 @@ mypy src/mcp_awareness/    # type check
 
 `benchmarks/semantic_search_bench.py` measures semantic search latency across scale tiers (500–10K entries), filter combinations, and concurrency levels. It creates an isolated database, generates synthetic data, embeds via Ollama, and cleans up after itself.
 
+From a checkout, with the Compose stack running with its `embeddings` profile and the default `POSTGRES_PASSWORD`:
+
 ```bash
-docker compose exec mcp-awareness python benchmarks/semantic_search_bench.py
+docker run --rm --network mcp-awareness_default -v "$(pwd)":/app -w /app -e UV_PROJECT_ENVIRONMENT=/tmp/venv "ghcr.io/astral-sh/uv:$(bash scripts/uv-version.sh)-python3.13-trixie-slim" uv run --locked --extra dev python benchmarks/semantic_search_bench.py
 ```
 
-`search` scans embeddings exactly rather than using the HNSW index, which missed the closest entries ([#426](https://github.com/cmeans/mcp-awareness/issues/426)). On a live store of about 9,200 entries (2026-12-19), the hybrid query's median time on the database server went from about 15 ms to 50-70 ms. It grows roughly in line with the number of embeddings that pass the filters, so a `source` or tag filter usually makes a search faster. The scan is limited by CPU, so a low `AWARENESS_PG_CPUS` makes it slower, especially with several searches at once. `get_knowledge`'s `hint` compares the query only with the entries on the requested page, so its cost doesn't grow with the store ([#428](https://github.com/cmeans/mcp-awareness/issues/428)). A much larger store may need an approximate index again, with its recall measured. The script's initial run (2026-03-27: P50 under 4 ms from 500 to 10K entries, about 100 ms at 10 concurrent workers because of the connection pool size) predates that change. See the [benchmark script](benchmarks/semantic_search_bench.py) for configuration and methodology.
+The script's first run (2026-03-27: P50 under 4 ms from 500 to 10K entries) predates 0.19.0, whose `search` compares the query with every entry instead of using an approximate index that missed the closest ones ([#426](https://github.com/cmeans/mcp-awareness/issues/426)). See the [benchmark script](benchmarks/semantic_search_bench.py) for configuration and methodology.
+
+[Search quality and speed](docs/search-performance.md) compares 0.19.0 with 0.18.4 on a real store. In short, search finds more, and other requests wait much less while searches run. But a single search takes longer, about twice as long in our main test, and slows down as the store grows.
 
 ## Tools
 
@@ -478,6 +482,7 @@ Read the full vision: **[What Knowledge Becomes When It's Ambient](docs/vision.m
 - [Collation Layer](docs/collation-layer.md) — briefing resource, token optimization, escalation logic
 - [Data Dictionary](docs/data-dictionary.md) — database schema, entry types, data field structures, lifecycle rules
 - [Schema + Record Guide](docs/schema-record-guide.md) — how to define typed data contracts with JSON Schema, with worked examples (music collection, reading list, recipes, home inventory, subscriptions, edge manifests, tag taxonomy)
+- [Search quality and speed](docs/search-performance.md) — how often search finds the right entry, how long it takes, and its limits, measured against 0.18.4
 - [Language Support Guide](docs/language-guide.md) — per-entry language detection, language-specific FTS stemming, supported languages, querying by language, unsupported-language alerts, deployment notes
 - [Memory Prompts](docs/memory-prompts.md) — how to configure your AI to use awareness (platform memory, global CLAUDE.md, project CLAUDE.md)
 - [Changelog](CHANGELOG.md) — version history
