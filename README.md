@@ -14,7 +14,7 @@
 > **Your AI's memory shouldn't be locked to one app. It should follow you everywhere.**
 
 > [!NOTE]
-> Early-stage but actively deployed — 17 releases, in daily use across Claude.ai, Claude Code, and Claude Desktop. See [Current status](#current-status) for what's working and what's planned.
+> Early-stage but actively deployed, in daily use across Claude.ai, Claude Code, and Claude Desktop. See [Current status](#current-status) for what's working and what's planned.
 
 ## What this is
 
@@ -164,6 +164,7 @@ This starts the Awareness server, Postgres, and a Cloudflare quick tunnel. You'l
 ```bash
 git clone https://github.com/cmeans/mcp-awareness.git
 cd mcp-awareness
+git checkout "$(git describe --tags --abbrev=0)"   # the latest release, which the Docker image matches
 docker compose up -d mcp-awareness
 ```
 
