@@ -170,10 +170,19 @@ class Store(Protocol):
         """Get multiple active entries by ID in a single query."""
         ...
 
-    def update_entry(self, owner_id: str, entry_id: str, updates: dict[str, Any]) -> Entry | None:
+    def update_entry(
+        self,
+        owner_id: str,
+        entry_id: str,
+        updates: dict[str, Any],
+        schema_version: str | None = None,
+    ) -> Entry | None:
         """Update a note, pattern, context, preference, intention or record in place.
 
         Appends previous values to changelog (None for a field that was absent).
+
+        schema_version: for a record, the version its new content was validated
+        against. Raises SchemaVersionChangedError if the record has moved since.
         """
         ...
 
@@ -341,9 +350,17 @@ class Store(Protocol):
         ...
 
     def update_intention_state(
-        self, owner_id: str, entry_id: str, new_state: str, reason: str | None = None
+        self,
+        owner_id: str,
+        entry_id: str,
+        new_state: str,
+        reason: str | None = None,
+        from_state: str | None = None,
     ) -> Entry | None:
-        """Transition an intention to a new state. Appends to changelog."""
+        """Transition an intention to a new state. Appends to changelog.
+
+        With from_state, does nothing (returns None) if it's no longer in that state.
+        """
         ...
 
     def get_fired_intentions(self, owner_id: str) -> list[Entry]:

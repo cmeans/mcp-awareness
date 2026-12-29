@@ -49,6 +49,7 @@ from .validation import (
     SchemaDeletedError,
     SchemaInUseError,
     SchemaRefMismatchError,
+    SchemaVersionChangedError,
     compose_schema_logical_key,
 )
 
@@ -317,14 +318,25 @@ class PostgresStore:
             self._insert_entry(cur, owner_id, entry)
         return entry
 
+    @staticmethod
+    def _lock_status(cur: psycopg.Cursor[Any], owner_id: str, source: str) -> None:
+        """Make other reports for this source wait until this transaction ends."""
+        digest = hashlib.sha256(f"status:{owner_id}:{source}".encode()).hexdigest()
+        cur.execute("SELECT pg_advisory_xact_lock(%s)", (int(digest, 16) % 2**63,))
+
     def upsert_status(
         self, owner_id: str, source: str, tags: list[str], data: dict[str, Any]
     ) -> Entry:
-        """Upsert a status entry for a source (one active status per source)."""
+        """Upsert a status entry for a source (one active status per source).
+
+        Uses pg_advisory_xact_lock, as upsert_alert does: two reports at once
+        would otherwise each add a status.
+        """
         self._cleanup_expired()
         now = now_utc()
         with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             self._set_rls_context(cur, owner_id)
+            self._lock_status(cur, owner_id, source)
             cur.execute(
                 _load_sql("upsert_status_delete"),
                 (owner_id, EntryType.STATUS.value, source),
@@ -667,46 +679,63 @@ class PostgresStore:
             owner_id, psql.SQL("id IN ({})").format(placeholders), tuple(entry_ids)
         )
 
-    def update_entry(self, owner_id: str, entry_id: str, updates: dict[str, Any]) -> Entry | None:
+    def _lock_entry(
+        self, cur: psycopg.Cursor[dict[str, Any]], owner_id: str, entry_id: str
+    ) -> Entry | None:
+        """Read an entry that this transaction will write back, waiting for any other change."""
+        cur.execute(_load_sql("select_entry_for_update"), (owner_id, entry_id))
+        row = cur.fetchone()
+        return self._row_to_entry(row) if row else None
+
+    def update_entry(
+        self,
+        owner_id: str,
+        entry_id: str,
+        updates: dict[str, Any],
+        schema_version: str | None = None,
+    ) -> Entry | None:
         """Update an entry in place, appending previous values to changelog.
 
         Rejects status, alert and suppression entries (returns None); the tool
         layer rejects schema entries before calling this. A field the entry
         didn't have is logged with a previous value of None.
+
+        With schema_version, a record is written only if it still uses that version.
         """
-        entry = self.get_entry_by_id(owner_id, entry_id)
-        if entry is None:
-            return None
-        immutable = {EntryType.STATUS, EntryType.ALERT, EntryType.SUPPRESSION}
-        if entry.type in immutable:
-            return None
-
-        self._cleanup_expired()
-        now = now_utc()
-        changed: dict[str, Any] = {}
-        for field in ("source", "tags"):
-            if field in updates and updates[field] != getattr(entry, field):
-                changed[field] = getattr(entry, field)
-                setattr(entry, field, updates[field])
-        if "language" in updates and updates["language"] != entry.language:
-            changed["language"] = entry.language
-            entry.language = self.validate_regconfig(updates["language"])
-        for field in ("description", "content", "content_type"):
-            if field in updates and updates[field] != entry.data.get(field):
-                # Log the old value even when the field was absent (None), so a
-                # first-time value is still a change: it's written and logged.
-                changed[field] = entry.data.get(field)
-                entry.data[field] = updates[field]
-
-        if not changed:
-            return entry
-
-        changelog = entry.data.setdefault("changelog", [])
-        changelog.append({"updated": to_iso(now), "changed": changed})
-        entry.updated = now
-
+        if "language" in updates:  # may need a connection of its own, so before taking one
+            updates = {**updates, "language": self.validate_regconfig(updates["language"])}
         with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             self._set_rls_context(cur, owner_id)
+            entry = self._lock_entry(cur, owner_id, entry_id)
+            if entry is None:
+                return None
+            immutable = {EntryType.STATUS, EntryType.ALERT, EntryType.SUPPRESSION}
+            if entry.type in immutable:
+                return None
+            if schema_version is not None and entry.data["schema_version"] != schema_version:
+                raise SchemaVersionChangedError(
+                    entry.id, entry.data["schema_ref"], entry.data["schema_version"]
+                )
+
+            now = now_utc()
+            changed: dict[str, Any] = {}
+            for field in ("source", "tags", "language"):
+                if field in updates and updates[field] != getattr(entry, field):
+                    changed[field] = getattr(entry, field)
+                    setattr(entry, field, updates[field])
+            for field in ("description", "content", "content_type"):
+                if field in updates and updates[field] != entry.data.get(field):
+                    # Log the old value even when the field was absent (None), so a
+                    # first-time value is still a change: it's written and logged.
+                    changed[field] = entry.data.get(field)
+                    entry.data[field] = updates[field]
+
+            if not changed:
+                return entry
+
+            changelog = entry.data.setdefault("changelog", [])
+            changelog.append({"updated": to_iso(now), "changed": changed})
+            entry.updated = now
             cur.execute(
                 _load_sql("update_entry"),
                 (
@@ -719,6 +748,7 @@ class PostgresStore:
                     owner_id,
                 ),
             )
+        self._cleanup_expired()
         return entry
 
     def upsert_by_logical_key(
@@ -1321,28 +1351,38 @@ class PostgresStore:
         return self._query_entries(owner_id, where, tuple(params), limit=limit)
 
     def update_intention_state(
-        self, owner_id: str, entry_id: str, new_state: str, reason: str | None = None
+        self,
+        owner_id: str,
+        entry_id: str,
+        new_state: str,
+        reason: str | None = None,
+        from_state: str | None = None,
     ) -> Entry | None:
-        """Transition an intention to a new state. Appends to changelog."""
-        entry = self.get_entry_by_id(owner_id, entry_id)
-        if entry is None or entry.type != EntryType.INTENTION:
-            return None
-        old_state = entry.data.get("state", "pending")
-        old_reason = entry.data.get("state_reason")
-        now = now_utc()
-        # Update state
-        entry.data["state"] = new_state
-        if reason:
-            entry.data["state_reason"] = reason
-        # Changelog — capture previous values
-        changelog = entry.data.setdefault("changelog", [])
-        changed: dict[str, Any] = {"state": old_state}
-        if old_reason is not None:
-            changed["state_reason"] = old_reason
-        changelog.append({"updated": to_iso(now), "changed": changed})
-        entry.updated = now
+        """Transition an intention to a new state. Appends to changelog.
+
+        With from_state, does nothing (returns None) if it's no longer in that state.
+        """
         with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             self._set_rls_context(cur, owner_id)
+            entry = self._lock_entry(cur, owner_id, entry_id)
+            if entry is None or entry.type != EntryType.INTENTION:
+                return None
+            old_state = entry.data.get("state", "pending")
+            if from_state is not None and old_state != from_state:
+                return None
+            old_reason = entry.data.get("state_reason")
+            now = now_utc()
+            # Update state
+            entry.data["state"] = new_state
+            if reason:
+                entry.data["state_reason"] = reason
+            # Changelog — capture previous values
+            changelog = entry.data.setdefault("changelog", [])
+            changed: dict[str, Any] = {"state": old_state}
+            if old_reason is not None:
+                changed["state_reason"] = old_reason
+            changelog.append({"updated": to_iso(now), "changed": changed})
+            entry.updated = now
             cur.execute(
                 _load_sql("update_intention_state"),
                 (now, json.dumps(entry.data), entry.id, owner_id),
