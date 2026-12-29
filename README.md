@@ -352,7 +352,7 @@ The awareness store may contain personal information. Securing the endpoint is n
 |-------|---------|-------------|
 | **Cloudflare WAF** | Blocks unauthorized traffic at the edge | All deployments |
 | **Secret path** | Server returns 404 for requests without the path prefix | All deployments |
-| **JWT auth** | Self-signed tokens for scripts and edge providers | Programmatic access |
+| **Named keys** | A revocable key for each agent, script or service | Programmatic access |
 | **OAuth 2.1** | External provider (WorkOS, Auth0, etc.) with per-user isolation | Multi-user deployments |
 
 For single-user deployments, secret path + WAF is sufficient. For multi-user, enable OAuth — see the [Auth Setup Guide](docs/auth-setup.md).
@@ -369,7 +369,7 @@ If you believe you've found a security issue in `mcp-awareness`, please do **not
 - **One-line demo install** — `curl | bash` sets up Awareness + Postgres + Cloudflare quick tunnel with pre-loaded demo data and a `getting-started` prompt that personalizes your instance
 - **Published Docker images** — `ghcr.io/cmeans/mcp-awareness` (GHCR) and Docker Hub, auto-built on release tags
 - **Optional embedding provider** — add `AWARENESS_EMBEDDING_PROVIDER=ollama` and `docker compose --profile embeddings up -d` to enable the vector branch of hybrid search. FTS works without it
-- **CLI tools** — `mcp-awareness-user` (user management), `mcp-awareness-token` (JWT generation), `mcp-awareness-secret` (signing secret generation), `mcp-awareness-register-schema` (seed `_system`-owned schemas at deploy time)
+- **CLI tools** — `mcp-awareness-user` (user management), `mcp-awareness-agent` (register the agents, scripts and services that act for a user), `mcp-awareness-token` (named, revocable keys for them; JWT generation), `mcp-awareness-secret` (signing secret generation), `mcp-awareness-register-schema` (seed `_system`-owned schemas at deploy time)
 
 ### Knowledge store
 - `remember`, `learn_pattern`, `add_context`, `set_preference` with filtered retrieval

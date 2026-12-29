@@ -1,9 +1,10 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later | Copyright (C) 2026 Chris Means -->
 # Authentication Setup
 
-Awareness supports two authentication modes that can work independently or together:
+Awareness accepts three kinds of credentials, which can be used together:
 
-- **Self-signed JWT** — generate tokens with the CLI for scripts, edge providers, and programmatic access
+- **Named keys** — one for each agent, script or service, made with the CLI. Each can be revoked on its own
+- **Self-signed JWT** — unnamed tokens made with the CLI, which can't be revoked. Use a named key instead where you can
 - **OAuth 2.1** — external provider (WorkOS, Auth0, Cloudflare Access, Keycloak) for interactive clients like Claude Desktop and Claude Code
 
 Single-user deployments behind a Cloudflare tunnel + WAF don't need either — secret path auth is sufficient. Enable authentication when you need multi-user isolation.
@@ -14,9 +15,11 @@ Single-user deployments behind a Cloudflare tunnel + WAF don't need either — s
 
 | Mode | Use case | Setup |
 |------|----------|-------|
-| Self-signed JWT only | Scripts, edge providers, single admin | Generate secret + token via CLI |
+| CLI only | Scripts, edge providers, single admin | Generate secret + named keys via CLI |
 | OAuth only | Interactive AI clients, multi-user | Configure external provider |
-| Both (recommended) | Full deployment | OAuth for users, JWT for automation |
+| Both (recommended) | Full deployment | OAuth for users, named keys for automation |
+
+With sign-in on, the server starts only if `AWARENESS_JWT_SECRET` or `AWARENESS_OAUTH_ISSUER` is set, even if you use only named keys.
 
 ### 2. Set environment variables
 
@@ -55,11 +58,14 @@ claude mcp add --transport http \
   awareness https://your-host/mcp
 ```
 
-**Claude Code** — with self-signed JWT:
+**Claude Code** — with a named key. Add the user first, if you haven't yet:
 ```bash
-claude mcp add --transport http \
-  --header "Authorization: Bearer $(mcp-awareness-token --user alice)" \
-  awareness https://your-host/mcp
+mcp-awareness-user add alice
+mcp-awareness-agent add claude-code --user alice
+key=$(mcp-awareness-token create --user alice --agent claude-code) &&
+  claude mcp add --transport http \
+    --header "Authorization: Bearer $key" \
+    awareness https://your-host/mcp
 ```
 
 ## Environment variables reference
@@ -102,9 +108,48 @@ mcp-awareness-secret
 # Output: URL-safe base64 secret — add to .env as AWARENESS_JWT_SECRET
 ```
 
+### `mcp-awareness-agent`
+
+Register the agents, scripts and services that act for a user. Each then gets its own keys, with `mcp-awareness-token`.
+
+```bash
+# Register an agent (--kind: ai-agent, the default, script, service or human)
+mcp-awareness-agent add dev-website --user alice
+
+# List a user's agents
+mcp-awareness-agent list --user alice
+
+# Stop all of an agent's keys from their next request on, or let them work again
+mcp-awareness-agent disable dev-website --user alice
+mcp-awareness-agent enable dev-website --user alice
+```
+
+A name is up to 64 lowercase letters, digits, `.`, `_` or `-`. It can't be changed, and an agent can be disabled but not deleted, so a name always means the same agent. Register every agent separately, even when several do the same job: `dev-website` and `dev-api`, not one shared `dev`. Requires `AWARENESS_DATABASE_URL`.
+
 ### `mcp-awareness-token`
 
-Generate a self-signed JWT for a user:
+**Named keys** (recommended): one for each registered agent, script or service. Each opens the user's entries, and can be revoked on its own.
+
+```bash
+# Make a key. Only the key goes to stdout, so you can pipe it into a keyring.
+mcp-awareness-token create --user alice --agent dev-website --expires 90d
+
+# List a user's keys: ID, agent, state, expiry and last use
+mcp-awareness-token list --user alice
+
+# Revoke one, by its ID. It's refused from its next request on.
+mcp-awareness-token revoke <key-id> --user alice
+```
+
+| Flag for `create` | Default | Description |
+|------|---------|-------------|
+| `--user` | _(required)_ | User whose entries the key opens; must exist (`mcp-awareness-user add`) |
+| `--agent` | _(required)_ | A registered agent's name (`mcp-awareness-agent add`) |
+| `--expires` | `90d` | Lifetime (`30d`, `24h`, `90d`, etc.) |
+
+The key is shown once; the server stores only a hash of it. It looks like `awareness_<key-id>_…`, so if you find one where it shouldn't be, its middle part is the ID to revoke. To replace one, create a second key for the same agent, switch over, then revoke the first. The commands need `AWARENESS_DATABASE_URL`. If the database doesn't answer within 5 seconds, a request with a named key gets a 503 and can be tried again.
+
+**Unnamed tokens**, as before. They can't be listed or revoked:
 
 ```bash
 mcp-awareness-token --user alice --expires 90d
@@ -208,15 +253,16 @@ Alembic migrations handle all schema changes automatically:
 2. Restart the server — migrations add `owner_id` columns, `users` table, OAuth columns, and RLS policies
 3. Existing data is backfilled to `AWARENESS_DEFAULT_OWNER`
 4. Pre-provision users with `mcp-awareness-user add`
-5. Generate tokens or configure OAuth provider
+5. Make named keys or configure OAuth provider
 
 ## How it works
 
 Awareness is an **OAuth 2.1 resource server** — it validates tokens but doesn't issue them.
 
+- **Named keys** (`awareness_…`) are looked up in the database, by hash, on every request
 - **Self-signed JWTs** are validated against `AWARENESS_JWT_SECRET` (symmetric HS256)
 - **OAuth tokens** are validated against the provider's public keys via JWKS (asymmetric RS256/ES256)
-- The server tries self-signed first, then falls back to OAuth validation
+- A named key is recognized by its prefix. For any other token, the server tries self-signed first, then falls back to OAuth validation
 - `/.well-known/oauth-protected-resource` serves RFC 9728 metadata for client discovery
 - 401 responses include `WWW-Authenticate` headers pointing to the OAuth provider
 - The provider's signing keys are cached for 5 minutes and refreshed in the background, so a request whose key is cached never waits for the provider. If a refresh fails or returns no usable keys, the server keeps using the cached keys and waits 30 seconds before trying again, for up to 24 hours after the last successful fetch; after that it drops them until a fetch succeeds. It answers 503 with `Retry-After`, not 401, when it can't get the key a token needs (a fetch gives up after about 5 seconds): it has no keys yet (or dropped them after 24 hours), the token names a key it hasn't seen and the fetch for it failed, or the key set was fetched less than 10 seconds ago (the key may be brand new). Clients then keep their token and retry. A token from another issuer, or a self-signed token that failed, gets 401 without a fetch. The JWKS URI must be http or https, and redirects aren't followed

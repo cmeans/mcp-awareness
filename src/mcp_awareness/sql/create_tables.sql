@@ -1,6 +1,7 @@
 /* name: create_tables */
 /* mode: templated */
-/* DDL for all tables: users, entries, reads, actions, embeddings, tool_calls.
+/* DDL for all tables: users, entries, reads, actions, embeddings, tool_calls, agents,
+   agent_keys.
    Creates tables, indexes (B-tree, GIN, HNSW), and the pgvector extension.
    {{default_owner}} — escaped default owner ID for column DEFAULT values
    {{embedding_dimensions}} — vector dimension for the embeddings VECTOR column
@@ -126,3 +127,28 @@ CREATE TABLE IF NOT EXISTS tool_calls (
 );
 CREATE INDEX IF NOT EXISTS idx_tool_calls_owner_timestamp
     ON tool_calls(owner_id, timestamp);
+
+CREATE TABLE IF NOT EXISTS agents (
+    id       TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
+    name     TEXT NOT NULL,
+    kind     TEXT NOT NULL CHECK (kind IN ('human', 'ai-agent', 'service', 'script')),
+    created  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    disabled TIMESTAMPTZ,
+    UNIQUE (owner_id, name),
+    UNIQUE (owner_id, id)
+);
+
+CREATE TABLE IF NOT EXISTS agent_keys (
+    id        TEXT PRIMARY KEY,
+    key_hash  TEXT NOT NULL UNIQUE,
+    owner_id  TEXT NOT NULL,
+    agent_id  TEXT NOT NULL,
+    created   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    expires   TIMESTAMPTZ NOT NULL,
+    revoked   TIMESTAMPTZ,
+    last_used TIMESTAMPTZ,
+    FOREIGN KEY (owner_id, agent_id) REFERENCES agents (owner_id, id)
+);
+CREATE INDEX IF NOT EXISTS idx_agent_keys_owner_agent
+    ON agent_keys(owner_id, agent_id);

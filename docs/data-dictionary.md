@@ -283,6 +283,54 @@ One row per MCP tool call, for every tool. `get_stats` reads it as per-tool coun
 
 RLS: enabled and forced, with `owner_isolation` and `owner_insert` policies on `owner_id`, like `reads` and `actions`.
 
+## Table: `agents`
+
+One row per agent, script or service a user registered with `mcp-awareness-agent add`. Rows are disabled, not deleted, so a name always means the same agent; only `mcp-awareness-user delete` removes them, with the user. `export` includes them.
+
+| Column | Type | Nullable | Description |
+|--------|------|----------|-------------|
+| `id` | TEXT | No | Primary key: a permanent UUID. |
+| `owner_id` | TEXT | No | User the agent acts for. Used for query scoping and RLS. |
+| `name` | TEXT | No | Name the user chose. Unique per user. |
+| `kind` | TEXT | No | `"human"`, `"ai-agent"`, `"service"` or `"script"`. |
+| `created` | TIMESTAMPTZ | No | When it was registered. Default: `now()`. |
+| `disabled` | TIMESTAMPTZ | Yes | When it was disabled, which stops all its keys; `NULL` if enabled. |
+
+### Indexes
+
+| Index | Columns | Type | Purpose |
+|-------|---------|------|---------|
+| `agents_pkey` | `id` | B-tree (unique) | Checking a key's agent |
+| `agents_owner_id_name_key` | `owner_id, name` | B-tree (unique) | One agent per name; listing |
+| `agents_owner_id_id_key` | `owner_id, id` | B-tree (unique) | Keeps a key and its agent under the same user |
+
+RLS: enabled and forced, with `owner_isolation` and `owner_insert` policies on `owner_id`, like `tool_calls`.
+
+## Table: `agent_keys`
+
+One row per named key made with `mcp-awareness-token create`. Only a hash of the key is stored. A key is accepted only while its row is neither revoked nor expired and its agent isn't disabled. `mcp-awareness-user export` and `delete` include a user's rows.
+
+| Column | Type | Nullable | Description |
+|--------|------|----------|-------------|
+| `id` | TEXT | No | Primary key: 12 hex digits, also the middle part of the key (`awareness_<id>_…`). |
+| `key_hash` | TEXT | No | SHA-256 hash of the whole key, in hex. Unique. Left out of `export`. |
+| `owner_id` | TEXT | No | User whose entries the key opens. Used for query scoping and RLS. |
+| `agent_id` | TEXT | No | The agent it belongs to: `agents.id`, of the same user (foreign key on `owner_id, agent_id`). |
+| `created` | TIMESTAMPTZ | No | When the key was made. Default: `now()`. |
+| `expires` | TIMESTAMPTZ | No | When it stops working. |
+| `revoked` | TIMESTAMPTZ | Yes | When it was revoked; `NULL` if it wasn't. |
+| `last_used` | TIMESTAMPTZ | Yes | Last use, updated at most every five minutes; `NULL` if never used. |
+
+### Indexes
+
+| Index | Columns | Type | Purpose |
+|-------|---------|------|---------|
+| `agent_keys_pkey` | `id` | B-tree (unique) | Revoking a key |
+| `agent_keys_key_hash_key` | `key_hash` | B-tree (unique) | The check on each request |
+| `idx_agent_keys_owner_agent` | `owner_id, agent_id` | B-tree | Listing a user's keys |
+
+RLS: enabled and forced, with `owner_isolation` and `owner_insert` policies on `owner_id`, like `tool_calls`. A third policy, `key_lookup`, lets a request read the one row whose `key_hash` it presents (`app.key_hash`), because the server must find a key before it knows whose it is.
+
 ## Table: `embeddings`
 
 Stores vector embeddings for semantic search. One embedding per entry per model.
