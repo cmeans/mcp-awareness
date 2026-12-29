@@ -973,8 +973,13 @@ async def update_entry(
     # --- New: type-specific branching for schema and record entries ---
     from mcp_awareness.bounded_check import CheckLimitError, ChecksBusyError, check_record_content
     from mcp_awareness.schema import EntryType as _EntryType
-    from mcp_awareness.validation import SchemaReferenceError, resolve_schema
+    from mcp_awareness.validation import (
+        SchemaReferenceError,
+        SchemaVersionChangedError,
+        resolve_schema,
+    )
 
+    _checked_version: str | None = None  # the schema version a record's new content fits
     _existing = _srv.store.get_entry_by_id(_srv._owner_id(), entry_id)
     if _existing is not None:
         if _existing.type == _EntryType.SCHEMA:
@@ -1067,26 +1072,25 @@ async def update_entry(
                     retryable=False,
                     **_vf_extras,
                 )
-            # Other requests ran during the check: create_record may have moved this
-            # record to another version of its schema, which this content wasn't checked with.
-            _current = _srv.store.get_entry_by_id(_srv._owner_id(), entry_id)
-            if _current is not None and _current.data["schema_version"] != _schema_version:
-                _error_response(
-                    "conflict",
-                    f"Record {entry_id} moved to schema {_schema_ref}:"
-                    f"{_current.data['schema_version']} while its new content was being"
-                    " checked. Nothing was saved. Read it again, then retry.",
-                    retryable=True,
-                    entry_id=entry_id,
-                )
             # RECORD content is stored as native JSON to match the create path.
             updates["content"] = _content_to_validate
+            _checked_version = _schema_version
     # --- end branching ---
     if content is not None and "content" not in updates:
         # Non-record types (note/pattern/context) persist
         # content as a string; stringify non-string payloads for consistency.
         updates["content"] = content if isinstance(content, str) else json.dumps(content)
-    result = _srv.store.update_entry(_srv._owner_id(), entry_id, updates)
+    try:
+        result = _srv.store.update_entry(_srv._owner_id(), entry_id, updates, _checked_version)
+    except SchemaVersionChangedError as e:
+        # create_record moved the record while its new content was being checked.
+        _error_response(
+            "conflict",
+            f"Record {entry_id} moved to schema {e.schema_ref}:{e.schema_version} while its new"
+            " content was being checked. Nothing was saved. Read it again, then retry.",
+            retryable=True,
+            entry_id=entry_id,
+        )
     if result is None:
         _error_response(
             "not_found",

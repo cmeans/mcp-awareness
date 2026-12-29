@@ -399,7 +399,11 @@ def generate_briefing(store: Store, owner_id: str) -> dict[str, Any]:
     auto_fired = store.get_fired_intentions(owner_id)
     for intention in auto_fired:
         store.update_intention_state(
-            owner_id, intention.id, "fired", reason="Delivered via briefing"
+            owner_id,
+            intention.id,
+            "fired",
+            reason="Delivered via briefing",
+            from_state="pending",
         )
 
     # Surface all intentions in "fired" state — includes auto-fired this call AND

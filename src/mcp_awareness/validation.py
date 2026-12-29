@@ -222,6 +222,20 @@ class SchemaRefMismatchError(Exception):
         )
 
 
+class SchemaVersionChangedError(Exception):
+    """Raised when a record moved to another version of its schema before an update was saved.
+
+    The new content was checked against the version it had. Callers at the MCP
+    boundary translate this into a structured conflict error response.
+    """
+
+    def __init__(self, entry_id: str, schema_ref: str, schema_version: str):
+        self.entry_id = entry_id
+        self.schema_ref = schema_ref
+        self.schema_version = schema_version
+        super().__init__(f"Record {entry_id} now uses schema {schema_ref}:{schema_version}")
+
+
 class EntryTypeMismatchError(Exception):
     """Raised when an upsert by logical_key would overwrite an entry of another type.
 

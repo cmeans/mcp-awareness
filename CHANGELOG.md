@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Two changes to the same entry at the same moment are now both kept.** Before, `update_entry` or `update_intention` could undo the other change, `report_status` could leave two statuses for one source, and a briefing could set an intention back to `fired` just after it was completed. ([#576](https://github.com/cmeans/mcp-awareness/pull/576))
+
 ## [0.19.1] - 2026-12-29
 
 ### Highlights
