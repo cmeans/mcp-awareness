@@ -90,7 +90,7 @@ docker compose start mcp-awareness
 
 A few things go wrong in practice:
 
-- **`mcp-awareness-migrate` complains about schema drift on first startup.** The `alembic_version` row in the dump must match the code version being deployed. If you restored a dump from v0.17 but the image is v0.18, run `mcp-awareness-migrate upgrade head` inside the `mcp-awareness` container after restore.
+- **`mcp-awareness-migrate` complains about schema drift on first startup.** The `alembic_version` row in the dump must match the code version being deployed. If you restored a dump from v0.17 but the image is v0.18, run `mcp-awareness-migrate` inside the `mcp-awareness` container after restore.
 - **Dump taken during an active write.** `pg_dump` uses a consistent snapshot by default, but if you used any of the `--jobs` parallelism flags without also using `--serializable-deferrable` you may get an inconsistent snapshot. The single-process form shown above is safe; don't add `--jobs` to a backup script unless you understand the implications.
 - **Postgres major version mismatch.** `pg_dump` from PG 17 restores cleanly into PG 17 or later. It does **not** reliably restore into PG 16. If you're rolling back a Postgres version, you need the exact source version.
 
@@ -264,4 +264,4 @@ If step 4 surprises you (counts don't match, briefing is empty, restore hit unex
 
 - **Export CLI** ([#223](https://github.com/cmeans/mcp-awareness/issues/223), planned) — user-portable JSON export for "my data goes with me" portability. Different audience: `pg_dump` is operator-level full fidelity (schema + state + migration version); the export CLI targets a human-readable data take-out.
 - **Embedding regeneration** — the `backfill_embeddings` MCP tool recomputes embeddings for any rows missing them. Called automatically after a restore that skipped embeddings, or manually from any connected MCP client.
-- **Migration management** — `mcp-awareness-migrate` is the Alembic CLI. `mcp-awareness-migrate current` shows the applied version; `mcp-awareness-migrate upgrade head` applies pending migrations. Run after a restore from an older version's dump.
+- **Migration management** — `mcp-awareness-migrate` is the Alembic CLI. `mcp-awareness-migrate --current` shows the applied version; `mcp-awareness-migrate` applies pending migrations. Run after a restore from an older version's dump.
