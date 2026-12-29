@@ -267,8 +267,8 @@ class Store(Protocol):
         """Record that entries were read. Fire-and-forget — failures are silent."""
         ...
 
-    def get_active_key_agent(self, owner_id: str, key_id: str) -> str | None:
-        """The agent an owner's key names, or None if it's unknown, revoked or expired."""
+    def get_key_owner(self, key_hash: str) -> str | None:
+        """The user a named key belongs to, or None if it's unknown, revoked or expired."""
         ...
 
     def log_tool_call(

@@ -25,11 +25,11 @@ import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from typing import Any
-from weakref import WeakValueDictionary
 
 from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from .agent_keys import KEY_PREFIX, is_well_formed, key_hash
 from .health import HEALTH_TIMEOUT
 
 logger = logging.getLogger(__name__)
@@ -217,9 +217,10 @@ class WellKnownMiddleware:
 _KEYS_UNAVAILABLE_RETRY_AFTER = 10
 # The same, when the user a token belongs to can't be looked up.
 _USER_LOOKUP_RETRY_AFTER = 5
-# Key lookups one owner may have in the database at once. Well below the store's 10
-# connections, so a burst from one owner leaves some for everyone else.
-_MAX_KEY_LOOKUPS_PER_OWNER = 3
+# Key lookups that may be in the database at once, for all callers together: whose a key
+# is isn't known until it's found, and anyone can send a made-up one. Well below the
+# store's 10 connections, so a flood of them leaves some for everything else.
+_MAX_KEY_LOOKUPS = 3
 # Seconds a request waits for its turn to look up its key, before a 503.
 _KEY_LOOKUP_WAIT = 5.0
 # Owns the shared schemas. Nobody can sign in as it with an OAuth token.
@@ -325,8 +326,7 @@ class AuthMiddleware:
         self._owner_inflight: OrderedDict[str, int] = OrderedDict()
         self._owner_lock = asyncio.Lock()
         # Key lookups come before the limit above, so they have a limit of their own.
-        # Weak: an owner's entry goes when no lookup of theirs is running or waiting.
-        self._key_lookups: WeakValueDictionary[str, asyncio.Semaphore] = WeakValueDictionary()
+        self._key_lookups = asyncio.Semaphore(_MAX_KEY_LOOKUPS)
         self._key_lookups_stuck_logged_at: float | None = None
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -451,16 +451,15 @@ class AuthMiddleware:
         isn't accepted. Those checks are given up after HEALTH_TIMEOUT, so a hung
         database or provider can't hold up /health.
         """
-        owner_id, _, key_id = self._decode_self_signed(token)
-        if owner_id is not None:
-            if key_id is None:
-                return True
+        if token.startswith(KEY_PREFIX):
             try:
-                error = await asyncio.wait_for(self._key_error(owner_id, key_id), HEALTH_TIMEOUT)
+                owner_id = await asyncio.wait_for(self._key_owner(token), HEALTH_TIMEOUT)
             except Exception:
                 logger.debug("Key sent to /health not checked", exc_info=True)
                 return False
-            return error is None
+            return owner_id is not None
+        if self._try_self_signed(token)[0] is not None:
+            return True
         if self.oauth_validator is None or _is_self_signed_token(token):
             return False
         validate = self.oauth_validator.validate  # type: ignore[attr-defined]
@@ -479,11 +478,12 @@ class AuthMiddleware:
         named key can't be, and _UnknownUser when the token is valid but belongs to no
         user here.
         """
+        if token.startswith(KEY_PREFIX):
+            owner_id = await self._key_owner(token)
+            return owner_id, None if owner_id else "Key revoked, expired or unknown"
+
         # Try self-signed JWT first
-        owner_id, error, key_id = self._decode_self_signed(token)
-        if owner_id is not None and key_id is not None:
-            error = await self._key_error(owner_id, key_id)
-            return (None, error) if error else (owner_id, None)
+        owner_id, error = self._try_self_signed(token)
 
         # Fall back to OAuth provider validation. A self-signed (HS*) token
         # that failed above is never an OAuth token: don't send it there, or
@@ -510,74 +510,68 @@ class AuthMiddleware:
                 _KEY_LOOKUP_WAIT,
             )
 
-    async def _key_error(self, owner_id: str, key_id: str) -> str | None:
-        """Why a named key is refused, or None if it's active.
+    async def _key_owner(self, key: str) -> str | None:
+        """The user a named key belongs to, or None if the key isn't active.
 
         Raises _KeyLookupFailed when the database can't say.
         """
         from .server import store
 
-        if not _can_be_stored(owner_id + key_id):
-            return "Invalid token"
-        slots = self._key_lookups.get(owner_id)
-        if slots is None:
-            slots = asyncio.Semaphore(_MAX_KEY_LOOKUPS_PER_OWNER)
-            self._key_lookups[owner_id] = slots
+        if not is_well_formed(key):
+            return None
         try:
             async with asyncio.timeout(_KEY_LOOKUP_WAIT):
-                await slots.acquire()
+                await self._key_lookups.acquire()
         except TimeoutError as exc:
             self._log_key_lookups_stuck()
             raise _KeyLookupFailed from exc
 
         # In a thread, so the database can't block the event loop. The slot is freed when
         # the lookup ends, not when its request gives up: the thread runs on regardless.
-        lookup = asyncio.ensure_future(
-            asyncio.to_thread(store.get_active_key_agent, owner_id, key_id)
-        )
+        lookup = asyncio.ensure_future(asyncio.to_thread(store.get_key_owner, key_hash(key)))
 
         def ended(done: asyncio.Future[str | None]) -> None:
-            slots.release()
+            self._key_lookups.release()
             if not done.cancelled():
                 done.exception()  # Seen, even if nobody is waiting for it any more.
 
         lookup.add_done_callback(ended)
         try:
-            agent = await asyncio.shield(lookup)
+            owner_id: str | None = await asyncio.shield(lookup)
         except Exception as exc:
             logger.warning("Looking up a named key failed", exc_info=True)
             raise _KeyLookupFailed from exc
-        return None if agent is not None else "Key revoked, expired or unknown"
+        return owner_id
 
-    def _decode_self_signed(self, token: str) -> tuple[str | None, str | None, str | None]:
-        """Check a self-signed JWT (from mcp-awareness-token) without the database.
+    def _try_self_signed(self, token: str) -> tuple[str | None, str | None]:
+        """Validate a self-signed JWT (from mcp-awareness-token CLI).
 
-        Returns (owner_id, error_message, key_id). On failure owner_id is None and
-        error carries the reason. key_id is the token's ``jti``, which a named key
-        has: the caller must check that the key is still active.
+        Returns (owner_id, error_message). On success error is None.
+        On failure owner_id is None and error carries the reason.
         """
         if not self.jwt_secret:
-            return None, None, None
-        import jwt
-
+            return None, None
         try:
+            import jwt
+
             payload = jwt.decode(
                 token,
                 self.jwt_secret,
                 algorithms=[self.algorithm],
                 options={"verify_iat": True},
             )
-        except jwt.ExpiredSignatureError:
-            return None, "Token expired", None
-        except jwt.InvalidTokenError:
-            return None, "Invalid token", None
-        except Exception:
-            return None, None, None
-        owner_id = payload.get("sub")
-        if not owner_id:
-            return None, "JWT missing 'sub' claim", None
-        # PyJWT has already refused a jti that isn't text.
-        return owner_id, None, payload.get("jti")
+            owner_id: str | None = payload.get("sub")
+            if owner_id:
+                return owner_id, None
+            return None, "JWT missing 'sub' claim"
+        except Exception as exc:
+            import jwt as jwt_mod
+
+            if isinstance(exc, jwt_mod.ExpiredSignatureError):
+                return None, "Token expired"
+            if isinstance(exc, jwt_mod.InvalidTokenError):
+                return None, "Invalid token"
+            return None, None
 
     async def _try_oauth(self, token: str) -> str | None:
         """Validate an OAuth token against the external provider's JWKS.

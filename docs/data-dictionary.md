@@ -285,13 +285,14 @@ RLS: enabled and forced, with `owner_isolation` and `owner_insert` policies on `
 
 ## Table: `agent_keys`
 
-One row per named key made with `mcp-awareness-token create`. The key itself is never stored. A token whose `jti` claim is a key's `id` is accepted only while that row is neither revoked nor expired and belongs to the token's user. `mcp-awareness-user export` and `delete` include a user's rows.
+One row per named key made with `mcp-awareness-token create`. Only a hash of the key is stored. A key is accepted only while its row is neither revoked nor expired. `mcp-awareness-user export` and `delete` include a user's rows.
 
 | Column | Type | Nullable | Description |
 |--------|------|----------|-------------|
-| `id` | TEXT | No | Primary key: a UUID, the token's `jti` claim. |
-| `owner_id` | TEXT | No | User whose entries the key opens (the token's `sub`). Used for query scoping and RLS. |
-| `agent` | TEXT | No | Name of the agent, script or service (the token's `client_id`). Several keys can share a name. |
+| `id` | TEXT | No | Primary key: 12 hex digits, also the middle part of the key (`awareness_<id>_…`). |
+| `key_hash` | TEXT | No | SHA-256 hash of the whole key, in hex. Unique. Left out of `export`. |
+| `owner_id` | TEXT | No | User whose entries the key opens. Used for query scoping and RLS. |
+| `agent` | TEXT | No | Name of the agent, script or service. Several keys can share a name. |
 | `kind` | TEXT | No | `"human"`, `"ai-agent"`, `"service"` or `"script"`. |
 | `created` | TIMESTAMPTZ | No | When the key was made. Default: `now()`. |
 | `expires` | TIMESTAMPTZ | No | When it stops working. |
@@ -302,10 +303,11 @@ One row per named key made with `mcp-awareness-token create`. The key itself is 
 
 | Index | Columns | Type | Purpose |
 |-------|---------|------|---------|
-| `agent_keys_pkey` | `id` | B-tree (unique) | The check on each request |
+| `agent_keys_pkey` | `id` | B-tree (unique) | Revoking a key |
+| `agent_keys_key_hash_key` | `key_hash` | B-tree (unique) | The check on each request |
 | `idx_agent_keys_owner_agent` | `owner_id, agent` | B-tree | Listing a user's keys |
 
-RLS: enabled and forced, with `owner_isolation` and `owner_insert` policies on `owner_id`, like `tool_calls`.
+RLS: enabled and forced, with `owner_isolation` and `owner_insert` policies on `owner_id`, like `tool_calls`. A third policy, `key_lookup`, lets a request read the one row whose `key_hash` it presents (`app.key_hash`), because the server must find a key before it knows whose it is.
 
 ## Table: `embeddings`
 

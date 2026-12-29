@@ -53,6 +53,9 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
+from psycopg_pool import ConnectionPool
+
+from mcp_awareness.postgres_store import PostgresStore
 
 RLS_TEST_ROLE = "rls_test_role"
 _RLS_TABLES = ("entries", "reads", "actions", "embeddings", "tool_calls")
@@ -305,19 +308,24 @@ class TestAgentKeysMigration:
             )
             assert cur.fetchone() == (True, True)
             cur.execute("SELECT policyname FROM pg_policies WHERE tablename = 'agent_keys'")
-            assert {r[0] for r in cur.fetchall()} == {"owner_isolation", "owner_insert"}
+            assert {r[0] for r in cur.fetchall()} == {
+                "owner_isolation",
+                "owner_insert",
+                "key_lookup",
+            }
             _provision_rls_role(conn)
-            cur.execute(f"GRANT SELECT, INSERT ON agent_keys TO {RLS_TEST_ROLE}")
+            cur.execute(f"GRANT SELECT, INSERT, UPDATE ON agent_keys TO {RLS_TEST_ROLE}")
 
         # Under a non-superuser role, alice's key is hers alone.
         insert = (
-            "INSERT INTO agent_keys (id, owner_id, agent, kind, expires) "
-            "VALUES (%s, 'alice', 'dev', 'ai-agent', now())"
+            "INSERT INTO agent_keys (id, key_hash, owner_id, agent, kind, expires) "
+            "VALUES (%s, %s, 'alice', 'dev', 'ai-agent', now() + interval '1 day')"
         )
         with psycopg.connect(migration_test_dsn) as conn, conn.cursor() as cur:
             _set_rls_ctx(cur, "alice")
-            cur.execute(insert, ("k1",))
-        for owner, expected in (("alice", 1), ("bob", 0)):
+            cur.execute(insert, ("k1", "hash1"))
+            cur.execute(insert, ("k2", "hash2"))
+        for owner, expected in (("alice", 2), ("bob", 0)):
             with psycopg.connect(migration_test_dsn) as conn, conn.cursor() as cur:
                 _set_rls_ctx(cur, owner)
                 cur.execute("SELECT COUNT(*) FROM agent_keys")
@@ -328,9 +336,30 @@ class TestAgentKeysMigration:
             pytest.raises(psycopg.errors.InsufficientPrivilege),
         ):
             _set_rls_ctx(cur, "bob")
-            cur.execute(insert, ("k2",))
+            cur.execute(insert, ("k3", "hash3"))
+
+        self._check_lookup(migration_test_dsn)
 
         command.downgrade(_alembic_config_for(migration_test_dsn), self._PREVIOUS)
         with psycopg.connect(migration_test_dsn) as conn:
             row = conn.execute("SELECT to_regclass('public.agent_keys')").fetchone()
         assert row == (None,)
+
+    @staticmethod
+    def _check_lookup(dsn: str) -> None:
+        """A key's hash opens its own row and no other, and nothing stays open after."""
+        role_dsn = psycopg.conninfo.make_conninfo(dsn, options=f"-c role={RLS_TEST_ROLE}")
+        with ConnectionPool(role_dsn, min_size=1, max_size=1) as pool:
+            store = object.__new__(PostgresStore)  # Only its queries: no table setup.
+            store._pool = pool
+            assert store.get_key_owner("hash1") == "alice"
+            assert store.get_key_owner("unknown") is None
+            with pool.connection() as conn:
+                assert conn.execute("SELECT COUNT(*) FROM agent_keys").fetchone() == (0,)
+            with pool.connection() as conn:
+                conn.execute("SELECT set_config('app.key_hash', 'hash1', true)")
+                assert conn.execute("SELECT id FROM agent_keys").fetchall() == [("k1",)]
+                assert conn.execute("UPDATE agent_keys SET expires = now()").rowcount == 0
+        with psycopg.connect(dsn) as conn:
+            used = conn.execute("SELECT id FROM agent_keys WHERE last_used IS NOT NULL").fetchall()
+        assert used == [("k1",)]

@@ -21,12 +21,14 @@ Revises: o0j1k2l3m4n5
 Create Date: 2026-12-29 00:00:00.000000
 
 One row per key made with ``mcp-awareness-token create``. A row says which
-agent the key names, when it expires and whether it was revoked. The key
-itself is never stored.
+agent the key names, when it expires and whether it was revoked. Of the key
+itself, only a SHA-256 hash is stored.
 
 Row-level security matches the tool_calls table: enabled, forced for the
 table owner, with an ``owner_isolation`` policy for reads, updates and
-deletes and an ``owner_insert`` policy for inserts.
+deletes and an ``owner_insert`` policy for inserts. A third policy,
+``key_lookup``, lets a request read the one row whose hash it presents: the
+server must find a key before it knows whose it is.
 """
 
 from __future__ import annotations
@@ -46,6 +48,7 @@ def upgrade() -> None:
     op.execute("""
         CREATE TABLE IF NOT EXISTS agent_keys (
             id        TEXT PRIMARY KEY,
+            key_hash  TEXT NOT NULL UNIQUE,
             owner_id  TEXT NOT NULL,
             agent     TEXT NOT NULL,
             kind      TEXT NOT NULL
@@ -68,6 +71,11 @@ def upgrade() -> None:
         CREATE POLICY owner_insert ON agent_keys
             FOR INSERT
             WITH CHECK (owner_id = current_setting('app.current_user', true))
+    """)
+    op.execute("""
+        CREATE POLICY key_lookup ON agent_keys
+            FOR SELECT
+            USING (key_hash = current_setting('app.key_hash', true))
     """)
     op.execute("ALTER TABLE agent_keys FORCE ROW LEVEL SECURITY")
 

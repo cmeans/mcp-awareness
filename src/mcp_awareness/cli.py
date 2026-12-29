@@ -24,7 +24,6 @@ import json
 import os
 import re
 import sys
-import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -108,8 +107,9 @@ def _set_owner(cur: Any, owner_id: str) -> None:
 
 def _key_create(args: argparse.Namespace) -> None:
     """Make a named key: store its record, then print the key itself, once."""
-    import jwt
     import psycopg
+
+    from .agent_keys import key_hash, new_key
 
     if not _AGENT_NAME.fullmatch(args.agent):
         print(
@@ -127,20 +127,7 @@ def _key_create(args: argparse.Namespace) -> None:
     except (ValueError, OverflowError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)
-    secret, algorithm = _jwt_settings()
-
-    key_id = str(uuid.uuid4())
-    token: str = jwt.encode(
-        {
-            "sub": args.user,
-            "client_id": args.agent,
-            "jti": key_id,
-            "iat": now,
-            "exp": expires,
-        },
-        secret,
-        algorithm=algorithm,
-    )
+    key_id, key = new_key()
     with psycopg.connect(_get_dsn()) as conn, conn.cursor() as cur:
         cur.execute("SELECT 1 FROM users WHERE id = %s AND deleted IS NULL", (args.user,))
         if cur.fetchone() is None:
@@ -152,9 +139,9 @@ def _key_create(args: argparse.Namespace) -> None:
             sys.exit(1)
         _set_owner(cur, args.user)
         cur.execute(
-            "INSERT INTO agent_keys (id, owner_id, agent, kind, created, expires) "
-            "VALUES (%s, %s, %s, %s, %s, %s)",
-            (key_id, args.user, args.agent, args.kind, now, expires),
+            "INSERT INTO agent_keys (id, key_hash, owner_id, agent, kind, created, expires) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+            (key_id, key_hash(key), args.user, args.agent, args.kind, now, expires),
         )
     # Only the key goes to stdout, so it can be piped straight into a keyring.
     print(
@@ -162,7 +149,7 @@ def _key_create(args: argparse.Namespace) -> None:
         "It isn't stored and won't be shown again.",
         file=sys.stderr,
     )
-    print(token)
+    print(key)
 
 
 def _key_list(args: argparse.Namespace) -> None:
@@ -484,6 +471,7 @@ def _user_export(dsn: str, args: argparse.Namespace) -> None:
         )
         agent_keys = cur.fetchall()
         for key in agent_keys:
+            del key["key_hash"]
             for k, v in key.items():
                 if isinstance(v, datetime):
                     key[k] = v.isoformat()

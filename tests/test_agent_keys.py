@@ -23,6 +23,7 @@ import gc
 import json
 import threading
 import time
+import zlib
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -32,6 +33,7 @@ import pytest
 
 import mcp_awareness.server as server_mod
 from mcp_awareness import middleware
+from mcp_awareness.agent_keys import is_well_formed, key_hash, new_key
 from mcp_awareness.cli import _user_delete, _user_export, token_main
 from mcp_awareness.middleware import AuthMiddleware
 from mcp_awareness.postgres_store import PostgresStore
@@ -71,7 +73,7 @@ def cli(
 
 
 def _key_id(token: str) -> str:
-    return str(jwt.decode(token, options={"verify_signature": False})["jti"])
+    return token.split("_")[1]
 
 
 def _signed(**claims: Any) -> str:
@@ -114,13 +116,23 @@ async def _request(token: str, path: str = "/mcp") -> tuple[int, dict[str, Any],
 class TestCommands:
     def test_create_prints_only_the_key_on_stdout(self, cli: Any, pg_dsn: str) -> None:
         out, err = cli("create", "--user", "alice", "--agent", "dev")
-        claims = jwt.decode(out, _SECRET, algorithms=["HS256"])
-        assert (claims["sub"], claims["client_id"]) == ("alice", "dev")
-        assert claims["jti"] in err
-        with psycopg.connect(pg_dsn) as conn:
-            row = conn.execute("SELECT expires FROM agent_keys").fetchone()
-        assert row is not None and int(row[0].timestamp()) == claims["exp"]
+        assert is_well_formed(out)
+        assert _key_id(out) in err
         assert out not in err
+
+    def test_only_the_hash_is_stored(self, cli: Any, pg_dsn: str) -> None:
+        out, _ = cli("create", "--user", "alice", "--agent", "dev")
+        with psycopg.connect(pg_dsn) as conn:
+            row = conn.execute("SELECT agent_keys::text, key_hash FROM agent_keys").fetchone()
+        assert row is not None
+        assert out.split("_")[2][:64] not in row[0]
+        assert row[1] == key_hash(out)
+
+    def test_create_needs_no_signing_secret(
+        self, cli: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("AWARENESS_JWT_SECRET")
+        assert is_well_formed(cli("create", "--user", "alice", "--agent", "dev")[0])
 
     def test_list_shows_state_but_never_the_key(self, cli: Any, pg_dsn: str) -> None:
         dev, _ = cli("create", "--user", "alice", "--agent", "dev")
@@ -226,7 +238,7 @@ class TestCommands:
         _user_export(pg_dsn, argparse.Namespace(user_id="alice", output=str(output)))
         text = output.read_text()
         assert [k["id"] for k in json.loads(text)["agent_keys"]] == [_key_id(token)]
-        assert token not in text
+        assert token not in text and key_hash(token) not in text
         _user_delete(pg_dsn, argparse.Namespace(user_id="alice", confirm=True))
         with psycopg.connect(pg_dsn) as conn:
             assert conn.execute("SELECT agent FROM agent_keys").fetchall() == [("bobs",)]
@@ -246,14 +258,28 @@ class TestSignIn:
 
     @pytest.mark.anyio
     async def test_unknown_key_refused(self, cli: Any) -> None:
-        """Signed properly, but no such key: never treated as an unnamed token."""
-        for jti in ("no-such-key", "", "nul\0", 5, None):
-            assert (await _request(_signed(jti=jti)))[0] == 401
+        """Right shape, but no such key: also with a real key's ID and another secret."""
+        token, _ = cli("create", "--user", "alice", "--agent", "dev")
+        _, other = new_key()
+        body = f"awareness_{_key_id(token)}_{other.split('_')[2][:64]}"
+        forged = body + f"{zlib.crc32(body.encode()):08x}"
+        assert is_well_formed(forged)
+        for key in (other, forged):
+            status, _, seen = await _request(key)
+            assert status == 401 and "owner" not in seen
 
     @pytest.mark.anyio
-    async def test_key_of_another_user_refused(self, cli: Any) -> None:
-        token, _ = cli("create", "--user", "bob", "--agent", "dev")
-        assert (await _request(_signed(jti=_key_id(token))))[0] == 401
+    async def test_mistyped_key_refused_without_a_lookup(
+        self, cli: Any, store: PostgresStore, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def fail(*_: Any) -> None:
+            raise AssertionError("looked up")
+
+        monkeypatch.setattr(store, "get_key_owner", fail)
+        key = new_key()[1]
+        typo = key[:-1] + ("0" if key[-1] != "0" else "1")
+        for bad in (typo, key[:-1], key + "0", key.upper(), "awareness_", "awareness_\0"):
+            assert (await _request(bad))[0] == 401
 
     @pytest.mark.anyio
     async def test_expiry_in_the_database_counts_too(self, cli: Any, pg_dsn: str) -> None:
@@ -263,14 +289,16 @@ class TestSignIn:
         assert (await _request(token))[0] == 401
 
     @pytest.mark.anyio
-    async def test_unnamed_token_needs_no_lookup(
+    async def test_signed_token_needs_no_lookup(
         self, cli: Any, store: PostgresStore, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         def fail(*_: Any) -> None:
             raise AssertionError("looked up")
 
-        monkeypatch.setattr(store, "get_active_key_agent", fail)
-        assert (await _request(_signed()))[0] == 200
+        monkeypatch.setattr(store, "get_key_owner", fail)
+        for claims in ({}, {"jti": "made-by-another-tool"}):
+            status, _, seen = await _request(_signed(**claims))
+            assert (status, seen["owner"]) == (200, "alice")
 
     @pytest.mark.anyio
     async def test_database_down_is_a_503(
@@ -279,8 +307,8 @@ class TestSignIn:
         def fail(*_: Any) -> None:
             raise RuntimeError("db down")
 
-        monkeypatch.setattr(store, "get_active_key_agent", fail)
-        status, body, seen = await _request(_signed(jti="k"))
+        monkeypatch.setattr(store, "get_key_owner", fail)
+        status, body, seen = await _request(new_key()[1])
         assert status == 503
         assert "db down" not in body["error"]
         assert seen["headers"][b"retry-after"] == b"5"
@@ -299,20 +327,20 @@ class TestSignIn:
         self, cli: Any, store: PostgresStore, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(middleware, "HEALTH_TIMEOUT", 0.05)
-        monkeypatch.setattr(store, "get_active_key_agent", lambda *_: time.sleep(1))
+        monkeypatch.setattr(store, "get_key_owner", lambda *_: time.sleep(1))
         start = time.monotonic()
-        status, _, seen = await _request(_signed(jti="k"), "/m/health")
+        status, _, seen = await _request(new_key()[1], "/m/health")
         # wait_for couldn't tell: a lookup on the event loop would block it too.
         assert time.monotonic() - start < 0.8
         assert (status, seen["state"]) == (200, {})
 
 
 class TestLookupLimit:
-    """One owner's key lookups can't take every database connection."""
+    """Key lookups can't take every database connection."""
 
     @pytest.fixture
     def slow(self, cli: Any, store: PostgresStore, monkeypatch: pytest.MonkeyPatch) -> Any:
-        """Make alice's lookups hang until released; count how many run at once."""
+        """Make lookups hang until released; count how many run at once."""
 
         class Slow:
             release = threading.Event()
@@ -320,36 +348,31 @@ class TestLookupLimit:
             most = 0
             lock = threading.Lock()
 
-            def lookup(self, owner_id: str, key_id: str) -> str:
-                if owner_id != "alice":
-                    return "dev"
+            def lookup(self, key_hash: str) -> str:
                 with self.lock:
                     self.running += 1
                     self.most = max(self.most, self.running)
                 self.release.wait(10)
                 with self.lock:
                     self.running -= 1
-                return "dev"
+                return "alice"
 
         slow = Slow()
         slow.release = threading.Event()
-        monkeypatch.setattr(store, "get_active_key_agent", slow.lookup)
+        monkeypatch.setattr(store, "get_key_owner", slow.lookup)
         yield slow
         slow.release.set()
 
     @pytest.mark.anyio
     async def test_a_burst_leaves_room_for_others(self, slow: Any, store: PostgresStore) -> None:
-        """With the default settings: alice's lookups hang, bob's request still works."""
+        """Different keys, all hanging: most connections stay free."""
         app = AuthMiddleware(lambda *_: None, _SECRET)
-        burst = [asyncio.create_task(app._key_error("alice", "k")) for _ in range(12)]
+        burst = [asyncio.create_task(app._key_owner(new_key()[1])) for _ in range(12)]
         await asyncio.sleep(0.1)
-        assert await asyncio.wait_for(app._key_error("bob", "k"), 1) is None
-        assert slow.most < store._pool.max_size
+        assert slow.running == middleware._MAX_KEY_LOOKUPS <= store._pool.max_size // 2
         slow.release.set()
-        assert await asyncio.gather(*burst) == [None] * 12
-        assert slow.most == middleware._MAX_KEY_LOOKUPS_PER_OWNER
-        await asyncio.sleep(0)
-        assert len(app._key_lookups) == 0
+        assert await asyncio.gather(*burst) == ["alice"] * 12
+        assert slow.most == middleware._MAX_KEY_LOOKUPS
 
     @pytest.mark.anyio
     async def test_giving_up_does_not_free_a_running_lookup(
@@ -358,10 +381,10 @@ class TestLookupLimit:
         """/health stops waiting for a hung lookup, but the lookup still counts."""
         monkeypatch.setattr(middleware, "HEALTH_TIMEOUT", 0.05)
         app = AuthMiddleware(lambda *_: None, _SECRET)
-        token = _signed(jti="k")
+        token = new_key()[1]
         for _ in range(4):
             assert await asyncio.gather(*(app._token_valid(token) for _ in range(3))) == [False] * 3
-        assert slow.most == middleware._MAX_KEY_LOOKUPS_PER_OWNER
+        assert slow.most == middleware._MAX_KEY_LOOKUPS
         slow.release.set()
 
     @pytest.mark.anyio
@@ -370,13 +393,13 @@ class TestLookupLimit:
     ) -> None:
         monkeypatch.setattr(middleware, "_KEY_LOOKUP_WAIT", 0.05)
         app = AuthMiddleware(lambda *_: None, _SECRET)
-        burst = [asyncio.create_task(app._key_error("alice", "k")) for _ in range(5)]
+        burst = [asyncio.create_task(app._key_owner(new_key()[1])) for _ in range(5)]
         done, waiting = await asyncio.wait(burst, timeout=0.5)
         assert [type(d.exception()) for d in done] == [middleware._KeyLookupFailed] * 2
         warnings = [r for r in caplog.records if "can't be checked" in r.message]
         assert len(warnings) == 1  # Not one for each refused request.
         slow.release.set()
-        assert await asyncio.gather(*waiting) == [None] * 3
+        assert await asyncio.gather(*waiting) == ["alice"] * 3
 
     @pytest.mark.anyio
     async def test_a_failure_nobody_waits_for_is_quiet(
@@ -389,11 +412,11 @@ class TestLookupLimit:
             raise RuntimeError("db down")
 
         monkeypatch.setattr(middleware, "HEALTH_TIMEOUT", 0.05)
-        monkeypatch.setattr(store, "get_active_key_agent", fail)
+        monkeypatch.setattr(store, "get_key_owner", fail)
         reported: list[Any] = []
         asyncio.get_running_loop().set_exception_handler(lambda _, ctx: reported.append(ctx))
         app = AuthMiddleware(lambda *_: None, _SECRET)
-        assert await app._token_valid(_signed(jti="k")) is False
+        assert await app._token_valid(new_key()[1]) is False
         await asyncio.sleep(0.3)
         gc.collect()
         assert reported == []
@@ -409,15 +432,15 @@ class TestLastUsed:
     def test_recorded_at_most_every_five_minutes(
         self, cli: Any, store: PostgresStore, pg_dsn: str
     ) -> None:
-        key = _key_id(cli("create", "--user", "alice", "--agent", "dev")[0])
-        assert store.get_active_key_agent("alice", key) == "dev"
+        key = key_hash(cli("create", "--user", "alice", "--agent", "dev")[0])
+        assert store.get_key_owner(key) == "alice"
         first = self._used(pg_dsn)
         assert first is not None
-        store.get_active_key_agent("alice", key)
+        store.get_key_owner(key)
         assert self._used(pg_dsn) == first
         with psycopg.connect(pg_dsn) as conn:
             conn.execute("UPDATE agent_keys SET last_used = now() - interval '6 minutes'")
-        store.get_active_key_agent("alice", key)
+        store.get_key_owner(key)
         assert self._used(pg_dsn) >= first
 
     def test_failing_to_record_does_not_refuse_the_key(
@@ -425,9 +448,9 @@ class TestLastUsed:
     ) -> None:
         import mcp_awareness.postgres_store as ps
 
-        key = _key_id(cli("create", "--user", "alice", "--agent", "dev")[0])
+        key = key_hash(cli("create", "--user", "alice", "--agent", "dev")[0])
         real = ps._load_sql
         monkeypatch.setattr(
             ps, "_load_sql", lambda n: "SELECT 1/0" if n == "touch_agent_key" else real(n)
         )
-        assert store.get_active_key_agent("alice", key) == "dev"
+        assert store.get_key_owner(key) == "alice"

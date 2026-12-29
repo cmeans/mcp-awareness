@@ -104,7 +104,7 @@ mcp-awareness-secret
 
 ### `mcp-awareness-token`
 
-**Named keys** (recommended): one for each agent, script or service. Each opens the user's entries, and can be revoked on its own.
+**Named keys** (recommended): one for each agent, script or service. Each opens the user's entries, and can be revoked on its own. Give every agent its own key and name, even when several do the same job: `dev-website` and `dev-api`, not one shared `dev`.
 
 ```bash
 # Make a key. Only the key goes to stdout, so you can pipe it into a keyring.
@@ -124,7 +124,7 @@ mcp-awareness-token revoke <key-id> --user alice
 | `--kind` | `ai-agent` | `ai-agent`, `script`, `service` or `human` |
 | `--expires` | `90d` | Lifetime (`30d`, `24h`, `90d`, etc.) |
 
-The key is shown once and isn't stored. To replace one, create a second key with the same name, switch over, then revoke the first. All three commands need `AWARENESS_DATABASE_URL`; `create` also needs `AWARENESS_JWT_SECRET`. If the database can't be reached, a request with a named key gets a 503 and can be tried again.
+The key is shown once; the server stores only a hash of it. It looks like `awareness_<key-id>_…`, so if you find one where it shouldn't be, its middle part is the ID to revoke. To replace one, create a second key with the same name, switch over, then revoke the first. The commands need `AWARENESS_DATABASE_URL`. If the database can't be reached, a request with a named key gets a 503 and can be tried again.
 
 **Unnamed tokens**, as before. They can't be listed or revoked:
 

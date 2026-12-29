@@ -129,6 +129,7 @@ CREATE INDEX IF NOT EXISTS idx_tool_calls_owner_timestamp
 
 CREATE TABLE IF NOT EXISTS agent_keys (
     id        TEXT PRIMARY KEY,
+    key_hash  TEXT NOT NULL UNIQUE,
     owner_id  TEXT NOT NULL,
     agent     TEXT NOT NULL,
     kind      TEXT NOT NULL CHECK (kind IN ('human', 'ai-agent', 'service', 'script')),

@@ -1082,18 +1082,6 @@ class TestRLSToolCalls:
 class TestRLSAgentKeys:
     """RLS isolation tests for the agent_keys table (#421)."""
 
-    def test_key_active_for_its_owner_only(self, rls_store: PostgresStore, pg_dsn: str) -> None:
-        with psycopg.connect(pg_dsn) as conn:
-            conn.execute(
-                "INSERT INTO agent_keys (id, owner_id, agent, kind, expires) "
-                "VALUES ('k1', 'alice', 'dev', 'ai-agent', now() + interval '1 day')"
-            )
-        assert rls_store.get_active_key_agent("alice", "k1") == "dev"
-        assert rls_store.get_active_key_agent("bob", "k1") is None
-        with psycopg.connect(pg_dsn) as conn:
-            row = conn.execute("SELECT last_used IS NOT NULL FROM agent_keys").fetchone()
-        assert row == (True,)
-
     def test_commands_work_under_rls(
         self,
         rls_store: PostgresStore,
@@ -1113,7 +1101,6 @@ class TestRLSAgentKeys:
             conn.execute("INSERT INTO tool_calls (owner_id, tool) VALUES ('alice', 'search')")
         dsn = psycopg.conninfo.make_conninfo(pg_dsn, options=f"-c role={RLS_TEST_ROLE}")
         monkeypatch.setenv("AWARENESS_DATABASE_URL", dsn)
-        monkeypatch.setenv("AWARENESS_JWT_SECRET", "test-secret-for-rls-commands-0123456789")
 
         def run(main: Any, *args: str) -> str:
             monkeypatch.setattr("sys.argv", ["cli", *args])
