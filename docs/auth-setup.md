@@ -60,6 +60,7 @@ claude mcp add --transport http \
 
 **Claude Code** — with a named key:
 ```bash
+mcp-awareness-agent add claude-code --user alice
 claude mcp add --transport http \
   --header "Authorization: Bearer $(mcp-awareness-token create --user alice --agent claude-code)" \
   awareness https://your-host/mcp
@@ -105,15 +106,33 @@ mcp-awareness-secret
 # Output: URL-safe base64 secret — add to .env as AWARENESS_JWT_SECRET
 ```
 
+### `mcp-awareness-agent`
+
+Register the agents, scripts and services that act for a user. Each then gets its own keys, with `mcp-awareness-token`.
+
+```bash
+# Register an agent (--kind: ai-agent, the default, script, service or human)
+mcp-awareness-agent add dev-website --user alice
+
+# List a user's agents
+mcp-awareness-agent list --user alice
+
+# Stop all of an agent's keys from their next request on, or let them work again
+mcp-awareness-agent disable dev-website --user alice
+mcp-awareness-agent enable dev-website --user alice
+```
+
+A name is up to 64 lowercase letters, digits, `.`, `_` or `-`. It can't be changed, and an agent can be disabled but not deleted, so a name always means the same agent. Register every agent separately, even when several do the same job: `dev-website` and `dev-api`, not one shared `dev`. Requires `AWARENESS_DATABASE_URL`.
+
 ### `mcp-awareness-token`
 
-**Named keys** (recommended): one for each agent, script or service. Each opens the user's entries, and can be revoked on its own. Give every agent its own key and name, even when several do the same job: `dev-website` and `dev-api`, not one shared `dev`.
+**Named keys** (recommended): one for each registered agent, script or service. Each opens the user's entries, and can be revoked on its own.
 
 ```bash
 # Make a key. Only the key goes to stdout, so you can pipe it into a keyring.
-mcp-awareness-token create --user alice --agent dev --expires 90d
+mcp-awareness-token create --user alice --agent dev-website --expires 90d
 
-# List a user's keys: ID, name, kind, state, expiry and last use
+# List a user's keys: ID, agent, state, expiry and last use
 mcp-awareness-token list --user alice
 
 # Revoke one, by its ID. It's refused from its next request on.
@@ -123,11 +142,10 @@ mcp-awareness-token revoke <key-id> --user alice
 | Flag for `create` | Default | Description |
 |------|---------|-------------|
 | `--user` | _(required)_ | User whose entries the key opens; must exist (`mcp-awareness-user add`) |
-| `--agent` | _(required)_ | Name: up to 64 lowercase letters, digits, `.`, `_` or `-` |
-| `--kind` | `ai-agent` | `ai-agent`, `script`, `service` or `human` |
+| `--agent` | _(required)_ | A registered agent's name (`mcp-awareness-agent add`) |
 | `--expires` | `90d` | Lifetime (`30d`, `24h`, `90d`, etc.) |
 
-The key is shown once; the server stores only a hash of it. It looks like `awareness_<key-id>_…`, so if you find one where it shouldn't be, its middle part is the ID to revoke. To replace one, create a second key with the same name, switch over, then revoke the first. The commands need `AWARENESS_DATABASE_URL`. If the database doesn't answer within 5 seconds, a request with a named key gets a 503 and can be tried again.
+The key is shown once; the server stores only a hash of it. It looks like `awareness_<key-id>_…`, so if you find one where it shouldn't be, its middle part is the ID to revoke. To replace one, create a second key for the same agent, switch over, then revoke the first. The commands need `AWARENESS_DATABASE_URL`. If the database doesn't answer within 5 seconds, a request with a named key gets a 503 and can be tried again.
 
 **Unnamed tokens**, as before. They can't be listed or revoked:
 

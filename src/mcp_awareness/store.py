@@ -268,7 +268,7 @@ class Store(Protocol):
         ...
 
     def get_key_owner(self, key_hash: str) -> str | None:
-        """The user a named key belongs to, or None if it's unknown, revoked or expired."""
+        """The user a named key belongs to, or None if the key isn't active."""
         ...
 
     def log_tool_call(

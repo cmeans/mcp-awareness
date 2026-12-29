@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- **Named keys that you can revoke.** Give each agent, script or service its own random key with `mcp-awareness-token create --user <id> --agent <name>`; `list` shows them and `revoke` stops one from its next request on. OAuth sign-in and tokens you already have keep working. The server creates the table at startup; run the migration to turn on row-level security for it (the Docker image does this when it starts). The [sign-in guide](https://github.com/cmeans/mcp-awareness/blob/main/docs/auth-setup.md#mcp-awareness-token) has the details. ([#577](https://github.com/cmeans/mcp-awareness/pull/577))
+- **Named keys that you can revoke.** Register each agent, script or service with `mcp-awareness-agent add <name> --user <id>`, then make its own random key with `mcp-awareness-token create --user <id> --agent <name>`. You can revoke one key, or disable an agent and so all its keys, from the next request on. OAuth sign-in and tokens you already have keep working. The server creates the tables at startup; run the migration to turn on row-level security for them (the Docker image does this when it starts). The [sign-in guide](https://github.com/cmeans/mcp-awareness/blob/main/docs/auth-setup.md#mcp-awareness-token) has the details. ([#577](https://github.com/cmeans/mcp-awareness/pull/577))
 
 ### Fixed
 - **Two changes to the same entry at the same moment are now both kept.** Before, `update_entry` or `update_intention` could undo the other change, `report_status` could leave two statuses for one source, and a briefing could set an intention back to `fired` just after it was completed. ([#576](https://github.com/cmeans/mcp-awareness/pull/576))

@@ -1071,10 +1071,11 @@ class PostgresStore:
             logger.debug("log_read failed", exc_info=True)
 
     def get_key_owner(self, key_hash: str) -> str | None:
-        """The user a named key belongs to, or None if it's unknown, revoked or expired.
+        """The user a named key belongs to, or None if the key isn't active.
 
-        Raises if the database can't say. Also records when the key was last used,
-        at most every five minutes; failing to record it doesn't refuse the key.
+        That is, if it's unknown, revoked or expired, or its agent is disabled. Raises
+        if the database can't say. Also records when the key was last used, at most
+        every five minutes; failing to record it doesn't refuse the key.
         """
         with self._pool.connection() as conn:
             with conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
@@ -1082,9 +1083,13 @@ class PostgresStore:
                 cur.execute("SELECT set_config('app.key_hash', %s, true)", (key_hash,))
                 cur.execute(_load_sql("agent_key_owner"), (key_hash,))
                 row = cur.fetchone()
-            if row is None:
-                return None
-            owner_id = str(row["owner_id"])
+                if row is None:
+                    return None
+                owner_id = str(row["owner_id"])
+                self._set_rls_context(cur, owner_id)
+                cur.execute(_load_sql("agent_enabled"), (row["agent_id"], owner_id))
+                if cur.fetchone() is None:
+                    return None
             if row["stale"]:
                 try:
                     with conn.transaction(), conn.cursor() as cur:

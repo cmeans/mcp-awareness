@@ -79,7 +79,7 @@ jobs:
         run: |
           docker run --rm --entrypoint bash mcp-awareness:pr-smoke -c '
             set -euo pipefail
-            for bin in mcp-awareness mcp-awareness-migrate mcp-awareness-user mcp-awareness-token mcp-awareness-secret mcp-awareness-register-schema; do
+            for bin in mcp-awareness mcp-awareness-migrate mcp-awareness-user mcp-awareness-agent mcp-awareness-token mcp-awareness-secret mcp-awareness-register-schema; do
               command -v "$bin" > /dev/null || { echo "missing entry point: $bin"; exit 1; }
             done
             echo "all entry points resolved"

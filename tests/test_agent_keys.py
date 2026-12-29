@@ -34,7 +34,7 @@ import pytest
 import mcp_awareness.server as server_mod
 from mcp_awareness import middleware
 from mcp_awareness.agent_keys import is_well_formed, key_hash, new_key
-from mcp_awareness.cli import _user_delete, _user_export, token_main
+from mcp_awareness.cli import _user_delete, _user_export, agent_main, token_main
 from mcp_awareness.middleware import AuthMiddleware
 from mcp_awareness.postgres_store import PostgresStore
 
@@ -50,25 +50,32 @@ def cli(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ):
-    """Run mcp-awareness-token with some arguments; returns (stdout, stderr)."""
+    """Run mcp-awareness-token, or -agent if that comes first; returns (stdout, stderr)."""
     _ensure_users_table(pg_dsn)
     with psycopg.connect(pg_dsn) as conn:
         for user in ("alice", "bob"):
             conn.execute("INSERT INTO users (id) VALUES (%s) ON CONFLICT DO NOTHING", (user,))
+        for owner, name in (("alice", "dev"), ("alice", "qa"), ("alice", "old"), ("bob", "bobs")):
+            conn.execute(
+                "INSERT INTO agents (id, owner_id, name, kind) VALUES (%s, %s, %s, 'ai-agent')",
+                (f"{owner}-{name}", owner, name),
+            )
     monkeypatch.setenv("AWARENESS_JWT_SECRET", _SECRET)
     monkeypatch.setenv("AWARENESS_DATABASE_URL", pg_dsn)
     monkeypatch.setattr(server_mod, "store", store)
 
     def run(*args: str) -> tuple[str, str]:
-        monkeypatch.setattr("sys.argv", ["mcp-awareness-token", *args])
+        main = agent_main if args[0] == "agent" else token_main
+        monkeypatch.setattr("sys.argv", ["cli", *(args[1:] if main is agent_main else args)])
         capsys.readouterr()
-        token_main()
+        main()
         captured = capsys.readouterr()
         return captured.out.strip(), captured.err
 
     yield run
     with psycopg.connect(pg_dsn) as conn:
         conn.execute("DELETE FROM agent_keys")
+        conn.execute("DELETE FROM agents")
         conn.execute("DELETE FROM users WHERE id IN ('alice', 'bob')")
 
 
@@ -136,7 +143,7 @@ class TestCommands:
 
     def test_list_shows_state_but_never_the_key(self, cli: Any, pg_dsn: str) -> None:
         dev, _ = cli("create", "--user", "alice", "--agent", "dev")
-        qa, _ = cli("create", "--user", "alice", "--agent", "qa", "--kind", "script")
+        qa, _ = cli("create", "--user", "alice", "--agent", "qa")
         old, _ = cli("create", "--user", "alice", "--agent", "old")
         cli("create", "--user", "bob", "--agent", "bobs")
         cli("revoke", _key_id(qa), "--user", "alice")
@@ -149,7 +156,7 @@ class TestCommands:
         lines = {line.split()[1]: line for line in out.splitlines()}
         assert set(lines) == {"dev", "qa", "old"}
         assert "active" in lines["dev"] and "last-used=never" in lines["dev"]
-        assert "revoked" in lines["qa"] and "script" in lines["qa"]
+        assert "revoked" in lines["qa"]
         assert "expired" in lines["old"]
         assert dev not in out
 
@@ -169,7 +176,12 @@ class TestCommands:
         assert "expires=2099-01-01" in out and "last-used=2026-01-01" in out
 
     @pytest.mark.parametrize(
-        "args", [("create", "--user", "alice", "--agent", "dev"), ("list", "--user", "alice")]
+        "args",
+        [
+            ("create", "--user", "alice", "--agent", "dev"),
+            ("list", "--user", "alice"),
+            ("agent", "list", "--user", "alice"),
+        ],
     )
     def test_database_down_is_one_line(
         self,
@@ -207,8 +219,8 @@ class TestCommands:
         ("args", "message"),
         [
             (("--user", "nobody", "--agent", "dev"), "user 'nobody' not found"),
-            (("--user", "alice", "--agent", "Dev Agent"), "--agent must be"),
-            (("--user", "alice", "--agent", "dev\n"), "--agent must be"),
+            (("--user", "alice", "--agent", "dve"), "agent add dve --user alice"),
+            (("--user", "alice", "--agent", "bobs"), "has no agent 'bobs'"),
             (("--user", "alice", "--agent", "dev", "--expires", "soon"), "Invalid duration"),
             (("--user", "alice", "--agent", "dev", "--expires", "0d"), "more than zero"),
             (("--user", "alice", "--agent", "dev", "--expires", "9999999d"), "Error"),
@@ -237,11 +249,83 @@ class TestCommands:
         output = tmp_path / "alice.json"
         _user_export(pg_dsn, argparse.Namespace(user_id="alice", output=str(output)))
         text = output.read_text()
-        assert [k["id"] for k in json.loads(text)["agent_keys"]] == [_key_id(token)]
+        exported = json.loads(text)
+        assert [k["id"] for k in exported["agent_keys"]] == [_key_id(token)]
+        assert [a["name"] for a in exported["agents"]] == ["dev", "old", "qa"]
         assert token not in text and key_hash(token) not in text
         _user_delete(pg_dsn, argparse.Namespace(user_id="alice", confirm=True))
         with psycopg.connect(pg_dsn) as conn:
-            assert conn.execute("SELECT agent FROM agent_keys").fetchall() == [("bobs",)]
+            assert conn.execute("SELECT agent_id FROM agent_keys").fetchall() == [("bob-bobs",)]
+            assert conn.execute("SELECT id FROM agents").fetchall() == [("bob-bobs",)]
+
+
+class TestAgents:
+    def test_register_list_and_make_a_key(self, cli: Any) -> None:
+        cli("agent", "add", "nas.backup", "--user", "alice", "--kind", "script")
+        assert cli("agent", "list", "--user", "alice")[0].splitlines() == [
+            "dev  ai-agent  enabled",
+            "nas.backup  script  enabled",
+            "old  ai-agent  enabled",
+            "qa  ai-agent  enabled",
+        ]
+        assert is_well_formed(cli("create", "--user", "alice", "--agent", "nas.backup")[0])
+
+    def test_list_without_agents(self, cli: Any) -> None:
+        assert cli("agent", "list", "--user", "nobody")[0] == "No agents for 'nobody'."
+
+    def test_two_users_can_use_the_same_name(self, cli: Any) -> None:
+        cli("agent", "add", "dev", "--user", "bob")
+        assert "dev" in cli("agent", "list", "--user", "bob")[0]
+
+    @pytest.mark.parametrize(
+        ("args", "message"),
+        [
+            (("add", "dev", "--user", "alice"), "already has an agent 'dev'"),
+            (("add", "Dev Agent", "--user", "alice"), "a name must be"),
+            (("add", "dev\n", "--user", "alice"), "a name must be"),
+            (("add", "new", "--user", "nobody"), "user 'nobody' not found"),
+            (("disable", "bobs", "--user", "alice"), "has no agent 'bobs'"),
+        ],
+    )
+    def test_refuses(
+        self, cli: Any, capsys: pytest.CaptureFixture[str], args: tuple[str, ...], message: str
+    ) -> None:
+        with pytest.raises(SystemExit) as exc:
+            cli("agent", *args)
+        assert exc.value.code == 1
+        assert message in capsys.readouterr().err
+
+    @pytest.mark.anyio
+    async def test_disabling_stops_all_its_keys_and_only_its(self, cli: Any) -> None:
+        dev = [cli("create", "--user", "alice", "--agent", "dev")[0] for _ in range(2)]
+        qa, _ = cli("create", "--user", "alice", "--agent", "qa")
+        cli("agent", "disable", "dev", "--user", "alice")
+        assert [(await _request(key))[0] for key in (*dev, qa)] == [401, 401, 200]
+        assert cli("list", "--user", "alice")[0].count("agent-disabled") == 2
+        with pytest.raises(SystemExit):
+            cli("create", "--user", "alice", "--agent", "dev")
+        cli("revoke", _key_id(dev[0]), "--user", "alice")
+        cli("agent", "enable", "dev", "--user", "alice")
+        assert [(await _request(key))[0] for key in dev] == [401, 200]
+
+    def test_disabling_twice_keeps_the_first_time(self, cli: Any, pg_dsn: str) -> None:
+        times = []
+        for _ in range(2):
+            cli("agent", "disable", "dev", "--user", "alice")
+            with psycopg.connect(pg_dsn) as conn:
+                row = conn.execute("SELECT disabled FROM agents WHERE name = 'dev'").fetchone()
+                times.append(row)
+        assert times[0] == times[1] != (None,)
+
+    def test_a_key_cannot_point_at_another_users_agent(self, cli: Any, pg_dsn: str) -> None:
+        with (
+            psycopg.connect(pg_dsn) as conn,
+            pytest.raises(psycopg.errors.ForeignKeyViolation),
+        ):
+            conn.execute(
+                "INSERT INTO agent_keys (id, key_hash, owner_id, agent_id, expires) "
+                "VALUES ('k', 'h', 'bob', 'alice-dev', now())"
+            )
 
 
 class TestSignIn:

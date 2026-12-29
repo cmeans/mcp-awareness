@@ -23,7 +23,9 @@ import getpass
 import json
 import os
 import re
+import shlex
 import sys
+import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -83,7 +85,7 @@ def secret_main() -> None:
 
 
 # ---------------------------------------------------------------------------
-# mcp-awareness-token
+# mcp-awareness-agent, mcp-awareness-token
 # ---------------------------------------------------------------------------
 
 
@@ -105,19 +107,127 @@ def _set_owner(cur: Any, owner_id: str) -> None:
     cur.execute("SELECT set_config('app.current_user', %s, true)", (owner_id,))
 
 
+def _require_user(cur: Any, user_id: str) -> None:
+    """Set the owner for this transaction, or exit if there is no such user."""
+    cur.execute("SELECT 1 FROM users WHERE id = %s AND deleted IS NULL", (user_id,))
+    if cur.fetchone() is None:
+        print(
+            f"Error: user '{user_id}' not found. Check the name with: mcp-awareness-user list",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    _set_owner(cur, user_id)
+
+
+def _run(args: argparse.Namespace) -> None:
+    """Run a subcommand, turning a database error into one line."""
+    import psycopg
+
+    try:
+        args.run(args)
+    except psycopg.Error as exc:
+        reason = (str(exc).strip() or type(exc).__name__).splitlines()[0]
+        print(f"Error: the database refused or can't be reached: {reason}", file=sys.stderr)
+        sys.exit(1)
+
+
+def _agent_add(args: argparse.Namespace) -> None:
+    """Register an agent, script or service."""
+    import psycopg
+
+    if not _AGENT_NAME.fullmatch(args.name):
+        print(
+            "Error: a name must be 1-64 lowercase letters, digits, '.', '_' or '-', "
+            "starting with a letter or digit",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    with psycopg.connect(_get_dsn()) as conn, conn.cursor() as cur:
+        _require_user(cur, args.user)
+        cur.execute(
+            "INSERT INTO agents (id, owner_id, name, kind) VALUES (%s, %s, %s, %s) "
+            "ON CONFLICT (owner_id, name) DO NOTHING",
+            (str(uuid.uuid4()), args.user, args.name, args.kind),
+        )
+        added = cur.rowcount
+    if not added:
+        print(f"Error: '{args.user}' already has an agent '{args.name}'", file=sys.stderr)
+        sys.exit(1)
+    print(f"Agent '{args.name}' ({args.kind}) registered for '{args.user}'.")
+
+
+def _agent_list(args: argparse.Namespace) -> None:
+    """List a user's agents by name."""
+    import psycopg
+
+    with psycopg.connect(_get_dsn()) as conn, conn.cursor() as cur:
+        _set_owner(cur, args.user)
+        cur.execute(
+            "SELECT name, kind, disabled FROM agents WHERE owner_id = %s ORDER BY name",
+            (args.user,),
+        )
+        rows = cur.fetchall()
+    if not rows:
+        print(f"No agents for '{args.user}'.")
+    for name, kind, disabled in rows:
+        print(f"{name}  {kind}  {'disabled' if disabled else 'enabled'}")
+
+
+def _agent_switch(args: argparse.Namespace) -> None:
+    """Disable or enable an agent, and so all its keys, from the next request on."""
+    import psycopg
+
+    disable = args.command == "disable"
+    with psycopg.connect(_get_dsn()) as conn, conn.cursor() as cur:
+        _set_owner(cur, args.user)
+        cur.execute(
+            "UPDATE agents SET disabled = CASE WHEN %s THEN COALESCE(disabled, now()) END "
+            "WHERE owner_id = %s AND name = %s",
+            (disable, args.user, args.name),
+        )
+        found = cur.rowcount
+    if not found:
+        print(f"Error: '{args.user}' has no agent '{args.name}'", file=sys.stderr)
+        sys.exit(1)
+    if disable:
+        print(f"Agent '{args.name}' is disabled: none of its keys work.")
+    else:
+        print(f"Agent '{args.name}' is enabled: its keys work unless revoked or expired.")
+
+
+def agent_main() -> None:
+    """Agent registration CLI: add, list, disable, enable."""
+    parser = argparse.ArgumentParser(
+        prog="mcp-awareness-agent",
+        description="Register the agents, scripts and services that act for a user. "
+        "Then make keys for them with: mcp-awareness-token create",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+    add = sub.add_parser("add", help="Register an agent")
+    add.add_argument("name", help="Its permanent name, such as dev-website")
+    add.add_argument("--user", required=True, help="User it acts for")
+    add.add_argument("--kind", choices=_AGENT_KINDS, default="ai-agent", help="What it is")
+    add.set_defaults(run=_agent_add)
+    list_p = sub.add_parser("list", help="List a user's agents")
+    list_p.add_argument("--user", required=True, help="User ID")
+    list_p.set_defaults(run=_agent_list)
+    for command, text in (
+        ("disable", "Stop all of an agent's keys"),
+        ("enable", "Let a disabled agent's keys work again"),
+    ):
+        switch = sub.add_parser(command, help=text)
+        switch.add_argument("name", help="Agent's name, as shown by list")
+        switch.add_argument("--user", required=True, help="User ID")
+        switch.set_defaults(run=_agent_switch)
+    _run(parser.parse_args())
+
+
 def _key_create(args: argparse.Namespace) -> None:
     """Make a named key: store its record, then print the key itself, once."""
     import psycopg
 
     from .agent_keys import key_hash, new_key
 
-    if not _AGENT_NAME.fullmatch(args.agent):
-        print(
-            "Error: --agent must be 1-64 lowercase letters, digits, '.', '_' or '-', "
-            "starting with a letter or digit",
-            file=sys.stderr,
-        )
-        sys.exit(1)
     try:
         duration = _parse_duration(args.expires)
         if duration <= timedelta(0):
@@ -129,19 +239,27 @@ def _key_create(args: argparse.Namespace) -> None:
         sys.exit(1)
     key_id, key = new_key()
     with psycopg.connect(_get_dsn()) as conn, conn.cursor() as cur:
-        cur.execute("SELECT 1 FROM users WHERE id = %s AND deleted IS NULL", (args.user,))
-        if cur.fetchone() is None:
+        _require_user(cur, args.user)
+        cur.execute(
+            "SELECT id, disabled FROM agents WHERE owner_id = %s AND name = %s",
+            (args.user, args.agent),
+        )
+        agent = cur.fetchone()
+        if agent is None:
             print(
-                f"Error: user '{args.user}' not found. "
-                "Check the name with: mcp-awareness-user list",
+                f"Error: '{args.user}' has no agent '{args.agent}'. Register it first with: "
+                f"mcp-awareness-agent add {shlex.quote(args.agent)} "
+                f"--user {shlex.quote(args.user)}",
                 file=sys.stderr,
             )
             sys.exit(1)
-        _set_owner(cur, args.user)
+        if agent[1] is not None:
+            print(f"Error: agent '{args.agent}' is disabled", file=sys.stderr)
+            sys.exit(1)
         cur.execute(
-            "INSERT INTO agent_keys (id, key_hash, owner_id, agent, kind, created, expires) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s)",
-            (key_id, key_hash(key), args.user, args.agent, args.kind, now, expires),
+            "INSERT INTO agent_keys (id, key_hash, owner_id, agent_id, created, expires) "
+            "VALUES (%s, %s, %s, %s, %s, %s)",
+            (key_id, key_hash(key), args.user, agent[0], now, expires),
         )
     # Only the key goes to stdout, so it can be piped straight into a keyring.
     print(
@@ -163,8 +281,10 @@ def _key_list(args: argparse.Namespace) -> None:
     ):
         _set_owner(cur, args.user)
         cur.execute(
-            "SELECT id, agent, kind, expires, revoked, last_used, expires <= now() AS expired "
-            "FROM agent_keys WHERE owner_id = %s ORDER BY created DESC, id",
+            "SELECT k.id, a.name AS agent, a.disabled, k.expires, k.revoked, k.last_used, "
+            "k.expires <= now() AS expired "
+            "FROM agent_keys k JOIN agents a ON a.id = k.agent_id "
+            "WHERE k.owner_id = %s ORDER BY k.created DESC, k.id",
             (args.user,),
         )
         rows = cur.fetchall()
@@ -172,11 +292,16 @@ def _key_list(args: argparse.Namespace) -> None:
         print(f"No keys for '{args.user}'.")
         return
     for row in rows:
-        state = "revoked" if row["revoked"] else "expired" if row["expired"] else "active"
+        if row["revoked"]:
+            state = "revoked"
+        elif row["expired"]:
+            state = "expired"
+        else:
+            state = "agent-disabled" if row["disabled"] else "active"
         # In UTC, as create prints it: the database may use another timezone.
         used = f"{row['last_used'].astimezone(UTC):%Y-%m-%d}" if row["last_used"] else "never"
         print(
-            f"{row['id']}  {row['agent']}  {row['kind']}  {state}  "
+            f"{row['id']}  {row['agent']}  {state}  "
             f"expires={row['expires'].astimezone(UTC):%Y-%m-%d}  last-used={used}"
         )
 
@@ -193,7 +318,8 @@ def _key_revoke(args: argparse.Namespace) -> None:
         _set_owner(cur, args.user)
         cur.execute(
             "UPDATE agent_keys SET revoked = COALESCE(revoked, now()) "
-            "WHERE id = %s AND owner_id = %s RETURNING agent",
+            "WHERE id = %s AND owner_id = %s "
+            "RETURNING (SELECT name FROM agents WHERE agents.id = agent_id) AS agent",
             (args.key_id, args.user),
         )
         row = cur.fetchone()
@@ -205,16 +331,13 @@ def _key_revoke(args: argparse.Namespace) -> None:
 
 def _key_main(argv: list[str]) -> None:
     """Named keys: create, list and revoke."""
-    import psycopg
-
     parser = argparse.ArgumentParser(
         prog="mcp-awareness-token", description="Manage named keys for agents, scripts and services"
     )
     sub = parser.add_subparsers(dest="command", required=True)
     create = sub.add_parser("create", help="Make a named key and print it once")
     create.add_argument("--user", required=True, help="User whose entries the key opens")
-    create.add_argument("--agent", required=True, help="Name of the agent, such as dev")
-    create.add_argument("--kind", choices=_AGENT_KINDS, default="ai-agent", help="What uses it")
+    create.add_argument("--agent", required=True, help="A registered agent's name")
     create.add_argument("--expires", default="90d", help="Lifetime (e.g., 30d, 24h, 90d)")
     create.set_defaults(run=_key_create)
     list_p = sub.add_parser("list", help="List a user's keys (never the keys themselves)")
@@ -224,13 +347,7 @@ def _key_main(argv: list[str]) -> None:
     revoke.add_argument("key_id", help="Key ID, as shown by list")
     revoke.add_argument("--user", required=True, help="User ID")
     revoke.set_defaults(run=_key_revoke)
-    args = parser.parse_args(argv)
-    try:
-        args.run(args)
-    except psycopg.Error as exc:
-        reason = (str(exc).strip() or type(exc).__name__).splitlines()[0]
-        print(f"Error: the database refused or can't be reached: {reason}", file=sys.stderr)
-        sys.exit(1)
+    _run(parser.parse_args(argv))
 
 
 def token_main() -> None:
@@ -464,6 +581,18 @@ def _user_export(dsn: str, args: argparse.Namespace) -> None:
                     c[k] = v.isoformat()
         data["tool_calls"] = tool_calls
 
+        # Registered agents
+        cur.execute(
+            "SELECT * FROM agents WHERE owner_id = %s ORDER BY name",
+            (args.user_id,),
+        )
+        agents = cur.fetchall()
+        for agent in agents:
+            for k, v in agent.items():
+                if isinstance(v, datetime):
+                    agent[k] = v.isoformat()
+        data["agents"] = agents
+
         # Named keys (their records; the keys themselves aren't stored)
         cur.execute(
             "SELECT * FROM agent_keys WHERE owner_id = %s ORDER BY created",
@@ -509,6 +638,8 @@ def _user_delete(dsn: str, args: argparse.Namespace) -> None:
         tool_calls_deleted = cur.rowcount
         cur.execute("DELETE FROM agent_keys WHERE owner_id = %s", (args.user_id,))
         agent_keys_deleted = cur.rowcount
+        cur.execute("DELETE FROM agents WHERE owner_id = %s", (args.user_id,))
+        agents_deleted = cur.rowcount
         cur.execute("DELETE FROM entries WHERE owner_id = %s", (args.user_id,))
         entries_deleted = cur.rowcount
         cur.execute("DELETE FROM users WHERE id = %s", (args.user_id,))
@@ -520,7 +651,8 @@ def _user_delete(dsn: str, args: argparse.Namespace) -> None:
     print(
         f"Deleted user '{args.user_id}': "
         f"{entries_deleted} entries, {reads_deleted} reads, {actions_deleted} actions, "
-        f"{tool_calls_deleted} tool calls, {agent_keys_deleted} named keys."
+        f"{tool_calls_deleted} tool calls, {agents_deleted} agents, "
+        f"{agent_keys_deleted} named keys."
     )
 
 

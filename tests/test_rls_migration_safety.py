@@ -294,7 +294,7 @@ class TestToolCallsMigration:
 
 
 class TestAgentKeysMigration:
-    """The agent_keys migration (#421) upgrades with RLS and downgrades cleanly."""
+    """The agents and agent_keys migration (#421) upgrades with RLS and downgrades cleanly."""
 
     _REVISION = "p1k2l3m4n5o6"
     _PREVIOUS = "o0j1k2l3m4n5"
@@ -304,9 +304,9 @@ class TestAgentKeysMigration:
         with psycopg.connect(migration_test_dsn, autocommit=True) as conn, conn.cursor() as cur:
             cur.execute(
                 "SELECT relrowsecurity, relforcerowsecurity FROM pg_class "
-                "WHERE relname = 'agent_keys'"
+                "WHERE relname IN ('agents', 'agent_keys')"
             )
-            assert cur.fetchone() == (True, True)
+            assert cur.fetchall() == [(True, True)] * 2
             cur.execute("SELECT policyname FROM pg_policies WHERE tablename = 'agent_keys'")
             assert {r[0] for r in cur.fetchall()} == {
                 "owner_isolation",
@@ -315,15 +315,20 @@ class TestAgentKeysMigration:
             }
             _provision_rls_role(conn)
             cur.execute(f"GRANT SELECT, INSERT, UPDATE ON agent_keys TO {RLS_TEST_ROLE}")
+            cur.execute(f"GRANT SELECT, INSERT, UPDATE ON agents TO {RLS_TEST_ROLE}")
             cur.execute(f"GRANT SELECT ON users TO {RLS_TEST_ROLE}")
 
         # Under a non-superuser role, alice's key is hers alone.
         insert = (
-            "INSERT INTO agent_keys (id, key_hash, owner_id, agent, kind, expires) "
-            "VALUES (%s, %s, 'alice', 'dev', 'ai-agent', now() + interval '1 day')"
+            "INSERT INTO agent_keys (id, key_hash, owner_id, agent_id, expires) "
+            "VALUES (%s, %s, 'alice', 'a1', now() + interval '1 day')"
         )
         with psycopg.connect(migration_test_dsn) as conn, conn.cursor() as cur:
             _set_rls_ctx(cur, "alice")
+            cur.execute(
+                "INSERT INTO agents (id, owner_id, name, kind) "
+                "VALUES ('a1', 'alice', 'dev', 'ai-agent')"
+            )
             cur.execute(insert, ("k1", "hash1"))
             cur.execute(insert, ("k2", "hash2"))
         for owner, expected in (("alice", 2), ("bob", 0)):
@@ -331,6 +336,8 @@ class TestAgentKeysMigration:
                 _set_rls_ctx(cur, owner)
                 cur.execute("SELECT COUNT(*) FROM agent_keys")
                 assert cur.fetchone() == (expected,)
+                cur.execute("SELECT COUNT(*) FROM agents")
+                assert cur.fetchone() == (expected // 2,)
         with (
             psycopg.connect(migration_test_dsn) as conn,
             conn.cursor() as cur,
@@ -343,8 +350,10 @@ class TestAgentKeysMigration:
 
         command.downgrade(_alembic_config_for(migration_test_dsn), self._PREVIOUS)
         with psycopg.connect(migration_test_dsn) as conn:
-            row = conn.execute("SELECT to_regclass('public.agent_keys')").fetchone()
-        assert row == (None,)
+            row = conn.execute(
+                "SELECT to_regclass('public.agent_keys'), to_regclass('public.agents')"
+            ).fetchone()
+        assert row == (None, None)
 
     @staticmethod
     def _check_lookup(dsn: str) -> None:

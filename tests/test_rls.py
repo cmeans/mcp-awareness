@@ -43,7 +43,7 @@ from mcp_awareness.postgres_store import PostgresStore
 from mcp_awareness.schema import EntryType, make_id, now_utc
 
 RLS_TEST_ROLE = "rls_test_role"
-_RLS_TABLES = ("entries", "reads", "actions", "embeddings", "tool_calls", "agent_keys")
+_RLS_TABLES = ("entries", "reads", "actions", "embeddings", "tool_calls", "agents", "agent_keys")
 _RLS_SEQUENCES = (
     "reads_id_seq",
     "actions_id_seq",
@@ -143,6 +143,7 @@ def rls_store(pg_dsn: str, monkeypatch: pytest.MonkeyPatch) -> PostgresStore:
         cur.execute("DELETE FROM entries")
         cur.execute("DELETE FROM tool_calls")
         cur.execute("DELETE FROM agent_keys")
+        cur.execute("DELETE FROM agents")
 
 
 class TestRLSEntries:
@@ -1090,7 +1091,7 @@ class TestRLSAgentKeys:
         capsys: pytest.CaptureFixture[str],
     ) -> None:
         """Each command sets the owner, so a role subject to RLS sees that user's rows."""
-        from mcp_awareness.cli import token_main, user_main
+        from mcp_awareness.cli import agent_main, token_main, user_main
 
         from .test_cli import _ensure_users_table
 
@@ -1108,6 +1109,8 @@ class TestRLSAgentKeys:
             main()
             return capsys.readouterr().out
 
+        run(agent_main, "add", "dev", "--user", "alice")
+        assert "enabled" in run(agent_main, "list", "--user", "alice")
         run(token_main, "create", "--user", "alice", "--agent", "dev")
         listed = run(token_main, "list", "--user", "alice")
         assert "active" in listed
@@ -1116,4 +1119,4 @@ class TestRLSAgentKeys:
         exported = json.loads(run(user_main, "export", "alice"))
         assert (len(exported["agent_keys"]), len(exported["tool_calls"])) == (1, 1)
         deleted = run(user_main, "delete", "alice", "--confirm")
-        assert "1 tool calls, 1 named keys" in deleted
+        assert "1 tool calls, 1 agents, 1 named keys" in deleted
