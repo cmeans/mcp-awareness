@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.19.0] - 2026-12-28
+## [0.19.0] - 2026-12-29
 
 ### Highlights
 - **Search can say when nothing it found is a close match.** Set a relevance cutoff for the whole server or for one search: results below it are marked, never dropped.

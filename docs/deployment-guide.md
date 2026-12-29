@@ -50,6 +50,7 @@ If you just want to test locally without public access:
 ```bash
 git clone https://github.com/cmeans/mcp-awareness.git
 cd mcp-awareness
+git checkout "$(git describe --tags --abbrev=0)"   # the latest release, which the Docker image matches
 docker compose up -d mcp-awareness
 ```
 
