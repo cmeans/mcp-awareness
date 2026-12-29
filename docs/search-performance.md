@@ -79,6 +79,10 @@ the [README](../README.md#docker-compose). If Docker has only one CPU, set it to
   feel slow, check with `docker stats` which container is at its limit. 100% there
   is one CPU, so by default Postgres is at its limit at 200%, and the server at
   50%.
+- **An embedding provider on the same machine can slow it down.** On one server
+  running 0.19.0, the search query took about 50% longer right after Ollama had
+  processed the query. The timings above used a stand-in for the provider, so they don't
+  include this.
 - **Postgres needs more memory as the store grows.** The Compose files give it
   256 MB, which is enough for the roughly 10,000 entries tested here. In a test
   with about 38,000 made-up entries it wasn't: searches read from disk every
