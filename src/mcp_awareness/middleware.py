@@ -214,11 +214,23 @@ class WellKnownMiddleware:
 # Seconds a client should wait before retrying when the OAuth provider's
 # signing keys can't be fetched.
 _KEYS_UNAVAILABLE_RETRY_AFTER = 10
+# The same, when the user a token belongs to can't be looked up.
+_USER_LOOKUP_RETRY_AFTER = 5
+# Owns the shared schemas. Nobody can sign in as it with an OAuth token.
+_SYSTEM_OWNER = "_system"
 
 
 # "Signing keys unavailable" warnings are logged at most this often.
 _KEYS_UNAVAILABLE_LOG_INTERVAL = 60.0
 _keys_unavailable_logged_at: float | None = None
+
+
+class _UserLookupFailed(Exception):
+    """The database couldn't say which user a valid token belongs to."""
+
+
+class _UnknownUser(Exception):
+    """The token is valid, but belongs to no user of this server."""
 
 
 class _SigningKeysUnavailable(Exception):
@@ -251,6 +263,14 @@ def _is_self_signed_token(token: str) -> bool:
     return isinstance(alg, str) and alg.upper().startswith("HS")
 
 
+def _can_be_stored(text: str) -> bool:
+    """Whether Postgres can store a text: no NUL, no half of a surrogate pair."""
+    try:
+        return b"\0" not in text.encode()
+    except UnicodeEncodeError:
+        return False
+
+
 class AuthMiddleware:
     """Validate JWT Bearer token and set owner context.
 
@@ -272,8 +292,10 @@ class AuthMiddleware:
         resource_metadata_url: str = "",
         max_concurrent_per_owner: int = 3,
         mount_path: str = "",
+        require_verified_email: bool = True,
     ) -> None:
         self.app = app
+        self.require_verified_email = require_verified_email
         # Health and liveness are public: at the root, and under the secret path when
         # one is set (SecretPathMiddleware runs inside this one and serves them there).
         prefix = mount_path.rstrip("/")
@@ -342,6 +364,26 @@ class AuthMiddleware:
             await resp(scope, receive, send)
             return
 
+        except _UserLookupFailed:
+            resp = JSONResponse(
+                {"error": "Can't look up the user right now; try again shortly"},
+                status_code=503,
+                headers={"Retry-After": str(_USER_LOOKUP_RETRY_AFTER)},
+            )
+            await resp(scope, receive, send)
+            return
+        except _UnknownUser:
+            # Not a 401: signing in again wouldn't change it.
+            resp = JSONResponse(
+                {
+                    "error": "You signed in, but this server has no user for you."
+                    " Ask its operator to add you."
+                },
+                status_code=403,
+            )
+            await resp(scope, receive, send)
+            return
+
         if owner_id is None:
             resp = self._unauthorized(error or "Invalid token")
             await resp(scope, receive, send)
@@ -381,9 +423,10 @@ class AuthMiddleware:
     async def _token_valid(self, token: str) -> bool:
         """Whether a token is valid, for /<mount>/health: no user lookup, no writes.
 
-        Unlike _authenticate it never touches the store or the provider's userinfo
-        (accepting a token never depended on them), and an OAuth check is given up
-        after HEALTH_TIMEOUT, so a hung database or provider can't hold up /health.
+        Unlike _authenticate it never touches the store or the provider's userinfo, so
+        it also accepts a token of someone who has no user here (they'd see only
+        counts). An OAuth check is given up after HEALTH_TIMEOUT, so a hung database
+        or provider can't hold up /health.
         """
         if self._try_self_signed(token)[0] is not None:
             return True
@@ -400,7 +443,9 @@ class AuthMiddleware:
     async def _authenticate(self, token: str) -> tuple[str | None, str | None]:
         """Validate a token: (owner_id, None) if accepted, else (None, error or None).
 
-        Raises _SigningKeysUnavailable when the OAuth provider's keys can't be had.
+        Raises _SigningKeysUnavailable when the OAuth provider's keys can't be had,
+        _UserLookupFailed when the user can't be looked up, and _UnknownUser when the
+        token is valid but belongs to no user here.
         """
         # Try self-signed JWT first
         owner_id, error = self._try_self_signed(token)
@@ -453,7 +498,8 @@ class AuthMiddleware:
 
         Returns the owner id, or None if the token is invalid. Raises
         ``_SigningKeysUnavailable`` if the provider's signing keys couldn't be
-        fetched, so the token can't be checked either way.
+        fetched, so the token can't be checked either way, ``_UserLookupFailed``
+        if the user couldn't be looked up, and ``_UnknownUser`` if there is none.
         """
         import asyncio
 
@@ -471,79 +517,117 @@ class AuthMiddleware:
             logger.warning("OAuth token validation failed", exc_info=True)
             return None
 
-        # Enrich claims from userinfo endpoint when token lacks identity fields
-        # (e.g. WorkOS AuthKit access tokens omit email and name)
-        if "email" not in claims and hasattr(validator, "fetch_userinfo"):
-            userinfo = await asyncio.to_thread(validator.fetch_userinfo, token)
-            if "email" in userinfo:
-                claims["email"] = userinfo["email"]
-            if "name" in userinfo or "preferred_username" in userinfo:
-                claims["name"] = userinfo.get("name") or userinfo.get("preferred_username", "")
+        owner_id = claims["owner_id"]
+        # In a thread, so the database and the provider can't block the event loop.
+        try:
+            resolved_id = await asyncio.to_thread(self._resolve_user, claims, token)
+        except Exception as exc:
+            logger.warning("User resolution failed for owner_id=%r", owner_id, exc_info=True)
+            raise _UserLookupFailed from exc
+
+        if resolved_id is None:
+            logger.warning(
+                "Sign-in refused: no user for owner_id=%r (issuer %r)",
+                owner_id,
+                claims.get("oauth_issuer"),
+            )
+            raise _UnknownUser
+        return resolved_id
+
+    def _resolve_user(self, claims: dict[str, str], token: str) -> str | None:
+        """Find the user a valid OAuth token belongs to, linking or creating it as needed.
+
+        1. The user this sign-in (issuer + subject) is linked to
+        2. A user with the same email, if the provider says it's verified: link it
+        3. A user whose id is the token's owner_id: link it
+        4. If auto_provision is on, a new user
+
+        A user linked to another sign-in is never returned. Returns None if there's no
+        user. Raises if the database, or a provider reply this depends on, can't be had.
+        """
+        from .server import store
 
         owner_id = claims["owner_id"]
-        oauth_subject = claims.get("oauth_subject")
-        oauth_issuer = claims.get("oauth_issuer")
-        email = claims.get("email")
+        subject = claims.get("oauth_subject")
+        issuer = claims.get("oauth_issuer")
 
-        # Resolve user identity: OAuth lookup → email link → auto-provision
-        # Run in thread to avoid blocking event loop with sync DB calls
-        resolved_id = await asyncio.to_thread(
-            self._resolve_user,
-            owner_id,
-            email,
-            claims.get("name"),
-            oauth_subject,
-            oauth_issuer,
-        )
+        if owner_id == _SYSTEM_OWNER or not _can_be_stored(owner_id + (subject or "")):
+            return None
 
-        return resolved_id or owner_id
+        def linked_user() -> dict[str, Any] | None:
+            return store.get_user_by_oauth(issuer, subject) if issuer and subject else None
 
-    def _resolve_user(
-        self,
-        owner_id: str,
-        email: str | None,
-        display_name: str | None,
-        oauth_subject: str | None,
-        oauth_issuer: str | None,
-    ) -> str | None:
-        """Resolve OAuth token to a local user, linking or creating as needed.
+        if user := linked_user():
+            if not (user["email"] and user["display_name"]):
+                try:
+                    email, name = self._profile(claims, token)
+                    store.update_user_profile(str(user["id"]), email, name)
+                except Exception:  # the sign-in doesn't depend on it
+                    logger.warning("Couldn't update the profile of %r", user["id"], exc_info=True)
+            return str(user["id"])
 
-        Resolution order:
-        1. Look up by OAuth identity (issuer + subject) — already linked user
-        2. If email present, try to link to a pre-provisioned user by email
-        3. If auto_provision enabled, create a new user
-        4. Otherwise return None (use owner_id from token as-is)
-        """
-        try:
-            from .server import store
+        email, name = self._profile(claims, token)
 
-            # 1. Already linked?
-            if oauth_issuer and oauth_subject:
-                existing = store.get_user_by_oauth(oauth_issuer, oauth_subject)
-                if existing:
-                    # Enrich user profile on login if fields are missing
-                    if email or display_name:
-                        store.update_user_profile(str(existing["id"]), email, display_name)
-                    return str(existing["id"])
+        if email and subject and issuer:
+            linked = store.link_oauth_identity(subject, issuer, email)
+            # Another request may have linked it since the lookup above.
+            if linked or (user := linked_user()):
+                return linked or str(user["id"])  # type: ignore[index]
 
-            # 2. Pre-provisioned user with matching email? Link on first login.
-            if email and oauth_subject and oauth_issuer:
-                linked_id = store.link_oauth_identity(oauth_subject, oauth_issuer, email)
-                if linked_id:
-                    return str(linked_id)
+        # An id that is an email, from a claim other than the subject, has to be verified too.
+        if (
+            "@" in owner_id
+            and owner_id != subject
+            and self.require_verified_email
+            and owner_id.lower() != (email or "").lower()
+        ):
+            return None
 
-            # 3. Auto-provision new user
+        if not (subject and issuer):
+            # Nothing to link: only the id says whose token it is.
             if self.auto_provision:
-                store.create_user_if_not_exists(
-                    owner_id, email, display_name, oauth_subject, oauth_issuer
-                )
-                return owner_id
+                store.create_user_if_not_exists(owner_id, email, name)
+            user = store.get_user(owner_id)
+            return owner_id if user and user["oauth_subject"] is None else None
 
-        except Exception:
-            # Don't fail the request if user resolution fails
-            logger.warning("User resolution failed for owner_id=%s", owner_id, exc_info=True)
+        if store.link_oauth_identity_by_id(subject, issuer, owner_id):
+            return owner_id
 
-        return None
+        if self.auto_provision:
+            # The second try is for an email that another user already has.
+            for new_email in (email, None):
+                store.create_user_if_not_exists(owner_id, new_email, name, subject, issuer)
+                if user := linked_user():
+                    return str(user["id"])
+        user = linked_user()
+        return str(user["id"]) if user else None
+
+    def _profile(self, claims: dict[str, str], token: str) -> tuple[str | None, str | None]:
+        """The email and name to use for a token; the email only if it can be trusted.
+
+        Asks the provider's userinfo endpoint for what the token doesn't say: WorkOS
+        AuthKit's access tokens, for example, have no email or name. Raises
+        UserinfoUnavailable if it can't be reached.
+        """
+        email, name = claims.get("email"), claims.get("name")
+        verified = claims.get("email_verified")
+        if email is None or (verified is None and self.require_verified_email):
+            userinfo = self.oauth_validator.fetch_userinfo(token)  # type: ignore[union-attr]
+            if email is None or email.lower() == userinfo.get("email", "").lower():
+                email = userinfo.get("email", email)
+                verified = userinfo.get("email_verified")
+            name = name or userinfo.get("name") or userinfo.get("preferred_username")
+        if email and self.require_verified_email and verified != "true":
+            logger.info(
+                "Not using the email of owner_id=%r: the provider doesn't say it's verified"
+                " (AWARENESS_OAUTH_REQUIRE_VERIFIED_EMAIL)",
+                claims["owner_id"],
+            )
+            email = None
+        return (
+            email if email and _can_be_stored(email) else None,
+            name if name and _can_be_stored(name) else None,
+        )
 
     def _unauthorized(self, message: str) -> JSONResponse:
         """Build a 401 response with proper WWW-Authenticate header."""

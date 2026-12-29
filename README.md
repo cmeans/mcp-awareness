@@ -227,9 +227,10 @@ The server is running on port 8420. Point any MCP client at `http://localhost:84
 |----------|---------|-------------|
 | `AWARENESS_OAUTH_ISSUER` | _(required for OAuth)_ | OIDC issuer URL (e.g., WorkOS AuthKit domain) |
 | `AWARENESS_OAUTH_AUDIENCE` | _(optional)_ | Expected `aud` claim in tokens |
-| `AWARENESS_OAUTH_JWKS_URI` | `{issuer}/.well-known/jwks.json` | Override JWKS endpoint |
+| `AWARENESS_OAUTH_JWKS_URI` | `{issuer}/.well-known/jwks.json` | Override JWKS endpoint; the provider's userinfo endpoint is then not used |
 | `AWARENESS_OAUTH_USER_CLAIM` | `sub` | JWT claim to use as owner_id |
-| `AWARENESS_OAUTH_AUTO_PROVISION` | `false` | Auto-create user on first valid OAuth login |
+| `AWARENESS_OAUTH_AUTO_PROVISION` | `false` | Auto-create user on first valid OAuth login. If `false`, someone without a user record is refused |
+| `AWARENESS_OAUTH_REQUIRE_VERIFIED_EMAIL` | `true` | Match users by email only if the provider says the email is verified |
 | `AWARENESS_OAUTH_PROXY` | `false` | Enable OAuth proxy workaround for Claude Desktop/Claude.ai |
 | `AWARENESS_OAUTH_PROXY_BAN_DURATION` | `3600` | Auto-ban duration (seconds) for bogus OAuth requests |
 | `AWARENESS_OAUTH_PROXY_IP_HEADERS` | `CF-Connecting-IP,X-Real-IP` | Trusted IP header priority chain |

@@ -1693,6 +1693,19 @@ class PostgresStore:
             row = cur.fetchone()
             return str(row["id"]) if row else None
 
+    def link_oauth_identity_by_id(
+        self, oauth_subject: str, oauth_issuer: str, user_id: str
+    ) -> str | None:
+        """Link an OAuth identity to the user with this id, if it has none yet.
+
+        Returns the user ID if linked, None if there's no such user or it's linked already.
+        """
+        with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+            cur.execute(
+                _load_sql("link_oauth_identity_by_id"), (oauth_subject, oauth_issuer, user_id)
+            )
+            return user_id if cur.fetchone() else None
+
     def update_user_profile(
         self,
         user_id: str,
@@ -1706,7 +1719,7 @@ class PostgresStore:
         with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             cur.execute(
                 _load_sql("update_user_profile"),
-                (email, canon, display_name, user_id),
+                (user_id, email, canon, display_name),
             )
 
     def ping(self, timeout: float) -> None:

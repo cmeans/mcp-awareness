@@ -29,6 +29,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+from urllib.error import HTTPError
 
 import jwt
 from jwt import PyJWK, PyJWKClientConnectionError, PyJWKClientError
@@ -95,6 +96,20 @@ def _unverified_claims(token: str) -> dict[str, object]:
     if not isinstance(claims, dict):
         raise jwt.DecodeError("Invalid token payload")
     return claims
+
+
+def _is_refusal(exc: Exception) -> bool:
+    """Whether the provider answered no, rather than couldn't answer right now."""
+    return isinstance(exc, HTTPError) and 400 <= exc.code < 500 and exc.code not in (408, 429)
+
+
+class UserinfoUnavailable(Exception):
+    """The provider's userinfo endpoint can't say who a token belongs to right now."""
+
+
+def _email_verified(claims: dict[str, object]) -> str:
+    """ "true" if the provider says it verified the email. Some send it as text."""
+    return "true" if str(claims.get("email_verified")).lower() == "true" else "false"
 
 
 class _SigningKeys:
@@ -416,7 +431,7 @@ class OAuthTokenValidator:
         # JWKS URI: explicit override or auto-discover from OIDC configuration
         if jwks_uri:
             self._jwks_uri = jwks_uri
-            self._userinfo_endpoint = ""
+            self._userinfo_endpoint: str | None = ""
         else:
             self._jwks_uri, self._userinfo_endpoint = self._discover_oidc_config()
 
@@ -424,14 +439,19 @@ class OAuthTokenValidator:
         # fails, until JWKS_MAX_STALENESS after the last successful fetch.
         self._signing_keys = _SigningKeys(self._jwks_uri, ttl=jwks_cache_ttl)
 
-    def _discover_oidc_config(self) -> tuple[str, str]:
-        """Discover JWKS URI and userinfo endpoint from OpenID configuration."""
+    def _discover_oidc_config(self) -> tuple[str, str | None]:
+        """Discover JWKS URI and userinfo endpoint from OpenID configuration.
+
+        The userinfo endpoint is "" if the provider has none, and None if it
+        couldn't be asked.
+        """
+        userinfo_endpoint: str | None = None
         discovery_url = f"{self.issuer}/.well-known/openid-configuration"
         try:
             with urllib.request.urlopen(discovery_url, timeout=10) as resp:
                 config = json.loads(resp.read())
-                jwks = config.get("jwks_uri", "")
-                userinfo = config.get("userinfo_endpoint", "")
+                jwks = config.get("jwks_uri") or ""
+                userinfo = config.get("userinfo_endpoint") or ""
                 if jwks:
                     logger.info("Discovered JWKS URI: %s", safe_url_for_log(jwks))
                 if userinfo:
@@ -446,39 +466,56 @@ class OAuthTokenValidator:
                 safe_url_for_log(discovery_url),
                 exc,
             )
+            if _is_refusal(exc):
+                userinfo_endpoint = ""
 
         logger.warning(
             "OIDC discovery failed for %s, using default JWKS path",
             safe_url_for_log(self.issuer),
         )
-        return f"{self.issuer}/.well-known/jwks.json", ""
+        return f"{self.issuer}/.well-known/jwks.json", userinfo_endpoint
 
     def fetch_userinfo(self, token: str) -> dict[str, str]:
         """Fetch user profile from the provider's userinfo endpoint.
 
         Called when the access token doesn't contain identity claims (e.g.
         WorkOS AuthKit tokens omit ``email`` and ``name``).  Returns the
-        parsed JSON response, or an empty dict on any failure.
+        parsed JSON response, or an empty dict if there's no endpoint or the
+        provider refuses the token there.
+
+        Raises UserinfoUnavailable if the provider can't be reached or gives no
+        usable answer; a later try may work.
         """
-        if not self._userinfo_endpoint:
+        endpoint = self._userinfo_endpoint  # read once: other threads may set it
+        if endpoint is None:  # the provider was down at startup
+            endpoint = self._discover_oidc_config()[1]
+            if endpoint is None:
+                raise UserinfoUnavailable("OIDC discovery failed")
+            self._userinfo_endpoint = endpoint
+        if not endpoint:
             return {}
         try:
             req = urllib.request.Request(
-                self._userinfo_endpoint,
+                endpoint,
                 headers={"Authorization": f"Bearer {token}"},
             )
             with urllib.request.urlopen(req, timeout=10) as resp:
                 data = json.loads(resp.read())
-                return {k: str(v) for k, v in data.items() if isinstance(v, str)}
+                profile = {k: v for k, v in data.items() if isinstance(v, str)}
+                profile["email_verified"] = _email_verified(data)
+                return profile
         except Exception as exc:
             logger.warning("Userinfo fetch failed: %s", exc)
-            return {}
+            if _is_refusal(exc):
+                return {}
+            raise UserinfoUnavailable(str(exc)) from exc
 
     def validate(self, token: str) -> dict[str, str]:
         """Validate an OAuth JWT and return extracted identity claims.
 
         Returns:
-            dict with 'owner_id' and optional 'email', 'name' keys.
+            dict with 'owner_id' and optional 'email', 'name' keys. With 'email'
+            comes 'email_verified', "true" or "false", if the token says.
 
         Raises:
             jwt.InvalidTokenError: if token is invalid, expired, or unverifiable.
@@ -527,9 +564,11 @@ class OAuthTokenValidator:
             result["oauth_subject"] = str(payload["sub"])
         if "iss" in payload:
             result["oauth_issuer"] = str(payload["iss"])
-        if "email" in payload:
+        if payload.get("email"):
             result["email"] = str(payload["email"])
-        if "name" in payload:
+            if "email_verified" in payload:
+                result["email_verified"] = _email_verified(payload)
+        if payload.get("name"):
             result["name"] = str(payload["name"])
 
         return result

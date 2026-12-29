@@ -103,6 +103,9 @@ OAUTH_AUDIENCE = os.environ.get("AWARENESS_OAUTH_AUDIENCE", "")
 OAUTH_JWKS_URI = os.environ.get("AWARENESS_OAUTH_JWKS_URI", "")
 OAUTH_USER_CLAIM = os.environ.get("AWARENESS_OAUTH_USER_CLAIM", "sub")
 OAUTH_AUTO_PROVISION = os.environ.get("AWARENESS_OAUTH_AUTO_PROVISION", "false").lower() == "true"
+OAUTH_REQUIRE_VERIFIED_EMAIL = (
+    os.environ.get("AWARENESS_OAUTH_REQUIRE_VERIFIED_EMAIL", "true").lower() != "false"
+)
 PUBLIC_URL = os.environ.get("AWARENESS_PUBLIC_URL", "")
 
 # OAuth proxy workaround — feature-gated
@@ -1133,6 +1136,7 @@ def _wrap_with_auth(app: Any) -> Any:
         algorithm=JWT_ALGORITHM,
         oauth_validator=oauth_validator,
         auto_provision=OAUTH_AUTO_PROVISION,
+        require_verified_email=OAUTH_REQUIRE_VERIFIED_EMAIL,
         resource_metadata_url=_build_resource_metadata_url(),
         max_concurrent_per_owner=MAX_CONCURRENT_PER_OWNER,
         mount_path=MOUNT_PATH,

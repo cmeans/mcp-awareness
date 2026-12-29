@@ -18,17 +18,23 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import http.server
 import json
+import os
 import select
 import socket
 import ssl
+import subprocess
+import sys
 import threading
 import time
 from datetime import UTC, datetime, timedelta
+from email.message import Message
 from typing import Any
 from unittest.mock import MagicMock
+from urllib.error import HTTPError
 
 import jwt
 import pytest
@@ -62,6 +68,7 @@ def _make_token(
     name: str | None = None,
     expired: bool = False,
     future_iat: bool = False,
+    claims: dict[str, Any] | None = None,
 ) -> str:
     """Create a signed RS256 JWT for testing."""
     now = datetime.now(UTC)
@@ -72,6 +79,7 @@ def _make_token(
         "aud": audience,
         "iat": iat,
         "exp": now + timedelta(hours=-1 if expired else 2),
+        **(claims or {}),
     }
     if email:
         payload["email"] = email
@@ -108,6 +116,21 @@ class TestOAuthTokenValidator:
         token = _make_token()
         result = validator.validate(token)
         assert result["owner_id"] == TEST_OWNER
+
+    def test_token_with_null_email_and_name(self) -> None:
+        validator = self._make_validator()
+        self._mock_jwk_client(validator)
+        result = validator.validate(_make_token(claims={"email": None, "name": None}))
+        assert "email" not in result and "name" not in result
+
+    @pytest.mark.parametrize("verified", [True, False, None])
+    def test_token_that_says_if_the_email_is_verified(self, verified: bool | None) -> None:
+        validator = self._make_validator()
+        self._mock_jwk_client(validator)
+        extra = {} if verified is None else {"email_verified": verified}
+        result = validator.validate(_make_token(email="alice@example.com", claims=extra))
+        expected = {True: "true", False: "false", None: None}[verified]
+        assert result.get("email_verified") == expected
 
     def test_token_with_email_and_name(self) -> None:
         validator = self._make_validator()
@@ -285,7 +308,42 @@ class TestOAuthTokenValidator:
                 audience=TEST_AUDIENCE,
             )
         assert validator._jwks_uri == f"{TEST_ISSUER}/.well-known/jwks.json"
-        assert validator._userinfo_endpoint == ""
+        assert validator._userinfo_endpoint is None
+
+    def test_provider_down_at_startup(self) -> None:
+        """Userinfo is unavailable, not missing, until discovery works."""
+        from unittest.mock import patch
+
+        from mcp_awareness.oauth import UserinfoUnavailable
+
+        def reply(body: dict[str, str]) -> MagicMock:
+            response = MagicMock()
+            response.__enter__.return_value.read.return_value = json.dumps(body).encode()
+            return response
+
+        with patch("mcp_awareness.oauth.urllib.request.urlopen") as urlopen:
+            urlopen.side_effect = OSError("down")
+            validator = OAuthTokenValidator(issuer=TEST_ISSUER)
+            with pytest.raises(UserinfoUnavailable):
+                validator.fetch_userinfo("token")
+            urlopen.side_effect = [
+                reply({"jwks_uri": None, "userinfo_endpoint": f"{TEST_ISSUER}/me"}),
+                reply({"email": "a@example.com"}),
+            ]
+            assert validator.fetch_userinfo("token")["email"] == "a@example.com"
+
+    @pytest.mark.parametrize("has_document", [True, False])
+    def test_provider_without_userinfo(self, has_document: bool) -> None:
+        from unittest.mock import patch
+
+        response = MagicMock()
+        response.__enter__.return_value.read.return_value = b'{"userinfo_endpoint": null}'
+        not_found = HTTPError("u", 404, "not found", Message(), None)
+        with patch(
+            "mcp_awareness.oauth.urllib.request.urlopen",
+            side_effect=[response if has_document else not_found],
+        ):
+            assert OAuthTokenValidator(issuer=TEST_ISSUER).fetch_userinfo("token") == {}
 
     def test_explicit_jwks_uri_sets_empty_userinfo(self) -> None:
         """When explicit jwks_uri is set, userinfo_endpoint is empty."""
@@ -1942,6 +2000,7 @@ class TestDualAuth:
             oauth_validator=mock_oauth,
             auto_provision=False,
         )
+        app._resolve_user = lambda claims, token: claims["owner_id"]  # type: ignore[method-assign]
 
         scope = {
             "type": "http",
@@ -1989,48 +2048,6 @@ class TestDualAuth:
         assert 401 not in status_codes
 
     @pytest.mark.anyio
-    async def test_resolve_user_called_on_oauth(self) -> None:
-        """When OAuth succeeds, _resolve_user is called with claims."""
-        mock_oauth = MagicMock()
-        mock_oauth.validate.return_value = {
-            "owner_id": "new-user",
-            "email": "new@example.com",
-            "name": "New User",
-            "oauth_subject": "sub-123",
-            "oauth_issuer": TEST_ISSUER,
-        }
-
-        called_with_owner: list[str] = []
-
-        async def inner_app(scope: Any, receive: Any, send: Any) -> None:
-            from mcp_awareness.server import _owner_ctx
-
-            called_with_owner.append(_owner_ctx.get())
-
-        app = AuthMiddleware(
-            inner_app,
-            jwt_secret="",
-            oauth_validator=mock_oauth,
-            auto_provision=False,
-        )
-
-        scope = {
-            "type": "http",
-            "path": "/mcp",
-            "method": "POST",
-            "headers": [(b"authorization", b"Bearer oauth-token")],
-        }
-
-        async def noop_receive() -> dict[str, Any]:
-            return {"type": "http.request", "body": b""}
-
-        async def noop_send(msg: dict[str, Any]) -> None:
-            pass
-
-        await app(scope, noop_receive, noop_send)
-        assert called_with_owner == ["new-user"]
-
-    @pytest.mark.anyio
     async def test_bearer_case_insensitive(self) -> None:
         """RFC 7235: 'bearer' scheme is case-insensitive."""
         secret = "test-secret-at-least-32-chars-long!"
@@ -2060,46 +2077,6 @@ class TestDualAuth:
 
         await app(scope, noop_receive, noop_send)
         assert called_with_owner == ["alice"]
-
-    @pytest.mark.anyio
-    async def test_resolve_user_without_oauth_identity(self) -> None:
-        """OAuth claims missing oauth_subject/oauth_issuer skip lookup and link steps."""
-        mock_oauth = MagicMock()
-        mock_oauth.validate.return_value = {
-            "owner_id": "minimal-user",
-            "email": "min@example.com",
-        }
-
-        called_with_owner: list[str] = []
-
-        async def inner_app(scope: Any, receive: Any, send: Any) -> None:
-            from mcp_awareness.server import _owner_ctx
-
-            called_with_owner.append(_owner_ctx.get())
-
-        app = AuthMiddleware(
-            inner_app,
-            jwt_secret="",
-            oauth_validator=mock_oauth,
-            auto_provision=False,
-        )
-
-        scope = {
-            "type": "http",
-            "path": "/mcp",
-            "method": "POST",
-            "headers": [(b"authorization", b"Bearer oauth-token")],
-        }
-
-        async def noop_receive() -> dict[str, Any]:
-            return {"type": "http.request", "body": b""}
-
-        async def noop_send(msg: dict[str, Any]) -> None:
-            pass
-
-        await app(scope, noop_receive, noop_send)
-        # Falls back to raw owner_id from claims
-        assert called_with_owner == ["minimal-user"]
 
     @pytest.mark.anyio
     async def test_try_oauth_logs_validation_failure(self, caplog: Any) -> None:
@@ -2136,54 +2113,6 @@ class TestDualAuth:
         # Should still return 401
         response_start = next(m for m in sent if m["type"] == "http.response.start")
         assert response_start["status"] == 401
-
-    @pytest.mark.anyio
-    async def test_resolve_user_logs_failure(self, monkeypatch: Any, caplog: Any) -> None:
-        """User resolution exceptions are logged at WARNING level."""
-        import logging
-
-        import mcp_awareness.server as server_mod
-
-        broken_store = MagicMock()
-        broken_store.get_user_by_oauth.side_effect = RuntimeError("db down")
-        monkeypatch.setattr(server_mod, "store", broken_store)
-
-        mock_oauth = MagicMock()
-        mock_oauth.validate.return_value = {
-            "owner_id": "log-test-user",
-            "oauth_subject": "sub",
-            "oauth_issuer": TEST_ISSUER,
-        }
-
-        called_with_owner: list[str] = []
-
-        async def inner_app(scope: Any, receive: Any, send: Any) -> None:
-            from mcp_awareness.server import _owner_ctx
-
-            called_with_owner.append(_owner_ctx.get())
-
-        app = AuthMiddleware(
-            inner_app, jwt_secret="", oauth_validator=mock_oauth, auto_provision=False
-        )
-        scope = {
-            "type": "http",
-            "path": "/mcp",
-            "method": "POST",
-            "headers": [(b"authorization", b"Bearer token")],
-        }
-
-        async def noop_receive() -> dict[str, Any]:
-            return {"type": "http.request", "body": b""}
-
-        async def noop_send(msg: dict[str, Any]) -> None:
-            pass
-
-        with caplog.at_level(logging.WARNING, logger="mcp_awareness.middleware"):
-            await app(scope, noop_receive, noop_send)
-
-        assert any("User resolution failed" in r.message for r in caplog.records)
-        # Request should still succeed with raw owner_id
-        assert called_with_owner == ["log-test-user"]
 
     @pytest.mark.anyio
     async def test_401_includes_www_authenticate(self) -> None:
@@ -2256,6 +2185,7 @@ class TestAutoProvisionIntegration:
         mock_oauth.validate.return_value = {
             "owner_id": "integration-user",
             "email": "int@example.com",
+            "email_verified": "true",
             "name": "Integration",
             "oauth_subject": "int-sub",
             "oauth_issuer": TEST_ISSUER,
@@ -2358,6 +2288,7 @@ class TestAutoProvisionIntegration:
         mock_oauth.validate.return_value = {
             "owner_id": "bob-sub-xyz",
             "email": "bob@example.com",
+            "email_verified": "true",
             "oauth_subject": "bob-sub-xyz",
             "oauth_issuer": TEST_ISSUER,
         }
@@ -2415,6 +2346,7 @@ class TestAutoProvisionIntegration:
         mock_oauth.validate.return_value = {
             "owner_id": "alice-sub",
             "email": "alice@example.com",
+            "email_verified": "true",
             "name": "Alice",
             "oauth_subject": "alice-sub",
             "oauth_issuer": TEST_ISSUER,
@@ -2446,53 +2378,282 @@ class TestAutoProvisionIntegration:
         assert user["display_name"] == "Alice"
 
 
-class TestAutoProvisionFailure:
-    """Verify _ensure_user swallows exceptions gracefully."""
+_ME = {"owner_id": "sub-me", "oauth_subject": "sub-me", "oauth_issuer": TEST_ISSUER}
+_MY_EMAIL = {"email": "me@example.com", "email_verified": "true"}
+_UNVERIFIED = {"email": "me@example.com", "email_verified": "false"}
 
-    @pytest.mark.anyio
-    async def test_ensure_user_exception_swallowed(self, monkeypatch: Any) -> None:
-        """Auto-provisioning failure must not block the request."""
+
+class TestWhichUserATokenBelongsTo:
+    """What a valid OAuth token gives, by which users the server has."""
+
+    @pytest.fixture(autouse=True)
+    def _store(self, store: Any, monkeypatch: Any) -> Any:
         import mcp_awareness.server as server_mod
 
-        broken_store = MagicMock()
-        broken_store.get_user_by_oauth.return_value = None
-        broken_store.link_oauth_identity.return_value = None
-        broken_store.create_user_if_not_exists.side_effect = RuntimeError("db down")
-        monkeypatch.setattr(server_mod, "store", broken_store)
+        monkeypatch.setattr(server_mod, "store", store)
+        self._clear(store)
+        yield
+        self._clear(store)
 
-        mock_oauth = MagicMock()
-        mock_oauth.validate.return_value = {
-            "owner_id": "failing-user",
-            "oauth_subject": "sub",
-            "oauth_issuer": TEST_ISSUER,
-        }
+    @staticmethod
+    def _clear(store: Any) -> None:
+        with store._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+            cur.execute(
+                "DELETE FROM users WHERE id IN ('sub-me', 'me', 'me@example.com', '_system')"
+            )
 
-        called_with_owner: list[str] = []
+    @staticmethod
+    async def _sign_in(
+        claims: dict[str, str], userinfo: Any = None, **options: Any
+    ) -> tuple[int, str, dict[str, str]]:
+        """Send one request. Returns (status, the owner it ran as or the error, headers)."""
+        from starlette.requests import Request
+        from starlette.responses import PlainTextResponse
+
+        from mcp_awareness.server import _owner_ctx
 
         async def inner_app(scope: Any, receive: Any, send: Any) -> None:
-            from mcp_awareness.server import _owner_ctx
+            await PlainTextResponse(_owner_ctx.get())(scope, receive, send)
 
-            called_with_owner.append(_owner_ctx.get())
+        validator = MagicMock()
+        validator.validate.return_value = dict(claims)
+        validator.fetch_userinfo.side_effect = [userinfo or {}]
+        app = AuthMiddleware(inner_app, jwt_secret="", oauth_validator=validator, **options)
+        sent: list[dict[str, Any]] = []
 
-        app = AuthMiddleware(
-            inner_app, jwt_secret="", oauth_validator=mock_oauth, auto_provision=True
-        )
+        async def send(message: dict[str, Any]) -> None:
+            sent.append(message)
+
         scope = {
             "type": "http",
             "path": "/mcp",
             "method": "POST",
             "headers": [(b"authorization", b"Bearer token")],
         }
+        await app(scope, Request(scope).receive, send)
+        headers = {k.decode(): v.decode() for k, v in sent[0]["headers"]}
+        return sent[0]["status"], sent[1]["body"].decode(), headers
 
-        async def noop_receive() -> dict[str, Any]:
-            return {"type": "http.request", "body": b""}
+    @pytest.mark.anyio
+    @pytest.mark.parametrize("claims", [_ME, _ME | _MY_EMAIL, _ME | _UNVERIFIED])
+    async def test_no_user(self, store: Any, claims: dict[str, str]) -> None:
+        status, error, headers = await self._sign_in(claims)
+        assert status == 403
+        assert "no user for you" in error
+        assert "www-authenticate" not in headers
+        assert store.get_user("sub-me") is None
 
-        async def noop_send(msg: dict[str, Any]) -> None:
-            pass
+    @pytest.mark.anyio
+    @pytest.mark.parametrize("claims", [_ME, _ME | _MY_EMAIL, _ME | _UNVERIFIED])
+    async def test_auto_provision(self, store: Any, claims: dict[str, str]) -> None:
+        for _ in range(2):  # the second time, the user exists
+            assert (await self._sign_in(claims, auto_provision=True))[:2] == (200, "sub-me")
+        user = store.get_user("sub-me")
+        assert user["email"] == ("me@example.com" if claims == _ME | _MY_EMAIL else None)
 
-        await app(scope, noop_receive, noop_send)
-        # Request should succeed despite provisioning failure
-        assert called_with_owner == ["failing-user"]
+    @pytest.mark.anyio
+    async def test_auto_provision_with_an_email_another_user_has(self, store: Any) -> None:
+        store.create_user_if_not_exists("me", "me@example.com", "Me", "other-sub", TEST_ISSUER)
+        for _ in range(2):  # the second time, the user exists
+            result = await self._sign_in(_ME | _MY_EMAIL | {"name": "Me"}, auto_provision=True)
+            assert result[:2] == (200, "sub-me")
+        assert store.get_user("sub-me")["email"] is None
+
+    @pytest.mark.anyio
+    async def test_email_links_only_if_verified(self, store: Any) -> None:
+        store.create_user_if_not_exists("me", "me@example.com", "Me")
+        assert (await self._sign_in(_ME | _UNVERIFIED))[0] == 403
+        assert store.get_user("me")["oauth_subject"] is None
+        assert (await self._sign_in(_ME | _MY_EMAIL))[:2] == (200, "me")
+        # Linked now: the email no longer matters.
+        assert (await self._sign_in(_ME | _UNVERIFIED))[:2] == (200, "me")
+
+    @pytest.mark.anyio
+    async def test_unverified_email_links_if_the_operator_allows_it(self, store: Any) -> None:
+        store.create_user_if_not_exists("me", "me@example.com", "Me")
+        result = await self._sign_in(_ME | _UNVERIFIED, require_verified_email=False)
+        assert result[:2] == (200, "me")
+
+    @pytest.mark.anyio
+    async def test_unverified_email_is_not_stored(self, store: Any) -> None:
+        store.create_user_if_not_exists("me", None, None, "sub-me", TEST_ISSUER)
+        claims = _ME | _UNVERIFIED | {"name": "Me"}
+        assert (await self._sign_in(claims))[:2] == (200, "me")
+        user = store.get_user("me")
+        assert (user["email"], user["display_name"]) == (None, "Me")
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize(("verified", "status"), [("true", 200), ("false", 403)])
+    @pytest.mark.parametrize("auto_provision", [True, False])
+    async def test_email_as_the_user_claim(
+        self, store: Any, verified: str, status: int, auto_provision: bool
+    ) -> None:
+        store.create_user_if_not_exists("me@example.com")
+        claims = {**_ME, "owner_id": "me@example.com", **_MY_EMAIL, "email_verified": verified}
+        assert (await self._sign_in(claims, auto_provision=auto_provision))[0] == status
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize("auto_provision", [True, False])
+    async def test_user_with_the_tokens_id(self, store: Any, auto_provision: bool) -> None:
+        store.create_user_if_not_exists("me")
+        claims = _ME | {"owner_id": "me"}
+        for _ in range(2):  # the second time, it's linked
+            result = await self._sign_in(claims, auto_provision=auto_provision)
+            assert result[:2] == (200, "me")
+        assert store.get_user("me")["oauth_subject"] == "sub-me"
+        other = claims | {"oauth_subject": "someone-else"}
+        assert (await self._sign_in(other, auto_provision=auto_provision))[0] == 403
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize("auto_provision", [True, False])
+    @pytest.mark.parametrize(
+        "state", ["another subject", "another issuer", "deleted", "deleted, never linked"]
+    )
+    async def test_user_with_the_tokens_id_that_is_not_theirs(
+        self, store: Any, auto_provision: bool, state: str
+    ) -> None:
+        subject = "other-sub" if state == "another subject" else "sub-me"
+        issuer = "https://old.example.com" if state == "another issuer" else TEST_ISSUER
+        link = (None, None) if state == "deleted, never linked" else (subject, issuer)
+        store.create_user_if_not_exists("sub-me", None, None, *link)
+        if state.startswith("deleted"):
+            with store._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+                cur.execute("UPDATE users SET deleted = now() WHERE id = 'sub-me'")
+        assert (await self._sign_in(_ME, auto_provision=auto_provision))[0] == 403
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize("auto_provision", [True, False])
+    @pytest.mark.parametrize(
+        "failing",
+        [
+            "get_user_by_oauth",
+            "link_oauth_identity",
+            "link_oauth_identity_by_id",
+            "create_user_if_not_exists",
+        ],
+    )
+    async def test_a_database_error_is_a_503(
+        self, store: Any, monkeypatch: Any, caplog: Any, failing: str, auto_provision: bool
+    ) -> None:
+        if failing == "create_user_if_not_exists" and not auto_provision:
+            pytest.skip("not called")
+        monkeypatch.setattr(store, failing, MagicMock(side_effect=RuntimeError("db down")))
+        with caplog.at_level("WARNING", logger="mcp_awareness.middleware"):
+            status, _, headers = await self._sign_in(_ME | _MY_EMAIL, auto_provision=auto_provision)
+        assert (status, headers["retry-after"]) == (503, "5")
+        assert any("User resolution failed" in r.message for r in caplog.records)
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize("auto_provision", [True, False])
+    async def test_first_requests_at_once_all_get_the_user(
+        self, store: Any, auto_provision: bool
+    ) -> None:
+        for _ in range(5):
+            self._clear(store)
+            store.create_user_if_not_exists("me", "me@example.com", "Me")
+            results = await asyncio.gather(
+                *(self._sign_in(_ME | _MY_EMAIL, auto_provision=auto_provision) for _ in range(6))
+            )
+            assert [r[:2] for r in results] == [(200, "me")] * 6
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize("auto_provision", [True, False])
+    async def test_a_userinfo_outage(self, store: Any, auto_provision: bool) -> None:
+        """Only someone who isn't linked yet has to wait for the provider."""
+        from mcp_awareness.oauth import UserinfoUnavailable
+
+        store.create_user_if_not_exists("me", "me@example.com", "Me")
+        down = UserinfoUnavailable("down")
+        assert (await self._sign_in(_ME, down, auto_provision=auto_provision))[0] == 503
+        assert store.get_user("sub-me") is None
+        result = await self._sign_in(_ME, _MY_EMAIL, auto_provision=auto_provision)
+        assert result[:2] == (200, "me")
+
+        with store._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+            cur.execute("UPDATE users SET display_name = NULL WHERE id = 'me'")
+        result = await self._sign_in(_ME, down, auto_provision=auto_provision)
+        assert result[:2] == (200, "me")
+
+    def test_a_profile_update_leaves_out_an_email_another_user_has(self, store: Any) -> None:
+        store.create_user_if_not_exists("me", "me@example.com", "Me")
+        store.create_user_if_not_exists("sub-me")
+        store.update_user_profile("sub-me", "me+2@example.com", "Also me")
+        user = store.get_user("sub-me")
+        assert (user["email"], user["display_name"]) == (None, "Also me")
+        store.update_user_profile("sub-me", "other@example.com", "Ignored")
+        user = store.get_user("sub-me")
+        assert (user["email"], user["display_name"]) == ("other@example.com", "Also me")
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize(("required", "status"), [(True, 403), (False, 200)])
+    async def test_id_that_is_an_email(self, store: Any, required: bool, status: int) -> None:
+        store.create_user_if_not_exists("me@example.com")
+        claims = _ME | {"owner_id": "me@example.com"}
+        result = await self._sign_in(claims, require_verified_email=required)
+        assert result[0] == status
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize("bad", ["a\ud800", "a\0"])
+    async def test_text_postgres_cannot_store(self, store: Any, bad: str) -> None:
+        result = await self._sign_in(_ME | {"name": bad}, auto_provision=True)
+        assert result[:2] == (200, "sub-me")
+        claims = _ME | {"owner_id": bad, "oauth_subject": bad}
+        assert (await self._sign_in(claims, auto_provision=True))[0] == 403
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize("exists", [True, False])
+    async def test_nobody_is_the_system_owner(self, store: Any, exists: bool) -> None:
+        if exists:
+            store.create_user_if_not_exists("_system")
+        claims = _ME | {"owner_id": "_system"}
+        assert (await self._sign_in(claims, auto_provision=True))[0] == 403
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize(("auto_provision", "status"), [(True, 200), (False, 403)])
+    async def test_token_without_a_subject(
+        self, store: Any, auto_provision: bool, status: int
+    ) -> None:
+        claims = {"owner_id": "me", "oauth_issuer": TEST_ISSUER}
+        assert (await self._sign_in(claims, auto_provision=auto_provision))[0] == status
+        store.create_user_if_not_exists("me")
+        assert (await self._sign_in(claims, auto_provision=auto_provision))[:2] == (200, "me")
+
+
+@pytest.mark.parametrize(("value", "expected"), [(None, True), ("true", True), ("false", False)])
+def test_require_verified_email_setting(
+    monkeypatch: Any, value: str | None, expected: bool
+) -> None:
+    import mcp_awareness.server as server_mod
+
+    code = "import mcp_awareness.server as s; print(s.OAUTH_REQUIRE_VERIFIED_EMAIL)"
+    env = {k: v for k, v in os.environ.items() if not k.startswith("AWARENESS_")}
+    if value is not None:
+        env["AWARENESS_OAUTH_REQUIRE_VERIFIED_EMAIL"] = value
+    out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
+    assert out.stdout.strip() == str(expected), out.stderr
+
+    monkeypatch.setattr(server_mod, "AUTH_REQUIRED", True)
+    monkeypatch.setattr(server_mod, "JWT_SECRET", "x" * 32)
+    monkeypatch.setattr(server_mod, "OAUTH_REQUIRE_VERIFIED_EMAIL", expected)
+    assert server_mod._wrap_with_auth(MagicMock()).require_verified_email is expected
+
+
+@pytest.mark.parametrize(
+    ("claims", "expected"),
+    [
+        ({"email_verified": True}, "true"),
+        ({"email_verified": "true"}, "true"),
+        ({"email_verified": False}, "false"),
+        ({"email_verified": "false"}, "false"),
+        ({"email_verified": None}, "false"),
+        ({"email_verified": 1}, "false"),
+        ({}, "false"),
+    ],
+)
+def test_email_verified(claims: dict[str, object], expected: str) -> None:
+    from mcp_awareness.oauth import _email_verified
+
+    assert _email_verified(claims) == expected
 
 
 class TestServerWiring:
@@ -2721,17 +2882,29 @@ class TestFetchUserinfo:
         result = validator.fetch_userinfo("fake-token")
         assert result == {}
 
-    def test_returns_empty_dict_on_network_failure(self) -> None:
-        """fetch_userinfo returns {} when the HTTP request fails."""
+    @pytest.mark.parametrize(
+        ("failure", "try_later"),
+        [
+            (OSError("connection refused"), True),
+            (HTTPError("u", 503, "down", Message(), None), True),
+            (HTTPError("u", 408, "too slow", Message(), None), True),
+            (HTTPError("u", 429, "slow down", Message(), None), True),
+            (HTTPError("u", 401, "not for this token", Message(), None), False),
+        ],
+    )
+    def test_failed_request(self, failure: Exception, try_later: bool) -> None:
+        """An outage is told apart from a provider that refuses the token."""
         from unittest.mock import patch
 
+        from mcp_awareness.oauth import UserinfoUnavailable
+
         validator = self._make_validator_with_userinfo("https://auth.example.com/oauth2/userinfo")
-        with patch(
-            "mcp_awareness.oauth.urllib.request.urlopen",
-            side_effect=Exception("connection refused"),
-        ):
-            result = validator.fetch_userinfo("fake-token")
-        assert result == {}
+        with patch("mcp_awareness.oauth.urllib.request.urlopen", side_effect=failure):
+            if try_later:
+                with pytest.raises(UserinfoUnavailable):
+                    validator.fetch_userinfo("fake-token")
+            else:
+                assert validator.fetch_userinfo("fake-token") == {}
 
     def test_sends_bearer_token(self) -> None:
         """fetch_userinfo sends the access token in the Authorization header."""
@@ -2753,7 +2926,7 @@ class TestFetchUserinfo:
             assert req.get_header("Authorization") == "Bearer my-secret-token"
 
     def test_filters_non_string_values(self) -> None:
-        """fetch_userinfo only returns string values from the response."""
+        """fetch_userinfo returns string values, and email_verified as text."""
         from unittest.mock import patch
 
         validator = self._make_validator_with_userinfo("https://auth.example.com/oauth2/userinfo")
@@ -2775,6 +2948,9 @@ class TestFetchUserinfo:
         with patch("mcp_awareness.oauth.urllib.request.urlopen", return_value=mock_resp):
             result = validator.fetch_userinfo("fake-token")
 
-        assert result == {"sub": "user_123", "email": "alice@example.com"}
-        assert "email_verified" not in result
+        assert result == {
+            "sub": "user_123",
+            "email": "alice@example.com",
+            "email_verified": "true",
+        }
         assert "updated_at" not in result
