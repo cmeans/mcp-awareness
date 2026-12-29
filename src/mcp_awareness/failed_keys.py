@@ -17,9 +17,9 @@
 """Slow down an address that keeps sending named keys that don't work.
 
 Keys can't be guessed; this protects the database from floods and makes attempts
-visible. It never locks out a key, a user or an address: many people can share one
-address (a VPN, an office, a home), so a key that worked recently is always let
-through to its lookup. Counts are per server process.
+visible. Many people can share one address (a VPN, an office, a home), so a key that
+worked in the last day is always let through to its lookup. Other keys from there wait
+for as long as the bad ones keep coming. Counts are per server process.
 """
 
 from __future__ import annotations
@@ -32,8 +32,9 @@ from collections import OrderedDict, deque
 # An address may send this many keys that don't work within the window.
 MAX_FAILURES = 20
 WINDOW = 60.0
-# How long a key that worked is let through from a limited address.
-REMEMBER_WORKING = 600.0
+# How long a key that worked is let through from a limited address: long enough for an
+# agent that connects once a day. It's still looked up every time.
+REMEMBER_WORKING = 25 * 3600.0
 # Most addresses, and most working keys, to keep track of. The oldest go first.
 _MAX_TRACKED = 10_000
 

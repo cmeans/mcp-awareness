@@ -149,9 +149,19 @@ mcp-awareness-token revoke <key-id> --user alice
 
 The key is shown once; the server stores only a hash of it. It looks like `awareness_<key-id>_…`, so if you find one where it shouldn't be, its middle part is the ID to revoke. To replace one, create a second key for the same agent, switch over, then revoke the first. The commands need `AWARENESS_DATABASE_URL`. If the database doesn't answer within 5 seconds, a request with a named key gets a 503 and can be tried again.
 
-**Too many keys that don't work.** After 20 in a minute from one address, the server refuses more named keys from it with a 429 until the minute has passed. Nothing is locked: a key that worked in the last 10 minutes still works, even from that address (on a shared VPN or office network, say), and OAuth sign-in and unnamed tokens aren't affected. Each server process counts separately, and an IPv6 address counts together with its /64 network.
+**Too many keys that don't work.** After 20 in a minute from one address, the server refuses more named keys from it with a 429. A key that worked in the last day still works, even from that address (on a shared VPN or office network, say), and OAuth sign-in and unnamed tokens aren't affected. Any other key from there has to wait until the bad ones stop: the server's log names the address, so you can find what's sending them. Each server process counts separately, and an IPv6 address counts together with its /64 network.
 
-The address comes from the headers in `AWARENESS_OAUTH_PROXY_IP_HEADERS`, by default Cloudflare's `CF-Connecting-IP`, then `X-Real-IP`. If your server can be reached without a proxy that sets those headers, set the variable to an empty value: otherwise a caller can make up an address and avoid the limit. The limit doesn't stop a flood from thousands of addresses; for that, put a service such as Cloudflare in front.
+**Tell the server which header holds the caller's address.** `AWARENESS_OAUTH_PROXY_IP_HEADERS` should name only a header that your own proxy always sets itself, replacing whatever the caller sent. The same setting decides whom the OAuth proxy limits and bans.
+
+| How callers reach your server | Setting |
+|------|---------|
+| Cloudflare, including a tunnel | Nothing to do; or `CF-Connecting-IP` |
+| Another proxy, such as nginx, that sets `X-Real-IP` | `X-Real-IP` |
+| Directly, with no proxy at all | Empty |
+
+With the wrong header, a caller can make up an address, to avoid the limit or to get someone else limited. Don't leave it empty behind a proxy: everyone would then count as one address. The header must hold a single address, without a port.
+
+The limit doesn't stop a flood from thousands of addresses; for that, put a service such as Cloudflare in front.
 
 **Unnamed tokens**, as before. They can't be listed or revoked:
 

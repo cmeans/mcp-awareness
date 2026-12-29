@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from typing import Any
 
 import jwt
@@ -30,6 +31,7 @@ from mcp_awareness import failed_keys, middleware
 from mcp_awareness.agent_keys import key_hash, new_key
 from mcp_awareness.failed_keys import MAX_FAILURES, WINDOW, FailedKeys, address_group
 from mcp_awareness.middleware import AuthMiddleware
+from mcp_awareness.oauth_proxy import OAuthProxyMiddleware
 
 _SECRET = "test-secret-for-failed-keys-0123456789"
 _HERE = "198.51.100.7"
@@ -200,6 +202,36 @@ class TestLimit:
         assert (await _send(app, store.add()))[0] == 200
 
     @pytest.mark.anyio
+    @pytest.mark.parametrize(("path", "status"), [("/m/mcp", 503), ("/m/health", 200)])
+    async def test_counted_even_if_the_request_gave_up(
+        self, store: _Store, monkeypatch: pytest.MonkeyPatch, path: str, status: int
+    ) -> None:
+        """A slow database is when the limit matters most."""
+        monkeypatch.setattr(middleware, "_KEY_LOOKUP_TIMEOUT", 0.02)
+        monkeypatch.setattr(middleware, "HEALTH_TIMEOUT", 0.02)
+        app = AuthMiddleware(_ok, _SECRET, mount_path="/m")
+        looked_up = store.get_key_owner
+
+        def slow(hashed: str) -> str | None:
+            time.sleep(0.05)
+            return looked_up(hashed)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(store, "get_key_owner", slow)
+            assert (await _send(app, new_key()[1], path=path))[0] == status
+            await asyncio.sleep(0.1)
+        assert [len(f) for f in app._failed_keys._failures.values()] == [1]
+        assert app._key_lookups._value == middleware._MAX_KEY_LOOKUPS
+
+    @pytest.mark.anyio
+    async def test_malformed_keys_count(self, store: _Store) -> None:
+        app = AuthMiddleware(_ok, _SECRET)
+        for _ in range(MAX_FAILURES):
+            assert (await _send(app, "awareness_mistyped"))[0] == 401
+        assert (await _send(app, "awareness_mistyped"))[0] == 429
+        assert store.lookups == 0
+
+    @pytest.mark.anyio
     async def test_health_counts_and_never_refuses(self, store: _Store) -> None:
         app = AuthMiddleware(_ok, _SECRET, mount_path="/m")
         for _ in range(MAX_FAILURES + 1):
@@ -248,6 +280,28 @@ class TestAddress:
             await _send(app, new_key()[1], f"203.0.113.{n}")
         assert (await _send(app, new_key()[1], "203.0.113.99"))[0] == 429
         assert (await _send(app, new_key()[1], "203.0.113.99", client="10.0.0.2"))[0] == 401
+
+
+@pytest.mark.parametrize(("ip_headers", "warns"), [([], False), (["X-Real-IP"], True)])
+def test_no_warning_about_headers_when_none_are_expected(
+    ip_headers: list[str], warns: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    proxy = OAuthProxyMiddleware(
+        _ok,
+        endpoints={"authorization_endpoint": "https://x/a", "token_endpoint": "https://x/t"},
+        ip_headers=ip_headers,
+    )
+    for _ in range(5):
+        proxy._check_ip_header_fallback({"client": ("10.0.0.1", 1)}, "10.0.0.1")
+    assert ("fell back" in caplog.text) is warns
+
+
+def test_server_passes_the_headers_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(server_mod, "AUTH_REQUIRED", True)
+    monkeypatch.setattr(server_mod, "JWT_SECRET", _SECRET)
+    monkeypatch.setattr(server_mod, "OAUTH_ISSUER", "")
+    monkeypatch.setattr(server_mod, "OAUTH_PROXY_IP_HEADERS", ["X-Real-IP"])
+    assert server_mod._wrap_with_auth(_ok)._ip_headers == ["X-Real-IP"]
 
 
 def test_memory_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:

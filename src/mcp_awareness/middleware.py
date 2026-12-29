@@ -24,6 +24,7 @@ import pathlib
 import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
+from functools import partial
 from typing import Any
 
 from starlette.responses import JSONResponse, Response
@@ -572,18 +573,14 @@ class AuthMiddleware:
         group = address_group(resolve_client_ip(scope, ip_headers=self._ip_headers))
         hashed = key_hash(key)
         self._check_failed_keys(group, hashed)
-        owner_id = await self._look_up_key(key, group, hashed)
-        if owner_id is None:
+        if not is_well_formed(key):
             self._failed_keys.failed(group, hashed)
-        else:
-            self._failed_keys.worked(hashed)
-        return owner_id
+            return None
+        return await self._look_up_key(group, hashed)
 
-    async def _look_up_key(self, key: str, group: str, hashed: str) -> str | None:
+    async def _look_up_key(self, group: str, hashed: str) -> str | None:
         from .server import store
 
-        if not is_well_formed(key):
-            return None
         try:
             async with asyncio.timeout(_KEY_LOOKUP_TIMEOUT):
                 await self._key_lookups.acquire()
@@ -597,7 +594,7 @@ class AuthMiddleware:
                 # freed when the lookup ends, not when its request gives up: the thread
                 # runs on regardless.
                 lookup = asyncio.ensure_future(asyncio.to_thread(store.get_key_owner, hashed))
-                lookup.add_done_callback(self._key_lookup_ended)
+                lookup.add_done_callback(partial(self._key_lookup_ended, group, hashed))
                 owner_id: str | None = await asyncio.shield(lookup)
         except _TooManyFailedKeys:
             raise
@@ -606,10 +603,17 @@ class AuthMiddleware:
             raise _KeyLookupFailed from exc
         return owner_id
 
-    def _key_lookup_ended(self, lookup: asyncio.Future[str | None]) -> None:
+    def _key_lookup_ended(
+        self, group: str, hashed: str, lookup: asyncio.Future[str | None]
+    ) -> None:
+        """Free the slot and count the result, even if nobody is waiting for it any more."""
         self._key_lookups.release()
-        if not lookup.cancelled():
-            lookup.exception()  # Seen, even if nobody is waiting for it any more.
+        if lookup.cancelled() or lookup.exception() is not None:
+            return
+        if lookup.result() is None:
+            self._failed_keys.failed(group, hashed)
+        else:
+            self._failed_keys.worked(hashed)
 
     def _try_self_signed(self, token: str) -> tuple[str | None, str | None]:
         """Validate a self-signed JWT (from mcp-awareness-token CLI).
