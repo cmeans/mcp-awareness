@@ -10,6 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **`search` takes less time.** On one server with about 9,800 entries, the search query took about a quarter less time, with the same results. ([#569](https://github.com/cmeans/mcp-awareness/pull/569))
+- **A schema must contain everything it refers to.** `register_schema` and `mcp-awareness-register-schema` now refuse a `$ref` that points outside the schema or to nothing in it, and checking content against such a schema stored earlier gives an `invalid_schema` error when it reaches that `$ref`. If you have one, register a new version with the definitions under `$defs`. ([#570](https://github.com/cmeans/mcp-awareness/pull/570))
+- **Checking a schema, or a record against one, now has a limit of 5 seconds and 128 MB.** Past it, nothing is saved and the call fails with `check_limit_exceeded`; a smaller or simpler schema or record avoids it. Saving a record or a schema takes slightly longer, up to a few tenths of a second on a small server. ([#571](https://github.com/cmeans/mcp-awareness/pull/571))
+- **OAuth sign-in now needs a user record** unless `AWARENESS_OAUTH_AUTO_PROVISION` is on; without one, the request is refused (403). Add anyone who has none with `mcp-awareness-user add <id>`, using the ID their entries are stored under (the server logs it as `owner_id` when it refuses them), or turn that setting on. ([#572](https://github.com/cmeans/mcp-awareness/pull/572))
+- **OAuth sign-in: a new sign-in is matched to a user by email only if the provider says the email is verified.** If yours doesn't send `email_verified`, see the [sign-in guide](https://github.com/cmeans/mcp-awareness/blob/main/docs/auth-setup.md#resolution-order). People already linked to their sign-in, with the same issuer URL, aren't affected. ([#572](https://github.com/cmeans/mcp-awareness/pull/572))
+- **OAuth sign-in: if your provider's issuer URL has changed since people first signed in, update it in the database when you upgrade**, or they are refused. The [sign-in guide](https://github.com/cmeans/mcp-awareness/blob/main/docs/auth-setup.md#resolution-order) has the command. ([#572](https://github.com/cmeans/mcp-awareness/pull/572))
+- **OAuth sign-in: if the database can't be reached, the request gets a 503** and the client can try again. ([#572](https://github.com/cmeans/mcp-awareness/pull/572))
+- **An entry's language is now detected from its first 5,000 characters.** Saving a very long text takes less time. To set the language yourself, pass a supported `language`. ([#573](https://github.com/cmeans/mcp-awareness/pull/573))
 
 ## [0.19.0] - 2026-12-29
 

@@ -1253,131 +1253,53 @@ class TestServerAuthWiring:
 # ---------------------------------------------------------------------------
 
 
-class TestUserinfoEnrichment:
-    """Tests that AuthMiddleware calls fetch_userinfo when email is missing from claims."""
+_EMAIL = "alice@example.com"
 
-    @pytest.mark.anyio
-    async def test_try_oauth_calls_userinfo_when_email_missing(self) -> None:
-        """When OAuth claims lack email, fetch_userinfo is called to enrich them."""
-        mock_validator = MagicMock()
-        mock_validator.validate.return_value = {
-            "owner_id": "user_123",
-            "oauth_subject": "sub_123",
-            "oauth_issuer": "https://auth.example.com",
-        }
-        mock_validator.fetch_userinfo.return_value = {
-            "email": "alice@example.com",
-            "name": "Alice Smith",
-        }
 
-        app = AuthMiddleware(
-            _dummy_app,
-            jwt_secret="test-secret",
-            oauth_validator=mock_validator,
-        )
+@pytest.mark.parametrize(
+    ("claims", "userinfo", "expected"),
+    [
+        # The token says everything: userinfo isn't asked.
+        ({"email": _EMAIL, "email_verified": "true", "name": "Al"}, None, (_EMAIL, "Al")),
+        ({"email": _EMAIL, "email_verified": "false", "name": "Al"}, None, (None, "Al")),
+        # The token has no email.
+        ({}, {}, (None, None)),
+        (
+            {},
+            {"email": _EMAIL, "email_verified": "true", "name": "Al", "preferred_username": "al1"},
+            (_EMAIL, "Al"),
+        ),
+        ({}, {"email": _EMAIL, "email_verified": "false", "name": "Al"}, (None, "Al")),
+        ({}, {"preferred_username": "al1"}, (None, "al1")),
+        ({"name": "Al"}, {"name": "Other"}, (None, "Al")),
+        # The token has an email, but doesn't say whether it's verified.
+        ({"email": _EMAIL}, {}, (None, None)),
+        ({"email": _EMAIL}, {"email": "Alice@Example.com", "email_verified": "true"}, "same"),
+        ({"email": _EMAIL}, {"email": "b@example.com", "email_verified": "true"}, (None, None)),
+        # Postgres can't store NUL.
+        ({"email": "a\0@b.c", "email_verified": "true", "name": "A\0"}, None, (None, None)),
+    ],
+)
+def test_profile(claims, userinfo, expected):
+    validator = MagicMock()
+    validator.fetch_userinfo.return_value = userinfo
+    app = AuthMiddleware(_dummy_app, jwt_secret="", oauth_validator=validator)
+    email, name = app._profile({"owner_id": "me", **claims}, "token")
+    if expected == "same":
+        assert email.lower() == _EMAIL
+    else:
+        assert (email, name) == expected
+    assert validator.fetch_userinfo.call_args_list == ([] if userinfo is None else [(("token",),)])
 
-        mock_resolve = MagicMock(return_value="user_123")
-        with patch.object(app, "_resolve_user", mock_resolve):
-            result = await app._try_oauth("fake-token")
 
-        assert result == "user_123"
-        mock_validator.fetch_userinfo.assert_called_once_with("fake-token")
-        # _resolve_user should have received the enriched email/name
-        mock_resolve.assert_called_once_with(
-            "user_123",
-            "alice@example.com",
-            "Alice Smith",
-            "sub_123",
-            "https://auth.example.com",
-        )
-
-    @pytest.mark.anyio
-    async def test_try_oauth_skips_userinfo_when_email_present(self) -> None:
-        """When OAuth claims already include email, fetch_userinfo is NOT called."""
-        mock_validator = MagicMock()
-        mock_validator.validate.return_value = {
-            "owner_id": "user_123",
-            "oauth_subject": "sub_123",
-            "oauth_issuer": "https://auth.example.com",
-            "email": "alice@example.com",
-            "name": "Alice",
-        }
-
-        app = AuthMiddleware(
-            _dummy_app,
-            jwt_secret="test-secret",
-            oauth_validator=mock_validator,
-        )
-
-        mock_resolve = MagicMock(return_value="user_123")
-        with patch.object(app, "_resolve_user", mock_resolve):
-            result = await app._try_oauth("fake-token")
-
-        assert result == "user_123"
-        mock_validator.fetch_userinfo.assert_not_called()
-
-    @pytest.mark.anyio
-    async def test_try_oauth_userinfo_preferred_username_fallback(self) -> None:
-        """When userinfo has preferred_username but no name, use it as name."""
-        mock_validator = MagicMock()
-        mock_validator.validate.return_value = {
-            "owner_id": "user_123",
-            "oauth_subject": "sub_123",
-            "oauth_issuer": "https://auth.example.com",
-        }
-        mock_validator.fetch_userinfo.return_value = {
-            "email": "alice@example.com",
-            "preferred_username": "alice42",
-        }
-
-        app = AuthMiddleware(
-            _dummy_app,
-            jwt_secret="test-secret",
-            oauth_validator=mock_validator,
-        )
-
-        mock_resolve = MagicMock(return_value="user_123")
-        with patch.object(app, "_resolve_user", mock_resolve):
-            await app._try_oauth("fake-token")
-
-        mock_resolve.assert_called_once_with(
-            "user_123",
-            "alice@example.com",
-            "alice42",
-            "sub_123",
-            "https://auth.example.com",
-        )
-
-    @pytest.mark.anyio
-    async def test_try_oauth_userinfo_failure_still_resolves(self) -> None:
-        """When fetch_userinfo returns empty, _try_oauth still proceeds without email."""
-        mock_validator = MagicMock()
-        mock_validator.validate.return_value = {
-            "owner_id": "user_123",
-            "oauth_subject": "sub_123",
-            "oauth_issuer": "https://auth.example.com",
-        }
-        mock_validator.fetch_userinfo.return_value = {}
-
-        app = AuthMiddleware(
-            _dummy_app,
-            jwt_secret="test-secret",
-            oauth_validator=mock_validator,
-        )
-
-        mock_resolve = MagicMock(return_value="user_123")
-        with patch.object(app, "_resolve_user", mock_resolve):
-            result = await app._try_oauth("fake-token")
-
-        assert result == "user_123"
-        # _resolve_user called without email/name
-        mock_resolve.assert_called_once_with(
-            "user_123",
-            None,
-            None,
-            "sub_123",
-            "https://auth.example.com",
-        )
+def test_profile_with_unverified_emails_allowed():
+    validator = MagicMock()
+    app = AuthMiddleware(
+        _dummy_app, jwt_secret="", oauth_validator=validator, require_verified_email=False
+    )
+    claims = {"owner_id": "me", "email": _EMAIL}
+    assert app._profile(claims, "token") == (_EMAIL, None)
+    validator.fetch_userinfo.assert_not_called()
 
 
 # ---------------------------------------------------------------------------

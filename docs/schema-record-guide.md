@@ -121,7 +121,15 @@ A few things are happening:
 - `family` + `version` become the schema's `logical_key`
   (`album:1`). That's how records reference it.
 - The schema body is a standard JSON Schema. Anything a JSON Schema
-  Draft 2020-12 validator understands, mcp-awareness understands.
+  Draft 2020-12 validator understands, mcp-awareness understands,
+  with one limit: the schema must contain everything it refers to. A
+  `$ref` can point inside the schema (`#/$defs/<name>`) or to a
+  standard meta-schema (`https://json-schema.org/draft/2020-12/schema`);
+  one that points anywhere else is refused with `invalid_schema`.
+- **Checks have a limit.** Checking a schema, or content against one, may
+  take up to 5 seconds and 128 MB of memory (the memory limit needs
+  Linux). Past that, nothing is saved and you get `check_limit_exceeded`:
+  make the schema or the content smaller or simpler.
 - **Schemas are immutable after registration.** If you need to change
   the shape, register `album:2`. The data dictionary explains why:
   immutability is what makes the schema safely referenceable by every

@@ -76,11 +76,10 @@ def _check_unsupported_language(text: str, resolved: str) -> None:
     language that has no regconfig. This signals demand for a language the server
     doesn't support, informing the Phase 3 reactivation decision.
 
-    Note: this re-runs lingua detection via detect_language_iso() after
-    resolve_language() already ran it. The double call is intentional —
-    lingua caches internally, the cost is negligible, and threading the
-    raw ISO code through resolve_language would complicate its API for
-    a rare-path optimization.
+    Note: this runs detection a second time, after resolve_language(). The cost
+    is bounded, because detection reads only the start of the text, and passing
+    the raw ISO code through resolve_language would complicate its API for a
+    rare case.
     """
     if resolved != SIMPLE:
         return
@@ -543,6 +542,43 @@ def _type_mismatch_error(e: EntryTypeMismatchError, source: str, logical_key: st
     )
 
 
+def _unusable_schema_error(e: Exception, schema_ref: str, schema_version: str) -> NoReturn:
+    """Translate a SchemaReferenceError into a structured invalid_schema error."""
+    _error_response(
+        "invalid_schema",
+        f"Can't check content against schema {schema_ref}:{schema_version}. {e}"
+        " Register a new version of the schema, then save the record with create_record,"
+        " naming that schema_version.",
+        retryable=False,
+        schema_ref=schema_ref,
+        schema_version=schema_version,
+    )
+
+
+def _unfinished_check_error(e: Exception, schema_ref: str, schema_version: str) -> NoReturn:
+    """Translate a CheckLimitError or ChecksBusyError into a structured error."""
+    from mcp_awareness.bounded_check import ChecksBusyError
+
+    logger.warning(
+        "Schema check not finished: owner=%r schema=%r version=%r: %s",
+        _srv._owner_id(),
+        schema_ref,
+        schema_version,
+        e,
+    )
+    if isinstance(e, ChecksBusyError):
+        _error_response("unavailable", f"{e} Nothing was saved.", retryable=True)
+    _error_response(
+        "check_limit_exceeded",
+        f"{e} Nothing was saved. The schema or the content is too large or complex to"
+        " check: make it smaller or simpler. If the server was busy, trying again once"
+        " can also work.",
+        retryable=False,
+        schema_ref=schema_ref,
+        schema_version=schema_version,
+    )
+
+
 @_srv.mcp.tool()
 @_timed
 async def remember(
@@ -635,9 +671,10 @@ async def register_schema(
     """Register a new JSON Schema entry for later use by records.
 
     Validates the schema body against JSON Schema Draft 2020-12 meta-schema
-    on write. Family + version are combined into the entry's logical_key
-    (family:version); each version is a separate entry. Schemas are
-    absolutely immutable once registered — to change one, register a new
+    on write. The schema must contain everything it refers to: a $ref may only
+    point inside it, such as "#/$defs/name". Family + version are combined into
+    the entry's logical_key (family:version); each version is a separate
+    entry. Schemas are absolutely immutable once registered — to change one, register a new
     version and (if no records reference the old one) delete it.
 
     Returns:
@@ -648,7 +685,8 @@ async def register_schema(
     import psycopg.errors
     from jsonschema import exceptions as jse
 
-    from mcp_awareness.validation import compose_schema_logical_key, validate_schema_body
+    from mcp_awareness.bounded_check import CheckLimitError, ChecksBusyError, check_schema_body
+    from mcp_awareness.validation import compose_schema_logical_key
 
     # Validate inputs
     if not family:
@@ -668,12 +706,18 @@ async def register_schema(
 
     # Meta-schema validation
     try:
-        validate_schema_body(schema)
+        await check_schema_body(_srv._owner_id(), schema)
+    except (CheckLimitError, ChecksBusyError) as e:
+        _unfinished_check_error(e, family, version)
     except jse.SchemaError as e:
         _error_response(
             "invalid_schema",
-            f"Schema does not conform to JSON Schema Draft 2020-12: {e.message}",
+            f"Can't register this schema (JSON Schema Draft 2020-12): {e.message}",
             retryable=False,
+        )
+    except Exception as e:
+        _error_response(
+            "validation_error", f"Unexpected schema validation error: {e}", retryable=False
         )
 
     logical_key = compose_schema_logical_key(family, version)
@@ -754,11 +798,12 @@ async def create_record(
 
     If you receive an unstructured error, the failure is in the transport
     or platform layer, not in awareness."""
+    from mcp_awareness.bounded_check import CheckLimitError, ChecksBusyError, check_record_content
     from mcp_awareness.validation import (
         SchemaDeletedError,
+        SchemaReferenceError,
         SchemaRefMismatchError,
         resolve_schema,
-        validate_record_content,
     )
 
     resolved = resolve_schema(_srv.store, _srv._owner_id(), schema_ref, schema_version)
@@ -774,7 +819,11 @@ async def create_record(
 
     schema_body = resolved.data["schema"]
     try:
-        errors = validate_record_content(schema_body, content)
+        errors = await check_record_content(_srv._owner_id(), schema_body, content)
+    except SchemaReferenceError as e:
+        _unusable_schema_error(e, schema_ref, schema_version)
+    except (CheckLimitError, ChecksBusyError) as e:
+        _unfinished_check_error(e, schema_ref, schema_version)
     except Exception as e:
         _error_response(
             "validation_error",
@@ -922,8 +971,9 @@ async def update_entry(
             param="content",
         )
     # --- New: type-specific branching for schema and record entries ---
+    from mcp_awareness.bounded_check import CheckLimitError, ChecksBusyError, check_record_content
     from mcp_awareness.schema import EntryType as _EntryType
-    from mcp_awareness.validation import resolve_schema, validate_record_content
+    from mcp_awareness.validation import SchemaReferenceError, resolve_schema
 
     _existing = _srv.store.get_entry_by_id(_srv._owner_id(), entry_id)
     if _existing is not None:
@@ -969,19 +1019,33 @@ async def update_entry(
                 )
             _schema_body = _resolved.data["schema"]
             _content_to_validate: Any = content
-            _errors = validate_record_content(_schema_body, content)
-            if _errors and isinstance(content, str):
-                # The schema doesn't take this text; a client may have sent JSON as text.
-                with contextlib.suppress(ValueError, RecursionError):
-                    _parsed = json.loads(
-                        content, parse_constant=_finite_number, parse_float=_finite_number
-                    )
-                    _parsed_errors = validate_record_content(_schema_body, _parsed)
-                    # Report the errors of whichever reading has the type the schema wants.
-                    if not any(
-                        e.get("validator") == "type" and e["path"] == "$" for e in _parsed_errors
-                    ):
-                        _content_to_validate, _errors = _parsed, _parsed_errors
+            try:
+                _errors = await check_record_content(_srv._owner_id(), _schema_body, content)
+                if _errors and isinstance(content, str):
+                    # The schema doesn't take this text; a client may have sent JSON as text.
+                    with contextlib.suppress(ValueError, RecursionError):
+                        _parsed = json.loads(
+                            content, parse_constant=_finite_number, parse_float=_finite_number
+                        )
+                        _parsed_errors = await check_record_content(
+                            _srv._owner_id(), _schema_body, _parsed
+                        )
+                        # Report the errors of whichever reading has the type the schema wants.
+                        if not any(
+                            e.get("validator") == "type" and e["path"] == "$"
+                            for e in _parsed_errors
+                        ):
+                            _content_to_validate, _errors = _parsed, _parsed_errors
+            except SchemaReferenceError as e:
+                _unusable_schema_error(e, _schema_ref, _schema_version)
+            except (CheckLimitError, ChecksBusyError) as e:
+                _unfinished_check_error(e, _schema_ref, _schema_version)
+            except Exception as e:
+                _error_response(
+                    "validation_error",
+                    f"Unexpected content validation error: {e}",
+                    retryable=False,
+                )
             if _errors:
                 _truncated = _errors[-1].get("truncated") is True
                 _total_errors = _errors[-1]["total_errors"] if _truncated else len(_errors)
@@ -1002,6 +1066,18 @@ async def update_entry(
                     ),
                     retryable=False,
                     **_vf_extras,
+                )
+            # Other requests ran during the check: create_record may have moved this
+            # record to another version of its schema, which this content wasn't checked with.
+            _current = _srv.store.get_entry_by_id(_srv._owner_id(), entry_id)
+            if _current is not None and _current.data["schema_version"] != _schema_version:
+                _error_response(
+                    "conflict",
+                    f"Record {entry_id} moved to schema {_schema_ref}:"
+                    f"{_current.data['schema_version']} while its new content was being"
+                    " checked. Nothing was saved. Read it again, then retry.",
+                    retryable=True,
+                    entry_id=entry_id,
                 )
             # RECORD content is stored as native JSON to match the create path.
             updates["content"] = _content_to_validate

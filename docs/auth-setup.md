@@ -34,6 +34,7 @@ AWARENESS_OAUTH_AUDIENCE=                 # optional — expected aud claim
 AWARENESS_OAUTH_JWKS_URI=                 # optional — defaults to {issuer}/.well-known/jwks.json
 AWARENESS_OAUTH_USER_CLAIM=sub            # JWT claim used as owner_id
 AWARENESS_OAUTH_AUTO_PROVISION=false      # auto-create users on first login
+AWARENESS_OAUTH_REQUIRE_VERIFIED_EMAIL=true  # use only emails the provider says are verified
 
 # Owner context
 AWARENESS_DEFAULT_OWNER=                  # fallback owner for stdio/unauthenticated (defaults to system username)
@@ -79,9 +80,10 @@ claude mcp add --transport http \
 |----------|---------|-------------|
 | `AWARENESS_OAUTH_ISSUER` | _(required for OAuth)_ | OIDC issuer URL (e.g., `https://your-domain.authkit.app`) |
 | `AWARENESS_OAUTH_AUDIENCE` | _(optional)_ | Expected `aud` claim — validates tokens are intended for this server |
-| `AWARENESS_OAUTH_JWKS_URI` | `{issuer}/.well-known/jwks.json` | Override JWKS endpoint for non-standard providers |
+| `AWARENESS_OAUTH_JWKS_URI` | `{issuer}/.well-known/jwks.json` | Override JWKS endpoint for non-standard providers. With this set, the server doesn't look for a userinfo endpoint, so tokens themselves need `email` and `email_verified` for people to be matched by email |
 | `AWARENESS_OAUTH_USER_CLAIM` | `sub` | JWT claim to use as owner_id (`sub`, `email`, or `preferred_username`) |
-| `AWARENESS_OAUTH_AUTO_PROVISION` | `false` | Auto-create user record on first valid OAuth login |
+| `AWARENESS_OAUTH_AUTO_PROVISION` | `false` | Auto-create user record on first valid OAuth login. If `false`, someone without a user record is refused |
+| `AWARENESS_OAUTH_REQUIRE_VERIFIED_EMAIL` | `true` | Match users by email only if the provider says the email is verified |
 
 ### Server URL
 
@@ -157,7 +159,7 @@ Requires `AWARENESS_DATABASE_URL` environment variable.
    ```
 5. WorkOS handles login UI, PKCE, and token issuance — no additional server setup needed
 
-Other OIDC-compliant providers (Auth0, Cloudflare Access, Keycloak, AWS Cognito) work the same way — just set `AWARENESS_OAUTH_ISSUER` to your provider's issuer URL.
+Other OIDC-compliant providers (Auth0, Cloudflare Access, Keycloak, AWS Cognito) work the same way: set `AWARENESS_OAUTH_ISSUER` to your provider's issuer URL. If yours doesn't say whether emails are verified, see [Resolution order](#resolution-order).
 
 ## User provisioning
 
@@ -167,7 +169,7 @@ Other OIDC-compliant providers (Auth0, Cloudflare Access, Keycloak, AWS Cognito)
 mcp-awareness-user add alice --email alice@example.com --display-name "Alice"
 ```
 
-On first OAuth login, the server matches by email and links the OAuth identity (`oauth_subject` + `oauth_issuer`) to the existing user record.
+On first OAuth login, the server matches by verified email and links the OAuth identity (`oauth_subject` + `oauth_issuer`) to the existing user record.
 
 ### Auto-provision on first login
 
@@ -178,9 +180,25 @@ Set `AWARENESS_OAUTH_AUTO_PROVISION=true`. The server creates a user record auto
 When an OAuth token arrives, the server resolves identity in this order:
 
 1. **OAuth lookup** — match by `(oauth_issuer, oauth_subject)` → already-linked user
-2. **Email link** — match by email → pre-provisioned user, link OAuth identity on first login
-3. **Auto-provision** — create new user (if enabled)
-4. **Fallback** — use `sub` claim as owner_id directly (no user record)
+2. **Email link** — match by verified email → pre-provisioned user, link OAuth identity on first login
+3. **User ID** — match by the token's `AWARENESS_OAUTH_USER_CLAIM` value → pre-provisioned user, link OAuth identity on first login
+4. **Auto-provision** — create new user (if enabled)
+
+Each user is linked to one sign-in. If none of these gives a user, the request is refused with a 403. If the database can't be reached, or the provider can't be asked for the email of someone who isn't linked yet, the request gets a 503 and the client can try again.
+
+**Verified email:** the provider has to say so, with `email_verified` in the token or its userinfo reply. Cloudflare Access's tokens, for example, have an email but not `email_verified`. For such a provider, set `AWARENESS_OAUTH_REQUIRE_VERIFIED_EMAIL=false`, but only if people can't choose an email there that isn't theirs. Emails are compared without a `+tag`, so `alice+x@example.com` matches `alice@example.com`.
+
+**`email` or `preferred_username` as the user claim:** choose `preferred_username` only if people can't pick or reuse someone else's name at your provider. A value that is an email must be verified too, as above.
+
+**If your provider's issuer URL changes,** linked users no longer match and are refused, or get a new, empty user if auto-provisioning is on and their ID is free. If people keep the same subject (`sub`) under the new URL, stop the server, run this, set `AWARENESS_OAUTH_ISSUER` to the new URL, and start the server:
+
+```sql
+UPDATE users SET oauth_issuer = '<new issuer>' WHERE oauth_issuer = '<old issuer>';
+```
+
+If it reports a duplicate, nothing was changed: someone already has a second user under the new URL. Delete that user with `mcp-awareness-user delete <id>` if nothing in it is needed (`mcp-awareness-user export <id>` shows what it has), then run the command again.
+
+If their subjects change too, clear the links instead, also with the server stopped (set `oauth_subject` and `oauth_issuer` to `NULL`), and people are matched again by steps 2 and 3. Check first that each of them has the right email or ID here, and that no two of them share an email: the first to sign in with it gets that user.
 
 ## Enabling auth on an existing instance
 

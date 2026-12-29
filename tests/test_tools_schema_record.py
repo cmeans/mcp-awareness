@@ -26,9 +26,11 @@ import asyncio
 import json
 import threading
 from typing import Any, cast
+from unittest.mock import AsyncMock
 
 import pytest
 
+from mcp_awareness import bounded_check
 from mcp_awareness.schema import EntryType
 
 TEST_OWNER = "test-owner"
@@ -145,7 +147,7 @@ async def test_register_schema_reraises_non_unique_exception(configured_server, 
 
 @pytest.mark.anyio
 async def test_create_record_validate_raises_unexpected_error(configured_server, monkeypatch):
-    """create_record reports validation_error if validate_record_content raises unexpectedly."""
+    """create_record reports validation_error if the check raises unexpectedly."""
     from mcp.server.mcpserver.exceptions import ToolError
 
     from mcp_awareness.tools import create_record, register_schema
@@ -159,12 +161,10 @@ async def test_create_record_validate_raises_unexpected_error(configured_server,
         schema={"type": "object"},
     )
 
-    import mcp_awareness.validation as validation_mod
-
     monkeypatch.setattr(
-        validation_mod,
-        "validate_record_content",
-        lambda _s, _c: (_ for _ in ()).throw(RuntimeError("internal jsonschema error")),
+        bounded_check,
+        "check_record_content",
+        AsyncMock(side_effect=RuntimeError("internal jsonschema error")),
     )
 
     with pytest.raises(ToolError) as excinfo:
@@ -878,7 +878,7 @@ async def test_caller_schema_overrides_system(configured_server, store, monkeypa
 
 @pytest.mark.anyio
 async def test_create_record_validation_truncation(configured_server, monkeypatch):
-    """When validate_record_content returns a truncated list, create_record reports truncation."""
+    """When the check returns a truncated list, create_record reports truncation."""
     from mcp.server.mcpserver.exceptions import ToolError
 
     from mcp_awareness.tools import create_record, register_schema
@@ -892,15 +892,12 @@ async def test_create_record_validation_truncation(configured_server, monkeypatc
         schema={"type": "object"},
     )
 
-    # Patch validate_record_content at the module level so the lazy local import picks it up
-    import mcp_awareness.validation as validation_mod
-
     fake_errors = [
         {"path": f"$.f{i}", "message": "err", "validator": "type", "schema_path": "/type"}
         for i in range(50)
     ] + [{"truncated": True, "total_errors": 99}]
 
-    monkeypatch.setattr(validation_mod, "validate_record_content", lambda _s, _c: fake_errors)
+    monkeypatch.setattr(bounded_check, "check_record_content", AsyncMock(return_value=fake_errors))
 
     with pytest.raises(ToolError) as excinfo:
         await create_record(
@@ -984,15 +981,12 @@ async def test_update_entry_record_revalidation_truncation(configured_server, mo
         )
     )
 
-    # Patch validate_record_content at the module level so the lazy local import picks it up
-    import mcp_awareness.validation as validation_mod
-
     fake_errors = [
         {"path": f"$.f{i}", "message": "err", "validator": "type", "schema_path": "/type"}
         for i in range(50)
     ] + [{"truncated": True, "total_errors": 77}]
 
-    monkeypatch.setattr(validation_mod, "validate_record_content", lambda _s, _c: fake_errors)
+    monkeypatch.setattr(bounded_check, "check_record_content", AsyncMock(return_value=fake_errors))
 
     with pytest.raises(ToolError) as excinfo:
         await update_entry(entry_id=record_resp["id"], content={"bad": "data"})
@@ -1484,11 +1478,11 @@ async def test_record_is_refused_if_its_schema_was_just_deleted(configured_serve
     store = configured_server.store
     schema_id = await _register_thing()
 
-    def delete_after_validating(schema_body, content):
+    async def delete_after_validating(owner_id, schema_body, content):
         assert store.soft_delete_schema(TEST_OWNER, schema_id, "schema:thing:1.0.0")
         return []
 
-    monkeypatch.setattr("mcp_awareness.validation.validate_record_content", delete_after_validating)
+    monkeypatch.setattr("mcp_awareness.bounded_check.check_record_content", delete_after_validating)
     with pytest.raises(ToolError) as excinfo:
         await _create_thing()
     error = json.loads(str(excinfo.value))["error"]
@@ -1575,3 +1569,202 @@ async def test_records_are_saved_side_by_side(configured_server, monkeypatch):
         saving.start()
         saving.join(timeout=10)
         assert not saving.is_alive()
+
+
+_REFERS_ELSEWHERE = {"$ref": "https://schemas.example/other.json"}
+
+
+@pytest.mark.anyio
+async def test_register_schema_refuses_a_reference_to_elsewhere(configured_server, store):
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    from mcp_awareness.tools import register_schema
+
+    with pytest.raises(ToolError) as excinfo:
+        await register_schema(
+            source="test",
+            tags=[],
+            description="refers elsewhere",
+            family="thing",
+            version="1",
+            schema={"properties": {"a": _REFERS_ELSEWHERE}},
+        )
+    err = _parse_tool_error(excinfo)["error"]
+    assert err["code"] == "invalid_schema"
+    assert "schemas.example/other.json" in err["message"]
+    assert "$defs" in err["message"]
+    assert store.find_schema(TEST_OWNER, "thing:1") is None
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("content", [{"a": 1}, '{"a": 1}'], ids=["object", "JSON as text"])
+async def test_stored_schema_that_refers_elsewhere(configured_server, store, monkeypatch, content):
+    """A schema stored by an older version gives a clear error, and nothing is saved."""
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    from mcp_awareness.tools import create_record, register_schema, update_entry
+
+    async def register(version, schema):
+        await register_schema(
+            source="test",
+            tags=[],
+            description="thing",
+            family="thing",
+            version=version,
+            schema=schema,
+        )
+
+    async def create(version):
+        return await create_record(
+            source="test",
+            tags=[],
+            description="a thing",
+            logical_key="thing-one",
+            schema_ref="thing",
+            schema_version=version,
+            content={"b": 1},
+        )
+
+    with monkeypatch.context() as m:
+        m.setattr(bounded_check, "check_schema_body", AsyncMock())
+        # A record without "a" doesn't reach the reference.
+        await register("1", {"type": "object", "properties": {"a": _REFERS_ELSEWHERE}})
+        await register("2", _REFERS_ELSEWHERE)
+    entry_id = json.loads(await create("1"))["id"]
+
+    with pytest.raises(ToolError) as excinfo:
+        await create("2")
+    err = _parse_tool_error(excinfo)["error"]
+    assert (err["code"], err["schema_ref"], err["schema_version"]) == (
+        "invalid_schema",
+        "thing",
+        "2",
+    )
+
+    with pytest.raises(ToolError) as excinfo:
+        await update_entry(entry_id=entry_id, content=content)
+    err = _parse_tool_error(excinfo)["error"]
+    assert (err["code"], err["schema_ref"], err["schema_version"]) == (
+        "invalid_schema",
+        "thing",
+        "1",
+    )
+    assert "Register a new version" in err["message"]
+    assert store.get_entry_by_id(TEST_OWNER, entry_id).data["content"] == {"b": 1}
+
+
+@pytest.mark.anyio
+async def test_update_entry_reports_an_unexpected_validation_error(configured_server, monkeypatch):
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    from mcp_awareness.tools import create_record, register_schema, update_entry
+
+    await register_schema(
+        source="test", tags=[], description="any", family="any", version="1", schema={}
+    )
+    created = await create_record(
+        source="test",
+        tags=[],
+        description="one",
+        logical_key="one",
+        schema_ref="any",
+        schema_version="1",
+        content={"b": 1},
+    )
+
+    monkeypatch.setattr(
+        bounded_check, "check_record_content", AsyncMock(side_effect=RuntimeError("too deep"))
+    )
+    with pytest.raises(ToolError) as excinfo:
+        await update_entry(entry_id=json.loads(created)["id"], content={"b": 2})
+    assert _parse_tool_error(excinfo)["error"]["code"] == "validation_error"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("raised", "code", "retryable"),
+    [
+        (bounded_check.CheckLimitError("The check took too long."), "check_limit_exceeded", False),
+        (bounded_check.ChecksBusyError("Busy."), "unavailable", True),
+    ],
+)
+async def test_an_unfinished_check_saves_nothing(
+    configured_server, monkeypatch, raised, code, retryable
+):
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    from mcp_awareness.tools import register_schema, update_entry
+
+    await _register_thing()
+    record_id = json.loads(await _create_thing())["id"]
+    before = configured_server.store.get_entry_by_id(TEST_OWNER, record_id)
+    for name in ("check_record_content", "check_schema_body"):
+        monkeypatch.setattr(bounded_check, name, AsyncMock(side_effect=raised))
+
+    for call in (
+        _create_thing(),
+        update_entry(entry_id=record_id, content={"b": 2}),
+        register_schema(
+            source="test", tags=[], description="s", family="slow", version="1", schema={}
+        ),
+    ):
+        with pytest.raises(ToolError) as excinfo:
+            await call
+        error = json.loads(str(excinfo.value))["error"]
+        assert (error["code"], error["retryable"]) == (code, retryable)
+    assert configured_server.store.get_entry_by_id(TEST_OWNER, record_id) == before
+    assert configured_server.store.find_schema(TEST_OWNER, "slow:1") is None
+
+
+@pytest.mark.anyio
+async def test_update_is_refused_if_the_record_changed_version_during_the_check(
+    configured_server, monkeypatch
+):
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    from mcp_awareness.tools import create_record, register_schema, update_entry
+
+    await _register_thing()
+    record_id = json.loads(await _create_thing())["id"]
+    await register_schema(
+        source="test",
+        tags=[],
+        description="s",
+        family="schema:thing",
+        version="2.0.0",
+        schema={"required": ["new"]},
+    )
+    check = bounded_check.check_record_content
+
+    async def move_during_the_check(owner_id, schema_body, content):
+        monkeypatch.setattr(bounded_check, "check_record_content", check)
+        await create_record(
+            source="test",
+            tags=[],
+            description="r",
+            logical_key="r1",
+            schema_ref="schema:thing",
+            schema_version="2.0.0",
+            content={"new": 1},
+        )
+        return await check(owner_id, schema_body, content)
+
+    monkeypatch.setattr(bounded_check, "check_record_content", move_during_the_check)
+    with pytest.raises(ToolError) as excinfo:
+        await update_entry(entry_id=record_id, content={"old": 1})
+    error = json.loads(str(excinfo.value))["error"]
+    assert (error["code"], error["retryable"]) == ("conflict", True)
+    saved = configured_server.store.get_entry_by_id(TEST_OWNER, record_id)
+    assert saved.data["content"] == {"new": 1}
+
+
+@pytest.mark.anyio
+async def test_register_schema_reports_a_check_that_failed(configured_server, monkeypatch):
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    monkeypatch.setattr(
+        bounded_check, "check_schema_body", AsyncMock(side_effect=RuntimeError("broken"))
+    )
+    with pytest.raises(ToolError) as excinfo:
+        await _register_thing()
+    assert _parse_tool_error(excinfo)["error"]["code"] == "validation_error"

@@ -66,12 +66,16 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 # requirements without hashes, which --require-hashes rejects. uv.lock already applies them.
 # pip is removed because the app is installed with uv, and the packages bundled in pip fail
 # the image scan. ensurepip holds a second copy of pip, which the scan doesn't report.
+# --compile-bytecode: the server's user can't write compiled files, and each schema check
+# starts a new Python process, which would compile its modules again. compileall does the
+# same for Python's own library.
 RUN --mount=type=bind,from=build,source=/dist,target=/tmp/dist \
     uv export --locked --no-dev --no-emit-project \
-        | uv pip install --no-config --system --no-cache --require-hashes -r - \
-    && uv pip install --no-config --system --no-cache --no-deps /tmp/dist/*.whl \
+        | uv pip install --no-config --system --no-cache --compile-bytecode --require-hashes -r - \
+    && uv pip install --no-config --system --no-cache --compile-bytecode --no-deps /tmp/dist/*.whl \
     && python -m pip uninstall --yes --root-user-action=ignore pip \
     && rm -r "$(python -c 'import ensurepip; print(ensurepip.__path__[0])')" \
+    && python -m compileall -q -x 'site-packages|/test/' "$(python -c 'import sysconfig; print(sysconfig.get_path("stdlib"))')" \
     && useradd --system --no-create-home awareness \
     && mkdir -p /app/data \
     && chown -R awareness:awareness /app

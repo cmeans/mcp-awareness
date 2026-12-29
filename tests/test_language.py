@@ -20,7 +20,8 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Iterator
-from unittest.mock import patch
+from typing import Any
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -30,6 +31,7 @@ from mcp_awareness.language import (
     REGCONFIG_TO_ISO_639_1,
     SIMPLE,
     detect_language,
+    detect_language_iso,
     iso_to_regconfig,
     regconfig_to_iso,
     resolve_language,
@@ -300,6 +302,15 @@ class TestDetectorCaching:
         with patch.object(lang_mod, "_get_detector", return_value=None):
             text = "The quick brown fox jumps over the lazy dog and runs."
             assert lang_mod.detect_language(text) is None
+
+
+@pytest.mark.parametrize("detect", [detect_language, detect_language_iso])
+def test_detection_reads_only_the_start_of_a_text(detect: Any) -> None:
+    detector = MagicMock()
+    detector.detect_language_of.return_value = None
+    with patch("mcp_awareness.language._get_detector", return_value=detector):
+        detect("  \n" * 5000 + "a" * 5000 + "b" * 100_000)
+    detector.detect_language_of.assert_called_once_with("a" * 5000)
 
 
 class TestDetectLanguageIso:

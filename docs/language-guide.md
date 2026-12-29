@@ -232,7 +232,8 @@ English stemming.
 
 ### Auto-detected language
 
-If you don't pass `language`, lingua-py is used to auto-detect:
+If you don't pass `language`, lingua-py is used to auto-detect it from the
+first 5,000 characters of the entry's text:
 
 ```
 remember(
