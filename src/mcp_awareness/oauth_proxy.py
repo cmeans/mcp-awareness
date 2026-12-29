@@ -118,7 +118,7 @@ def resolve_client_ip(
     raw_headers = dict(scope.get("headers", []))
 
     for header_name in chain:
-        value = raw_headers.get(header_name.lower().encode(), b"").decode().strip()
+        value = raw_headers.get(header_name.lower().encode(), b"").decode("latin-1").strip()
         if value:
             return str(value)
 

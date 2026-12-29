@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - **Two changes to the same entry at the same moment are now both kept.** Before, `update_entry` or `update_intention` could undo the other change, `report_status` could leave two statuses for one source, and a briefing could set an intention back to `fired` just after it was completed. ([#576](https://github.com/cmeans/mcp-awareness/pull/576))
 
+### Security
+- **An address that keeps sending named keys that don't work is slowed down.** After 20 in a minute it gets a 429 until the minute has passed. Keys that worked recently still work from there, and nothing is locked. If no proxy sets `CF-Connecting-IP` or `X-Real-IP` in front of your server, set `AWARENESS_OAUTH_PROXY_IP_HEADERS` to an empty value; see the [sign-in guide](https://github.com/cmeans/mcp-awareness/blob/main/docs/auth-setup.md#mcp-awareness-token). ([#NNN](https://github.com/cmeans/mcp-awareness/pull/NNN))
+- **With `AWARENESS_MOUNT_PATH` and `AWARENESS_AUTH_REQUIRED` both set, a request outside the secret path gets a 404 before its token is checked.** Before, it was checked first, and one without a valid token got a 401. ([#NNN](https://github.com/cmeans/mcp-awareness/pull/NNN))
+
 ## [0.19.1] - 2026-12-29
 
 ### Highlights

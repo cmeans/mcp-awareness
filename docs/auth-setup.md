@@ -149,6 +149,10 @@ mcp-awareness-token revoke <key-id> --user alice
 
 The key is shown once; the server stores only a hash of it. It looks like `awareness_<key-id>_…`, so if you find one where it shouldn't be, its middle part is the ID to revoke. To replace one, create a second key for the same agent, switch over, then revoke the first. The commands need `AWARENESS_DATABASE_URL`. If the database doesn't answer within 5 seconds, a request with a named key gets a 503 and can be tried again.
 
+**Too many keys that don't work.** After 20 in a minute from one address, the server refuses more named keys from it with a 429 until the minute has passed. Nothing is locked: a key that worked in the last 10 minutes still works, even from that address (on a shared VPN or office network, say), and OAuth sign-in and unnamed tokens aren't affected. Each server process counts separately, and an IPv6 address counts together with its /64 network.
+
+The address comes from the headers in `AWARENESS_OAUTH_PROXY_IP_HEADERS`, by default Cloudflare's `CF-Connecting-IP`, then `X-Real-IP`. If your server can be reached without a proxy that sets those headers, set the variable to an empty value: otherwise a caller can make up an address and avoid the limit. The limit doesn't stop a flood from thousands of addresses; for that, put a service such as Cloudflare in front.
+
 **Unnamed tokens**, as before. They can't be listed or revoked:
 
 ```bash
