@@ -8,14 +8,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.1] - 2026-12-29
+
+### Highlights
+- **This release fixes security problems in 0.15.0 to 0.19.0**, in OAuth sign-in and in how records, schemas and long texts are checked. Upgrading is recommended for everyone, and most of all if people or agents you don't fully trust can sign in or write to your server.
+- **If you use OAuth sign-in, read its entries under Security before you upgrade.** People without a user record, or whose provider's issuer URL has changed, could be refused, or get a new, empty user if auto-provisioning is on.
+- **`search` is faster**, with the same results.
+
 ### Changed
 - **`search` takes less time.** On one server with about 9,800 entries, the search query took about a quarter less time, with the same results. ([#569](https://github.com/cmeans/mcp-awareness/pull/569))
-- **A schema must contain everything it refers to.** `register_schema` and `mcp-awareness-register-schema` now refuse a `$ref` that points outside the schema or to nothing in it, and checking content against such a schema stored earlier gives an `invalid_schema` error when it reaches that `$ref`. If you have one, register a new version with the definitions under `$defs`. ([#570](https://github.com/cmeans/mcp-awareness/pull/570))
-- **Checking a schema, or a record against one, now has a limit of 5 seconds and 128 MB.** Past it, nothing is saved and the call fails with `check_limit_exceeded`; a smaller or simpler schema or record avoids it. Saving a record or a schema takes slightly longer, up to a few tenths of a second on a small server. ([#571](https://github.com/cmeans/mcp-awareness/pull/571))
-- **OAuth sign-in now needs a user record** unless `AWARENESS_OAUTH_AUTO_PROVISION` is on; without one, the request is refused (403). Add anyone who has none with `mcp-awareness-user add <id>`, using the ID their entries are stored under (the server logs it as `owner_id` when it refuses them), or turn that setting on. ([#572](https://github.com/cmeans/mcp-awareness/pull/572))
-- **OAuth sign-in: a new sign-in is matched to a user by email only if the provider says the email is verified.** If yours doesn't send `email_verified`, see the [sign-in guide](https://github.com/cmeans/mcp-awareness/blob/main/docs/auth-setup.md#resolution-order). People already linked to their sign-in, with the same issuer URL, aren't affected. ([#572](https://github.com/cmeans/mcp-awareness/pull/572))
-- **OAuth sign-in: if your provider's issuer URL has changed since people first signed in, update it in the database when you upgrade**, or they are refused. The [sign-in guide](https://github.com/cmeans/mcp-awareness/blob/main/docs/auth-setup.md#resolution-order) has the command. ([#572](https://github.com/cmeans/mcp-awareness/pull/572))
+
+### Security
+- **OAuth sign-in: a sign-in that matches no user is no longer accepted.** It now needs a user record unless `AWARENESS_OAUTH_AUTO_PROVISION` is on; without one, the request is refused (403). Add anyone who has none with `mcp-awareness-user add <id>`, using the ID their entries are stored under (the server logs it as `owner_id` when it refuses them), or turn that setting on. ([#572](https://github.com/cmeans/mcp-awareness/pull/572))
+- **OAuth sign-in: a new sign-in is matched to a user by email only if the provider says the email is verified.** If yours doesn't send `email_verified`, the [sign-in guide](https://github.com/cmeans/mcp-awareness/blob/main/docs/auth-setup.md#resolution-order) explains `AWARENESS_OAUTH_REQUIRE_VERIFIED_EMAIL`; with Docker Compose, update your Compose file too, because older ones don't pass it on. People already linked to their sign-in, with the same issuer URL, stay linked, so if people can use an email at your provider without verifying it, check that each link is right: the [release notes](https://github.com/cmeans/mcp-awareness/releases/tag/v0.19.1) say how. ([#572](https://github.com/cmeans/mcp-awareness/pull/572))
+- **OAuth sign-in: if your provider's issuer URL has changed since people first signed in, update it in the database when you upgrade**, or they are refused, or get a new, empty user if auto-provisioning is on. The [sign-in guide](https://github.com/cmeans/mcp-awareness/blob/main/docs/auth-setup.md#resolution-order) has the command. ([#572](https://github.com/cmeans/mcp-awareness/pull/572))
 - **OAuth sign-in: if the database can't be reached, the request gets a 503** and the client can try again. ([#572](https://github.com/cmeans/mcp-awareness/pull/572))
+- **A schema must contain everything it refers to.** Before, a schema could refer to things outside it. `register_schema` and `mcp-awareness-register-schema` now refuse a `$ref` that points outside the schema or to nothing in it, and checking content against such a schema stored earlier gives an `invalid_schema` error when it reaches that `$ref`. If you have one, register a new version with the definitions under `$defs`. ([#570](https://github.com/cmeans/mcp-awareness/pull/570))
+- **Checking a schema, or a record against one, now has a limit of 5 seconds and 128 MB.** Past it, nothing is saved and the call fails with `check_limit_exceeded`; a smaller or simpler schema or record avoids it. Saving a record or a schema takes slightly longer, up to a few tenths of a second on a small server. ([#571](https://github.com/cmeans/mcp-awareness/pull/571))
 - **An entry's language is now detected from its first 5,000 characters.** Saving a very long text takes less time. To set the language yourself, pass a supported `language`. ([#573](https://github.com/cmeans/mcp-awareness/pull/573))
 
 ## [0.19.0] - 2026-12-29
@@ -741,7 +750,8 @@ Initial implementation.
 - **Dockerfile** for container deployment
 - Design docs: core spec and collation layer
 
-[Unreleased]: https://github.com/cmeans/mcp-awareness/compare/v0.19.0...HEAD
+[Unreleased]: https://github.com/cmeans/mcp-awareness/compare/v0.19.1...HEAD
+[0.19.1]: https://github.com/cmeans/mcp-awareness/compare/v0.19.0...v0.19.1
 [0.19.0]: https://github.com/cmeans/mcp-awareness/compare/v0.18.4...v0.19.0
 [0.18.4]: https://github.com/cmeans/mcp-awareness/compare/v0.18.3...v0.18.4
 [0.18.3]: https://github.com/cmeans/mcp-awareness/compare/v0.18.2...v0.18.3
