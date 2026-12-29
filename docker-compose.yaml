@@ -1,4 +1,5 @@
 # Stable deployment — named tunnel, persistent data, published image
+# Needs Docker Compose 2.18 or newer (docker compose version).
 name: mcp-awareness
 
 services:
@@ -16,7 +17,8 @@ services:
       - "127.0.0.1:${AWARENESS_PORT:-8420}:8420"
     environment:
       - AWARENESS_MOUNT_PATH=${AWARENESS_MOUNT_PATH:-}
-      - AWARENESS_DATABASE_URL=${AWARENESS_DATABASE_URL:-}
+      # Defaults to the postgres service below, with its password.
+      - AWARENESS_DATABASE_URL=${AWARENESS_DATABASE_URL:-host=postgres dbname=awareness user=awareness password='${POSTGRES_PASSWORD:-awareness-dev}'}
       - AWARENESS_AUTH_REQUIRED=${AWARENESS_AUTH_REQUIRED:-false}
       - AWARENESS_JWT_SECRET=${AWARENESS_JWT_SECRET:-}
       - AWARENESS_JWT_ALGORITHM=${AWARENESS_JWT_ALGORITHM:-HS256}
@@ -53,16 +55,21 @@ services:
   # Named tunnel — stable URL (see docs/deployment-guide.md)
   # Requires: cloudflared tunnel login + tunnel create
   # To use quick tunnel instead: docker compose --profile quick up -d mcp-awareness tunnel-quick
+  # Without a tunnel: docker compose up -d mcp-awareness
   tunnel:
     image: cloudflare/cloudflared:latest
     container_name: awareness-tunnel
     restart: unless-stopped
     command: tunnel --no-autoupdate run
     volumes:
-      - ${CLOUDFLARED_CONFIG:-~/.cloudflared}/config.yml:/etc/cloudflared/config.yml:ro
       # Set CLOUDFLARED_CREDS to your tunnel credentials file path
-      # (e.g., ~/.cloudflared/<tunnel-id>.json from 'cloudflared tunnel create')
-      - ${CLOUDFLARED_CREDS:?Set CLOUDFLARED_CREDS to your tunnel credentials file}:/etc/cloudflared/credentials.json:ro
+      # (e.g., ~/.cloudflared/<tunnel-id>.json from 'cloudflared tunnel create').
+      # Without it, neither file is mounted: the rest of the stack still runs, but
+      # this container keeps restarting. (${VAR:+text} is text only when VAR is set.
+      # The first line is then an empty volume: mounting a missing config.yml would
+      # make Docker create a folder with that name.)
+      - ${CLOUDFLARED_CREDS:+${CLOUDFLARED_CONFIG:-~/.cloudflared}/config.yml:}/etc/cloudflared/${CLOUDFLARED_CREDS:+config.yml:ro}
+      - ${CLOUDFLARED_CREDS:-/dev/null}:/etc/cloudflared/credentials.json:ro
     depends_on:
       mcp-awareness:
         condition: service_healthy

@@ -164,7 +164,7 @@ This starts the Awareness server, Postgres, and a Cloudflare quick tunnel. You'l
 ```bash
 git clone https://github.com/cmeans/mcp-awareness.git
 cd mcp-awareness
-docker compose up -d
+docker compose up -d mcp-awareness
 ```
 
 The server is running on port 8420. Point any MCP client at `http://localhost:8420/mcp`.
@@ -197,7 +197,7 @@ The server is running on port 8420. Point any MCP client at `http://localhost:84
 | `AWARENESS_TRANSPORT` | `stdio` | Transport: `stdio` or `streamable-http` |
 | `AWARENESS_HOST` | `0.0.0.0` | Bind address (HTTP mode) |
 | `AWARENESS_PORT` | `8420` | Port (HTTP mode) |
-| `AWARENESS_DATABASE_URL` | _(required)_ | PostgreSQL connection string. Accepts URL format (`postgresql://user:pass@host:5432/db`) or psycopg DSN format (`host=X dbname=Y user=Z password=W`). **If using DSN format in an env file, quote the value** — unquoted spaces cause the shell to split it into separate assignments. Example: `AWARENESS_DATABASE_URL="host=db dbname=awareness user=awareness password=secret"` |
+| `AWARENESS_DATABASE_URL` | _(required)_ | PostgreSQL connection string. The Compose files set it for their own Postgres. Accepts URL format (`postgresql://user:pass@host:5432/db`) or psycopg DSN format (`host=X dbname=Y user=Z password=W`). **If using DSN format in an env file, quote the value** — unquoted spaces cause the shell to split it into separate assignments. Example: `AWARENESS_DATABASE_URL="host=db dbname=awareness user=awareness password=secret"` |
 | `AWARENESS_MOUNT_PATH` | _(none)_ | Secret path prefix for access control (e.g., `/my-secret`). When set, only `/<secret>/mcp` is served; all other paths return 404. Use with a Cloudflare WAF rule. |
 
 #### Embedding (optional)
@@ -256,7 +256,7 @@ See the [Auth Setup Guide](docs/auth-setup.md) for complete configuration instru
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `POSTGRES_PASSWORD` | `awareness-dev` | Postgres password. Change for any non-demo deployment. |
+| `POSTGRES_PASSWORD` | `awareness-dev` | Postgres password. Change for any non-demo deployment. If it contains `'` or `\`, set `AWARENESS_DATABASE_URL` yourself too. |
 | `AWARENESS_PG_DATA` | `~/awareness-pg` | Host path for Postgres data volume. |
 | `AWARENESS_PG_CPUS` | `2.0` | The most CPUs Postgres may use in the Compose files. Lower values slow down `search`, most of all several at once: with about 9,600 entries, ten at once took about 0.4 s each with 2 CPUs, 0.8 s with 1 and 1.4 s with 0.5. If Docker has only one CPU, set it to `1`, or Postgres won't start; `docker info --format '{{.NCPU}}'` shows how many it has (on Docker Desktop, that's its own CPU setting). |
 | `AWARENESS_OLLAMA_DATA` | `~/awareness-ollama` | Host path for Ollama model cache volume. |
