@@ -126,3 +126,16 @@ CREATE TABLE IF NOT EXISTS tool_calls (
 );
 CREATE INDEX IF NOT EXISTS idx_tool_calls_owner_timestamp
     ON tool_calls(owner_id, timestamp);
+
+CREATE TABLE IF NOT EXISTS agent_keys (
+    id        TEXT PRIMARY KEY,
+    owner_id  TEXT NOT NULL,
+    agent     TEXT NOT NULL,
+    kind      TEXT NOT NULL CHECK (kind IN ('human', 'ai-agent', 'service', 'script')),
+    created   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    expires   TIMESTAMPTZ NOT NULL,
+    revoked   TIMESTAMPTZ,
+    last_used TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_agent_keys_owner_agent
+    ON agent_keys(owner_id, agent);

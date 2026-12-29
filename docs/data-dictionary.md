@@ -283,6 +283,30 @@ One row per MCP tool call, for every tool. `get_stats` reads it as per-tool coun
 
 RLS: enabled and forced, with `owner_isolation` and `owner_insert` policies on `owner_id`, like `reads` and `actions`.
 
+## Table: `agent_keys`
+
+One row per named key made with `mcp-awareness-token create`. The key itself is never stored. A token whose `jti` claim is a key's `id` is accepted only while that row is neither revoked nor expired and belongs to the token's user. `mcp-awareness-user export` and `delete` include a user's rows.
+
+| Column | Type | Nullable | Description |
+|--------|------|----------|-------------|
+| `id` | TEXT | No | Primary key: a UUID, the token's `jti` claim. |
+| `owner_id` | TEXT | No | User whose entries the key opens (the token's `sub`). Used for query scoping and RLS. |
+| `agent` | TEXT | No | Name of the agent, script or service (the token's `client_id`). Several keys can share a name. |
+| `kind` | TEXT | No | `"human"`, `"ai-agent"`, `"service"` or `"script"`. |
+| `created` | TIMESTAMPTZ | No | When the key was made. Default: `now()`. |
+| `expires` | TIMESTAMPTZ | No | When it stops working. |
+| `revoked` | TIMESTAMPTZ | Yes | When it was revoked; `NULL` if it wasn't. |
+| `last_used` | TIMESTAMPTZ | Yes | Last use, updated at most every five minutes; `NULL` if never used. |
+
+### Indexes
+
+| Index | Columns | Type | Purpose |
+|-------|---------|------|---------|
+| `agent_keys_pkey` | `id` | B-tree (unique) | The check on each request |
+| `idx_agent_keys_owner_agent` | `owner_id, agent` | B-tree | Listing a user's keys |
+
+RLS: enabled and forced, with `owner_isolation` and `owner_insert` policies on `owner_id`, like `tool_calls`.
+
 ## Table: `embeddings`
 
 Stores vector embeddings for semantic search. One embedding per entry per model.

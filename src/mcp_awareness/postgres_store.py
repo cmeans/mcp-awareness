@@ -1070,6 +1070,28 @@ class PostgresStore:
         except Exception:
             logger.debug("log_read failed", exc_info=True)
 
+    def get_active_key_agent(self, owner_id: str, key_id: str) -> str | None:
+        """The agent an owner's key names, or None if it's unknown, revoked or expired.
+
+        Raises if the database can't say. Also records when the key was last used,
+        at most every five minutes; failing to record it doesn't refuse the key.
+        """
+        with self._pool.connection() as conn:
+            with conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
+                self._set_rls_context(cur, owner_id)
+                cur.execute(_load_sql("agent_key_active"), (key_id, owner_id))
+                row = cur.fetchone()
+            if row is None:
+                return None
+            if row["stale"]:
+                try:
+                    with conn.transaction(), conn.cursor() as cur:
+                        self._set_rls_context(cur, owner_id)
+                        cur.execute(_load_sql("touch_agent_key"), (key_id, owner_id))
+                except Exception:
+                    logger.debug("Recording a key's use failed", exc_info=True)
+            return str(row["agent"])
+
     def log_tool_call(
         self,
         owner_id: str,

@@ -22,7 +22,9 @@ import argparse
 import getpass
 import json
 import os
+import re
 import sys
+import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -86,21 +88,174 @@ def secret_main() -> None:
 # ---------------------------------------------------------------------------
 
 
-def token_main() -> None:
-    """Generate a JWT for a user."""
-    import jwt
+_AGENT_KINDS = ("human", "ai-agent", "service", "script")
+_AGENT_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 
-    parser = argparse.ArgumentParser(description="Generate a JWT for mcp-awareness")
-    parser.add_argument("--user", required=True, help="User ID (owner_id)")
-    parser.add_argument("--expires", default="30d", help="Expiry (e.g., 30d, 24h, 90d)")
-    args = parser.parse_args()
 
+def _jwt_settings() -> tuple[str, str]:
+    """The signing secret and algorithm, or exit with an error."""
     secret = os.environ.get("AWARENESS_JWT_SECRET")
     if not secret:
         print("Error: AWARENESS_JWT_SECRET environment variable is required", file=sys.stderr)
         sys.exit(1)
+    return secret, os.environ.get("AWARENESS_JWT_ALGORITHM", "HS256")
 
-    algorithm = os.environ.get("AWARENESS_JWT_ALGORITHM", "HS256")
+
+def _set_owner(cur: Any, owner_id: str) -> None:
+    """Let this transaction see one owner's rows, as row-level security requires."""
+    cur.execute("SELECT set_config('app.current_user', %s, true)", (owner_id,))
+
+
+def _key_create(args: argparse.Namespace) -> None:
+    """Make a named key: store its record, then print the key itself, once."""
+    import jwt
+    import psycopg
+
+    if not _AGENT_NAME.fullmatch(args.agent):
+        print(
+            "Error: --agent must be 1-64 lowercase letters, digits, '.', '_' or '-', "
+            "starting with a letter or digit",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    try:
+        duration = _parse_duration(args.expires)
+        if duration <= timedelta(0):
+            raise ValueError("--expires must be more than zero")
+        now = datetime.now(UTC)
+        expires = now + duration
+    except (ValueError, OverflowError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(1)
+    secret, algorithm = _jwt_settings()
+
+    key_id = str(uuid.uuid4())
+    token: str = jwt.encode(
+        {
+            "sub": args.user,
+            "client_id": args.agent,
+            "jti": key_id,
+            "iat": now,
+            "exp": expires,
+        },
+        secret,
+        algorithm=algorithm,
+    )
+    with psycopg.connect(_get_dsn()) as conn, conn.cursor() as cur:
+        cur.execute("SELECT 1 FROM users WHERE id = %s AND deleted IS NULL", (args.user,))
+        if cur.fetchone() is None:
+            print(
+                f"Error: user '{args.user}' not found. "
+                f"Add it with: mcp-awareness-user add {args.user}",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        _set_owner(cur, args.user)
+        cur.execute(
+            "INSERT INTO agent_keys (id, owner_id, agent, kind, created, expires) "
+            "VALUES (%s, %s, %s, %s, %s, %s)",
+            (key_id, args.user, args.agent, args.kind, now, expires),
+        )
+    # Only the key goes to stdout, so it can be piped straight into a keyring.
+    print(
+        f"Key {key_id} created for '{args.agent}', valid until {expires:%Y-%m-%d %H:%M} UTC. "
+        "It isn't stored and won't be shown again.",
+        file=sys.stderr,
+    )
+    print(token)
+
+
+def _key_list(args: argparse.Namespace) -> None:
+    """List a user's named keys, newest first."""
+    import psycopg
+    from psycopg.rows import dict_row
+
+    with (
+        psycopg.connect(_get_dsn(), row_factory=dict_row) as conn,
+        conn.cursor() as cur,
+    ):
+        _set_owner(cur, args.user)
+        cur.execute(
+            "SELECT id, agent, kind, expires, revoked, last_used, expires <= now() AS expired "
+            "FROM agent_keys WHERE owner_id = %s ORDER BY created DESC, id",
+            (args.user,),
+        )
+        rows = cur.fetchall()
+    if not rows:
+        print(f"No keys for '{args.user}'.")
+        return
+    for row in rows:
+        state = "revoked" if row["revoked"] else "expired" if row["expired"] else "active"
+        used = f"{row['last_used']:%Y-%m-%d}" if row["last_used"] else "never"
+        print(
+            f"{row['id']}  {row['agent']}  {row['kind']}  {state}  "
+            f"expires={row['expires']:%Y-%m-%d}  last-used={used}"
+        )
+
+
+def _key_revoke(args: argparse.Namespace) -> None:
+    """Revoke a key: the server refuses it from its next request on."""
+    import psycopg
+    from psycopg.rows import dict_row
+
+    with (
+        psycopg.connect(_get_dsn(), row_factory=dict_row) as conn,
+        conn.cursor() as cur,
+    ):
+        _set_owner(cur, args.user)
+        cur.execute(
+            "UPDATE agent_keys SET revoked = COALESCE(revoked, now()) "
+            "WHERE id = %s AND owner_id = %s RETURNING agent",
+            (args.key_id, args.user),
+        )
+        row = cur.fetchone()
+    if row is None:
+        print(f"Error: '{args.user}' has no key {args.key_id}", file=sys.stderr)
+        sys.exit(1)
+    print(f"Key {args.key_id} for '{row['agent']}' is revoked.")
+
+
+def _key_main(argv: list[str]) -> None:
+    """Named keys: create, list and revoke."""
+    parser = argparse.ArgumentParser(
+        prog="mcp-awareness-token", description="Manage named keys for agents, scripts and services"
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+    create = sub.add_parser("create", help="Make a named key and print it once")
+    create.add_argument("--user", required=True, help="User whose entries the key opens")
+    create.add_argument("--agent", required=True, help="Name of the agent, such as dev")
+    create.add_argument("--kind", choices=_AGENT_KINDS, default="ai-agent", help="What uses it")
+    create.add_argument("--expires", default="90d", help="Lifetime (e.g., 30d, 24h, 90d)")
+    create.set_defaults(run=_key_create)
+    list_p = sub.add_parser("list", help="List a user's keys (never the keys themselves)")
+    list_p.add_argument("--user", required=True, help="User ID")
+    list_p.set_defaults(run=_key_list)
+    revoke = sub.add_parser("revoke", help="Revoke a key")
+    revoke.add_argument("key_id", help="Key ID, as shown by list")
+    revoke.add_argument("--user", required=True, help="User ID")
+    revoke.set_defaults(run=_key_revoke)
+    args = parser.parse_args(argv)
+    args.run(args)
+
+
+def token_main() -> None:
+    """Generate a JWT for a user, or manage named keys (create, list, revoke)."""
+    import jwt
+
+    if len(sys.argv) > 1 and sys.argv[1] in ("create", "list", "revoke"):
+        _key_main(sys.argv[1:])
+        return
+
+    parser = argparse.ArgumentParser(
+        description="Generate an unnamed JWT for mcp-awareness, which can't be revoked. "
+        "For a named key that can be, use: mcp-awareness-token create --help "
+        "(also: list, revoke)."
+    )
+    parser.add_argument("--user", required=True, help="User ID (owner_id)")
+    parser.add_argument("--expires", default="30d", help="Expiry (e.g., 30d, 24h, 90d)")
+    args = parser.parse_args()
+
+    secret, algorithm = _jwt_settings()
 
     # Parse expiry
     duration = _parse_duration(args.expires)
@@ -248,6 +403,7 @@ def _user_export(dsn: str, args: argparse.Namespace) -> None:
     data: dict[str, Any] = {"user_id": args.user_id}
 
     with psycopg.connect(dsn, row_factory=dict_row) as conn, conn.cursor() as cur:
+        _set_owner(cur, args.user_id)
         # User record
         cur.execute(
             "SELECT id, email, canonical_email, display_name, phone, timezone, "
@@ -313,6 +469,18 @@ def _user_export(dsn: str, args: argparse.Namespace) -> None:
                     c[k] = v.isoformat()
         data["tool_calls"] = tool_calls
 
+        # Named keys (their records; the keys themselves aren't stored)
+        cur.execute(
+            "SELECT * FROM agent_keys WHERE owner_id = %s ORDER BY created",
+            (args.user_id,),
+        )
+        agent_keys = cur.fetchall()
+        for key in agent_keys:
+            for k, v in key.items():
+                if isinstance(v, datetime):
+                    key[k] = v.isoformat()
+        data["agent_keys"] = agent_keys
+
     output = json.dumps(data, indent=2, default=str)
     if args.output == "-":
         print(output)
@@ -335,6 +503,7 @@ def _user_delete(dsn: str, args: argparse.Namespace) -> None:
         sys.exit(1)
 
     with psycopg.connect(dsn) as conn, conn.cursor() as cur:
+        _set_owner(cur, args.user_id)
         # Delete cascading data first (entries cascade to embeddings)
         cur.execute("DELETE FROM reads WHERE owner_id = %s", (args.user_id,))
         reads_deleted = cur.rowcount
@@ -342,6 +511,8 @@ def _user_delete(dsn: str, args: argparse.Namespace) -> None:
         actions_deleted = cur.rowcount
         cur.execute("DELETE FROM tool_calls WHERE owner_id = %s", (args.user_id,))
         tool_calls_deleted = cur.rowcount
+        cur.execute("DELETE FROM agent_keys WHERE owner_id = %s", (args.user_id,))
+        agent_keys_deleted = cur.rowcount
         cur.execute("DELETE FROM entries WHERE owner_id = %s", (args.user_id,))
         entries_deleted = cur.rowcount
         cur.execute("DELETE FROM users WHERE id = %s", (args.user_id,))
@@ -353,7 +524,7 @@ def _user_delete(dsn: str, args: argparse.Namespace) -> None:
     print(
         f"Deleted user '{args.user_id}': "
         f"{entries_deleted} entries, {reads_deleted} reads, {actions_deleted} actions, "
-        f"{tool_calls_deleted} tool calls."
+        f"{tool_calls_deleted} tool calls, {agent_keys_deleted} named keys."
     )
 
 

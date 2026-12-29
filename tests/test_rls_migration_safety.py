@@ -288,3 +288,49 @@ class TestToolCallsMigration:
 
         command.downgrade(_alembic_config_for(migration_test_dsn), self._PREVIOUS)
         assert not self._table_exists(migration_test_dsn)
+
+
+class TestAgentKeysMigration:
+    """The agent_keys migration (#421) upgrades with RLS and downgrades cleanly."""
+
+    _REVISION = "p1k2l3m4n5o6"
+    _PREVIOUS = "o0j1k2l3m4n5"
+
+    def test_upgrade_and_downgrade(self, migration_test_dsn: str) -> None:
+        _upgrade_to(migration_test_dsn, self._REVISION)
+        with psycopg.connect(migration_test_dsn, autocommit=True) as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT relrowsecurity, relforcerowsecurity FROM pg_class "
+                "WHERE relname = 'agent_keys'"
+            )
+            assert cur.fetchone() == (True, True)
+            cur.execute("SELECT policyname FROM pg_policies WHERE tablename = 'agent_keys'")
+            assert {r[0] for r in cur.fetchall()} == {"owner_isolation", "owner_insert"}
+            _provision_rls_role(conn)
+            cur.execute(f"GRANT SELECT, INSERT ON agent_keys TO {RLS_TEST_ROLE}")
+
+        # Under a non-superuser role, alice's key is hers alone.
+        insert = (
+            "INSERT INTO agent_keys (id, owner_id, agent, kind, expires) "
+            "VALUES (%s, 'alice', 'dev', 'ai-agent', now())"
+        )
+        with psycopg.connect(migration_test_dsn) as conn, conn.cursor() as cur:
+            _set_rls_ctx(cur, "alice")
+            cur.execute(insert, ("k1",))
+        for owner, expected in (("alice", 1), ("bob", 0)):
+            with psycopg.connect(migration_test_dsn) as conn, conn.cursor() as cur:
+                _set_rls_ctx(cur, owner)
+                cur.execute("SELECT COUNT(*) FROM agent_keys")
+                assert cur.fetchone() == (expected,)
+        with (
+            psycopg.connect(migration_test_dsn) as conn,
+            conn.cursor() as cur,
+            pytest.raises(psycopg.errors.InsufficientPrivilege),
+        ):
+            _set_rls_ctx(cur, "bob")
+            cur.execute(insert, ("k2",))
+
+        command.downgrade(_alembic_config_for(migration_test_dsn), self._PREVIOUS)
+        with psycopg.connect(migration_test_dsn) as conn:
+            row = conn.execute("SELECT to_regclass('public.agent_keys')").fetchone()
+        assert row == (None,)

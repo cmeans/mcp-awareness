@@ -42,7 +42,7 @@ from mcp_awareness.postgres_store import PostgresStore
 from mcp_awareness.schema import EntryType, make_id, now_utc
 
 RLS_TEST_ROLE = "rls_test_role"
-_RLS_TABLES = ("entries", "reads", "actions", "embeddings", "tool_calls")
+_RLS_TABLES = ("entries", "reads", "actions", "embeddings", "tool_calls", "agent_keys")
 _RLS_SEQUENCES = (
     "reads_id_seq",
     "actions_id_seq",
@@ -141,6 +141,7 @@ def rls_store(pg_dsn: str, monkeypatch: pytest.MonkeyPatch) -> PostgresStore:
         cur.execute("DELETE FROM embeddings")
         cur.execute("DELETE FROM entries")
         cur.execute("DELETE FROM tool_calls")
+        cur.execute("DELETE FROM agent_keys")
 
 
 class TestRLSEntries:
@@ -1075,3 +1076,19 @@ class TestRLSToolCalls:
             "get_stats": {"list": 0, "full": 0, "other": 1}
         }
         assert rls_store.get_tool_call_counts("carol", since) == {}
+
+
+class TestRLSAgentKeys:
+    """RLS isolation tests for the agent_keys table (#421)."""
+
+    def test_key_active_for_its_owner_only(self, rls_store: PostgresStore, pg_dsn: str) -> None:
+        with psycopg.connect(pg_dsn) as conn:
+            conn.execute(
+                "INSERT INTO agent_keys (id, owner_id, agent, kind, expires) "
+                "VALUES ('k1', 'alice', 'dev', 'ai-agent', now() + interval '1 day')"
+            )
+        assert rls_store.get_active_key_agent("alice", "k1") == "dev"
+        assert rls_store.get_active_key_agent("bob", "k1") is None
+        with psycopg.connect(pg_dsn) as conn:
+            row = conn.execute("SELECT last_used IS NOT NULL FROM agent_keys").fetchone()
+        assert row == (True,)

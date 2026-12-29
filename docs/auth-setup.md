@@ -104,7 +104,29 @@ mcp-awareness-secret
 
 ### `mcp-awareness-token`
 
-Generate a self-signed JWT for a user:
+**Named keys** (recommended): one for each agent, script or service. Each opens the user's entries, and can be revoked on its own.
+
+```bash
+# Make a key. Only the key goes to stdout, so you can pipe it into a keyring.
+mcp-awareness-token create --user alice --agent dev --expires 90d
+
+# List a user's keys: ID, name, kind, state, expiry and last use
+mcp-awareness-token list --user alice
+
+# Revoke one, by its ID. It's refused from its next request on.
+mcp-awareness-token revoke <key-id> --user alice
+```
+
+| Flag for `create` | Default | Description |
+|------|---------|-------------|
+| `--user` | _(required)_ | User whose entries the key opens; must exist (`mcp-awareness-user add`) |
+| `--agent` | _(required)_ | Name: up to 64 lowercase letters, digits, `.`, `_` or `-` |
+| `--kind` | `ai-agent` | `ai-agent`, `script`, `service` or `human` |
+| `--expires` | `90d` | Lifetime (`30d`, `24h`, `90d`, etc.) |
+
+The key is shown once and isn't stored. To replace one, create a second key with the same name, switch over, then revoke the first. All three commands need `AWARENESS_DATABASE_URL`; `create` also needs `AWARENESS_JWT_SECRET`. If the database can't be reached, a request with a named key gets a 503 and can be tried again.
+
+**Unnamed tokens**, as before. They can't be listed or revoked:
 
 ```bash
 mcp-awareness-token --user alice --expires 90d

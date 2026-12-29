@@ -229,6 +229,10 @@ class _UserLookupFailed(Exception):
     """The database couldn't say which user a valid token belongs to."""
 
 
+class _KeyLookupFailed(Exception):
+    """The database couldn't say whether a named key is still active."""
+
+
 class _UnknownUser(Exception):
     """The token is valid, but belongs to no user of this server."""
 
@@ -364,6 +368,14 @@ class AuthMiddleware:
             await resp(scope, receive, send)
             return
 
+        except _KeyLookupFailed:
+            resp = JSONResponse(
+                {"error": "Can't check the key right now; try again shortly"},
+                status_code=503,
+                headers={"Retry-After": str(_USER_LOOKUP_RETRY_AFTER)},
+            )
+            await resp(scope, receive, send)
+            return
         except _UserLookupFailed:
             resp = JSONResponse(
                 {"error": "Can't look up the user right now; try again shortly"},
@@ -423,13 +435,22 @@ class AuthMiddleware:
     async def _token_valid(self, token: str) -> bool:
         """Whether a token is valid, for /<mount>/health: no user lookup, no writes.
 
-        Unlike _authenticate it never touches the store or the provider's userinfo, so
+        Unlike _authenticate it never looks up the user or the provider's userinfo, so
         it also accepts a token of someone who has no user here (they'd see only
-        counts). An OAuth check is given up after HEALTH_TIMEOUT, so a hung database
-        or provider can't hold up /health.
+        counts). A named key is looked up, so a revoked one isn't accepted. Those
+        checks are given up after HEALTH_TIMEOUT, so a hung database or provider
+        can't hold up /health.
         """
-        if self._try_self_signed(token)[0] is not None:
-            return True
+        owner_id, _, key_id = self._decode_self_signed(token)
+        if owner_id is not None:
+            if key_id is None:
+                return True
+            try:
+                error = await asyncio.wait_for(self._key_error(owner_id, key_id), HEALTH_TIMEOUT)
+            except Exception:
+                logger.debug("Key sent to /health not checked", exc_info=True)
+                return False
+            return error is None
         if self.oauth_validator is None or _is_self_signed_token(token):
             return False
         validate = self.oauth_validator.validate  # type: ignore[attr-defined]
@@ -444,11 +465,15 @@ class AuthMiddleware:
         """Validate a token: (owner_id, None) if accepted, else (None, error or None).
 
         Raises _SigningKeysUnavailable when the OAuth provider's keys can't be had,
-        _UserLookupFailed when the user can't be looked up, and _UnknownUser when the
-        token is valid but belongs to no user here.
+        _UserLookupFailed when the user can't be looked up, _KeyLookupFailed when a
+        named key can't be, and _UnknownUser when the token is valid but belongs to no
+        user here.
         """
         # Try self-signed JWT first
-        owner_id, error = self._try_self_signed(token)
+        owner_id, error, key_id = self._decode_self_signed(token)
+        if owner_id is not None and key_id is not None:
+            error = await self._key_error(owner_id, key_id)
+            return (None, error) if error else (owner_id, None)
 
         # Fall back to OAuth provider validation. A self-signed (HS*) token
         # that failed above is never an OAuth token: don't send it there, or
@@ -463,35 +488,52 @@ class AuthMiddleware:
                 error = None
         return owner_id, error
 
-    def _try_self_signed(self, token: str) -> tuple[str | None, str | None]:
-        """Validate a self-signed JWT (from mcp-awareness-token CLI).
+    async def _key_error(self, owner_id: str, key_id: str) -> str | None:
+        """Why a named key is refused, or None if it's active.
 
-        Returns (owner_id, error_message). On success error is None.
-        On failure owner_id is None and error carries the reason.
+        Raises _KeyLookupFailed when the database can't say.
+        """
+        from .server import store
+
+        if not _can_be_stored(owner_id + key_id):
+            return "Invalid token"
+        try:
+            # In a thread, so the database can't block the event loop.
+            agent = await asyncio.to_thread(store.get_active_key_agent, owner_id, key_id)
+        except Exception as exc:
+            logger.warning("Looking up a named key failed", exc_info=True)
+            raise _KeyLookupFailed from exc
+        return None if agent is not None else "Key revoked, expired or unknown"
+
+    def _decode_self_signed(self, token: str) -> tuple[str | None, str | None, str | None]:
+        """Check a self-signed JWT (from mcp-awareness-token) without the database.
+
+        Returns (owner_id, error_message, key_id). On failure owner_id is None and
+        error carries the reason. key_id is the token's ``jti``, which a named key
+        has: the caller must check that the key is still active.
         """
         if not self.jwt_secret:
-            return None, None
-        try:
-            import jwt
+            return None, None, None
+        import jwt
 
+        try:
             payload = jwt.decode(
                 token,
                 self.jwt_secret,
                 algorithms=[self.algorithm],
                 options={"verify_iat": True},
             )
-            owner_id: str | None = payload.get("sub")
-            if owner_id:
-                return owner_id, None
-            return None, "JWT missing 'sub' claim"
-        except Exception as exc:
-            import jwt as jwt_mod
-
-            if isinstance(exc, jwt_mod.ExpiredSignatureError):
-                return None, "Token expired"
-            if isinstance(exc, jwt_mod.InvalidTokenError):
-                return None, "Invalid token"
-            return None, None
+        except jwt.ExpiredSignatureError:
+            return None, "Token expired", None
+        except jwt.InvalidTokenError:
+            return None, "Invalid token", None
+        except Exception:
+            return None, None, None
+        owner_id = payload.get("sub")
+        if not owner_id:
+            return None, "JWT missing 'sub' claim", None
+        # PyJWT has already refused a jti that isn't text.
+        return owner_id, None, payload.get("jti")
 
     async def _try_oauth(self, token: str) -> str | None:
         """Validate an OAuth token against the external provider's JWKS.

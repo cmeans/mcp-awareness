@@ -1,0 +1,299 @@
+# mcp-awareness — ambient system awareness for AI agents
+# Copyright (C) 2026 Chris Means
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+"""Named, revocable keys (#421): the commands, the sign-in check and the store."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import jwt
+import psycopg
+import pytest
+
+import mcp_awareness.server as server_mod
+from mcp_awareness import middleware
+from mcp_awareness.cli import _user_delete, _user_export, token_main
+from mcp_awareness.middleware import AuthMiddleware
+from mcp_awareness.postgres_store import PostgresStore
+
+from .test_cli import _ensure_users_table
+
+_SECRET = "test-secret-for-named-keys-0123456789"
+
+
+@pytest.fixture
+def cli(
+    store: PostgresStore,
+    pg_dsn: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+):
+    """Run mcp-awareness-token with some arguments; returns (stdout, stderr)."""
+    _ensure_users_table(pg_dsn)
+    with psycopg.connect(pg_dsn) as conn:
+        for user in ("alice", "bob"):
+            conn.execute("INSERT INTO users (id) VALUES (%s) ON CONFLICT DO NOTHING", (user,))
+    monkeypatch.setenv("AWARENESS_JWT_SECRET", _SECRET)
+    monkeypatch.setenv("AWARENESS_DATABASE_URL", pg_dsn)
+    monkeypatch.setattr(server_mod, "store", store)
+
+    def run(*args: str) -> tuple[str, str]:
+        monkeypatch.setattr("sys.argv", ["mcp-awareness-token", *args])
+        capsys.readouterr()
+        token_main()
+        captured = capsys.readouterr()
+        return captured.out.strip(), captured.err
+
+    yield run
+    with psycopg.connect(pg_dsn) as conn:
+        conn.execute("DELETE FROM agent_keys")
+        conn.execute("DELETE FROM users WHERE id IN ('alice', 'bob')")
+
+
+def _key_id(token: str) -> str:
+    return str(jwt.decode(token, options={"verify_signature": False})["jti"])
+
+
+def _signed(**claims: Any) -> str:
+    now = datetime.now(UTC)
+    return jwt.encode(
+        {"sub": "alice", "iat": now, "exp": now + timedelta(hours=1), **claims},
+        _SECRET,
+        algorithm="HS256",
+    )
+
+
+async def _request(token: str, path: str = "/mcp") -> tuple[int, dict[str, Any], dict[str, Any]]:
+    """Send one request; returns status, the JSON reply and what the app saw."""
+    seen: dict[str, Any] = {}
+    sent: list[dict[str, Any]] = []
+
+    async def app(scope: Any, receive: Any, send: Any) -> None:
+        seen["owner"] = server_mod._owner_ctx.get(None)
+        seen["state"] = scope.get("state", {})
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"{}"})
+
+    async def receive() -> dict[str, Any]:
+        return {"type": "http.request", "body": b""}
+
+    async def send(message: Any) -> None:
+        sent.append(message)
+
+    scope = {
+        "type": "http",
+        "path": path,
+        "method": "POST",
+        "headers": [(b"authorization", f"Bearer {token}".encode())],
+    }
+    await AuthMiddleware(app, _SECRET, mount_path="/m")(scope, receive, send)
+    return sent[0]["status"], json.loads(sent[1]["body"]), seen
+
+
+class TestCommands:
+    def test_create_prints_only_the_key_on_stdout(self, cli: Any) -> None:
+        out, err = cli("create", "--user", "alice", "--agent", "dev")
+        claims = jwt.decode(out, _SECRET, algorithms=["HS256"])
+        assert (claims["sub"], claims["client_id"]) == ("alice", "dev")
+        assert claims["jti"] in err
+        assert out not in err
+
+    def test_list_shows_state_but_never_the_key(self, cli: Any, pg_dsn: str) -> None:
+        dev, _ = cli("create", "--user", "alice", "--agent", "dev")
+        qa, _ = cli("create", "--user", "alice", "--agent", "qa", "--kind", "script")
+        old, _ = cli("create", "--user", "alice", "--agent", "old")
+        cli("create", "--user", "bob", "--agent", "bobs")
+        cli("revoke", _key_id(qa), "--user", "alice")
+        with psycopg.connect(pg_dsn) as conn:
+            conn.execute(
+                "UPDATE agent_keys SET expires = now() - interval '1 day' WHERE id = %s",
+                (_key_id(old),),
+            )
+        out, _ = cli("list", "--user", "alice")
+        lines = {line.split()[1]: line for line in out.splitlines()}
+        assert set(lines) == {"dev", "qa", "old"}
+        assert "active" in lines["dev"] and "last-used=never" in lines["dev"]
+        assert "revoked" in lines["qa"] and "script" in lines["qa"]
+        assert "expired" in lines["old"]
+        assert dev not in out
+
+    def test_list_without_keys(self, cli: Any) -> None:
+        assert cli("list", "--user", "alice")[0] == "No keys for 'alice'."
+
+    def test_revoke_only_the_owners_key(self, cli: Any) -> None:
+        token, _ = cli("create", "--user", "alice", "--agent", "dev")
+        with pytest.raises(SystemExit):
+            cli("revoke", _key_id(token), "--user", "bob")
+        assert "active" in cli("list", "--user", "alice")[0]
+
+    def test_revoking_twice_keeps_the_first_time(self, cli: Any, pg_dsn: str) -> None:
+        token, _ = cli("create", "--user", "alice", "--agent", "dev")
+        times = []
+        for _ in range(2):
+            cli("revoke", _key_id(token), "--user", "alice")
+            with psycopg.connect(pg_dsn) as conn:
+                times.append(conn.execute("SELECT revoked FROM agent_keys").fetchone())
+        assert times[0] == times[1] != (None,)
+
+    @pytest.mark.parametrize(
+        ("args", "message"),
+        [
+            (("--user", "nobody", "--agent", "dev"), "user 'nobody' not found"),
+            (("--user", "alice", "--agent", "Dev Agent"), "--agent must be"),
+            (("--user", "alice", "--agent", "dev\n"), "--agent must be"),
+            (("--user", "alice", "--agent", "dev", "--expires", "soon"), "Invalid duration"),
+            (("--user", "alice", "--agent", "dev", "--expires", "0d"), "more than zero"),
+            (("--user", "alice", "--agent", "dev", "--expires", "9999999d"), "Error"),
+        ],
+    )
+    def test_create_refuses(
+        self, cli: Any, capsys: pytest.CaptureFixture[str], args: tuple[str, ...], message: str
+    ) -> None:
+        with pytest.raises(SystemExit) as exc:
+            cli("create", *args)
+        assert exc.value.code == 1
+        captured = capsys.readouterr()
+        assert message in captured.err
+        assert captured.out == ""
+        assert cli("list", "--user", "alice")[0] == "No keys for 'alice'."
+
+    def test_the_old_command_still_makes_an_unnamed_token(self, cli: Any) -> None:
+        out, _ = cli("--user", "alice", "--expires", "1d")
+        assert set(jwt.decode(out, _SECRET, algorithms=["HS256"])) == {"sub", "iat", "exp"}
+
+    def test_export_and_delete_include_keys(self, cli: Any, pg_dsn: str, tmp_path: Any) -> None:
+        import argparse
+
+        token, _ = cli("create", "--user", "alice", "--agent", "dev")
+        cli("create", "--user", "bob", "--agent", "bobs")
+        output = tmp_path / "alice.json"
+        _user_export(pg_dsn, argparse.Namespace(user_id="alice", output=str(output)))
+        text = output.read_text()
+        assert [k["id"] for k in json.loads(text)["agent_keys"]] == [_key_id(token)]
+        assert token not in text
+        _user_delete(pg_dsn, argparse.Namespace(user_id="alice", confirm=True))
+        with psycopg.connect(pg_dsn) as conn:
+            assert conn.execute("SELECT agent FROM agent_keys").fetchall() == [("bobs",)]
+
+
+class TestSignIn:
+    @pytest.mark.anyio
+    async def test_key_works_until_revoked(self, cli: Any) -> None:
+        token, _ = cli("create", "--user", "alice", "--agent", "dev")
+        status, _, seen = await _request(token)
+        assert (status, seen["owner"]) == (200, "alice")
+        cli("revoke", _key_id(token), "--user", "alice")
+        status, body, seen = await _request(token)
+        assert status == 401
+        assert "revoked" in body["error"]
+        assert seen == {}
+
+    @pytest.mark.anyio
+    async def test_unknown_key_refused(self, cli: Any) -> None:
+        """Signed properly, but no such key: never treated as an unnamed token."""
+        for jti in ("no-such-key", "", "nul\0", 5, None):
+            assert (await _request(_signed(jti=jti)))[0] == 401
+
+    @pytest.mark.anyio
+    async def test_key_of_another_user_refused(self, cli: Any) -> None:
+        token, _ = cli("create", "--user", "bob", "--agent", "dev")
+        assert (await _request(_signed(jti=_key_id(token))))[0] == 401
+
+    @pytest.mark.anyio
+    async def test_expiry_in_the_database_counts_too(self, cli: Any, pg_dsn: str) -> None:
+        token, _ = cli("create", "--user", "alice", "--agent", "dev")
+        with psycopg.connect(pg_dsn) as conn:
+            conn.execute("UPDATE agent_keys SET expires = now()")
+        assert (await _request(token))[0] == 401
+
+    @pytest.mark.anyio
+    async def test_unnamed_token_needs_no_lookup(
+        self, cli: Any, store: PostgresStore, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def fail(*_: Any) -> None:
+            raise AssertionError("looked up")
+
+        monkeypatch.setattr(store, "get_active_key_agent", fail)
+        assert (await _request(_signed()))[0] == 200
+
+    @pytest.mark.anyio
+    async def test_database_down_is_a_503(
+        self, cli: Any, store: PostgresStore, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def fail(*_: Any) -> None:
+            raise RuntimeError("db down")
+
+        monkeypatch.setattr(store, "get_active_key_agent", fail)
+        status, body, seen = await _request(_signed(jti="k"))
+        assert status == 503
+        assert "db down" not in body["error"]
+        assert seen == {}
+
+    @pytest.mark.anyio
+    async def test_health_details_only_for_an_active_key(self, cli: Any) -> None:
+        token, _ = cli("create", "--user", "alice", "--agent", "dev")
+        marked = [(await _request(token, "/m/health"))[2]["state"]]
+        cli("revoke", _key_id(token), "--user", "alice")
+        marked.append((await _request(token, "/m/health"))[2]["state"])
+        assert marked == [{middleware._AUTHENTICATED: True}, {}]
+
+    @pytest.mark.anyio
+    async def test_health_does_not_wait_for_a_hung_lookup(
+        self, cli: Any, store: PostgresStore, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(middleware, "HEALTH_TIMEOUT", 0.05)
+        monkeypatch.setattr(store, "get_active_key_agent", lambda *_: time.sleep(1))
+        status, _, seen = await asyncio.wait_for(_request(_signed(jti="k"), "/m/health"), 0.8)
+        assert (status, seen["state"]) == (200, {})
+
+
+class TestLastUsed:
+    def _used(self, dsn: str) -> Any:
+        with psycopg.connect(dsn) as conn:
+            row = conn.execute("SELECT last_used FROM agent_keys").fetchone()
+        assert row is not None
+        return row[0]
+
+    def test_recorded_at_most_every_five_minutes(
+        self, cli: Any, store: PostgresStore, pg_dsn: str
+    ) -> None:
+        key = _key_id(cli("create", "--user", "alice", "--agent", "dev")[0])
+        assert store.get_active_key_agent("alice", key) == "dev"
+        first = self._used(pg_dsn)
+        assert first is not None
+        store.get_active_key_agent("alice", key)
+        assert self._used(pg_dsn) == first
+        with psycopg.connect(pg_dsn) as conn:
+            conn.execute("UPDATE agent_keys SET last_used = now() - interval '6 minutes'")
+        store.get_active_key_agent("alice", key)
+        assert self._used(pg_dsn) >= first
+
+    def test_failing_to_record_does_not_refuse_the_key(
+        self, cli: Any, store: PostgresStore, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import mcp_awareness.postgres_store as ps
+
+        key = _key_id(cli("create", "--user", "alice", "--agent", "dev")[0])
+        real = ps._load_sql
+        monkeypatch.setattr(
+            ps, "_load_sql", lambda n: "SELECT 1/0" if n == "touch_agent_key" else real(n)
+        )
+        assert store.get_active_key_agent("alice", key) == "dev"
