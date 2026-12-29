@@ -1,4 +1,5 @@
 # Stable deployment — named tunnel, persistent data, published image
+# Needs Docker Compose 2.18 or newer (docker compose version).
 name: mcp-awareness
 
 services:

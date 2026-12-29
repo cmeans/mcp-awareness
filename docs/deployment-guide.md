@@ -38,7 +38,7 @@ When you're ready for a stable URL, continue to the secure deployment section be
 
 > **Platform note:** These instructions were developed on Fedora Linux. Other Linux distributions and macOS should work with minor adjustments. Windows is untested and likely requires WSL or similar.
 
-- Docker and Docker Compose. If Docker has only one CPU (`docker info --format '{{.NCPU}}'`), put `AWARENESS_PG_CPUS=1` in a `.env` file next to the Compose file, or Postgres won't start
+- Docker and Docker Compose 2.18 or newer (`docker compose version`). If Docker has only one CPU (`docker info --format '{{.NCPU}}'`), put `AWARENESS_PG_CPUS=1` in a `.env` file next to the Compose file, or Postgres won't start
 - [cloudflared](https://github.com/cloudflare/cloudflared/releases) installed
 - A [Cloudflare account](https://dash.cloudflare.com/sign-up) with a domain (for named tunnel)
 - An MCP-compatible AI client. Best results with capable models like Claude Sonnet 4.6 or Opus 4.6
