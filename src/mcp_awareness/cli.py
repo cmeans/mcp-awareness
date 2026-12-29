@@ -112,7 +112,8 @@ def _require_user(cur: Any, user_id: str) -> None:
     cur.execute("SELECT 1 FROM users WHERE id = %s AND deleted IS NULL", (user_id,))
     if cur.fetchone() is None:
         print(
-            f"Error: user '{user_id}' not found. Check the name with: mcp-awareness-user list",
+            f"Error: user '{user_id}' not found. Check the name with: mcp-awareness-user list, "
+            "or add the user with: mcp-awareness-user add",
             file=sys.stderr,
         )
         sys.exit(1)
@@ -131,17 +132,22 @@ def _run(args: argparse.Namespace) -> None:
         sys.exit(1)
 
 
-def _agent_add(args: argparse.Namespace) -> None:
-    """Register an agent, script or service."""
-    import psycopg
-
-    if not _AGENT_NAME.fullmatch(args.name):
+def _require_agent_name(name: str) -> None:
+    """Exit with an error if this can't be an agent's name."""
+    if not _AGENT_NAME.fullmatch(name):
         print(
-            "Error: a name must be 1-64 lowercase letters, digits, '.', '_' or '-', "
+            "Error: an agent's name must be 1-64 lowercase letters, digits, '.', '_' or '-', "
             "starting with a letter or digit",
             file=sys.stderr,
         )
         sys.exit(1)
+
+
+def _agent_add(args: argparse.Namespace) -> None:
+    """Register an agent, script or service."""
+    import psycopg
+
+    _require_agent_name(args.name)
     with psycopg.connect(_get_dsn()) as conn, conn.cursor() as cur:
         _require_user(cur, args.user)
         cur.execute(
@@ -228,6 +234,7 @@ def _key_create(args: argparse.Namespace) -> None:
 
     from .agent_keys import key_hash, new_key
 
+    _require_agent_name(args.agent)
     try:
         duration = _parse_duration(args.expires)
         if duration <= timedelta(0):

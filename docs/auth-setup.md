@@ -58,12 +58,14 @@ claude mcp add --transport http \
   awareness https://your-host/mcp
 ```
 
-**Claude Code** — with a named key:
+**Claude Code** — with a named key. Add the user first, if you haven't yet:
 ```bash
+mcp-awareness-user add alice
 mcp-awareness-agent add claude-code --user alice
-claude mcp add --transport http \
-  --header "Authorization: Bearer $(mcp-awareness-token create --user alice --agent claude-code)" \
-  awareness https://your-host/mcp
+key=$(mcp-awareness-token create --user alice --agent claude-code) &&
+  claude mcp add --transport http \
+    --header "Authorization: Bearer $key" \
+    awareness https://your-host/mcp
 ```
 
 ## Environment variables reference

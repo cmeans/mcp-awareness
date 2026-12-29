@@ -1110,6 +1110,9 @@ class TestRLSAgentKeys:
             return capsys.readouterr().out
 
         run(agent_main, "add", "dev", "--user", "alice")
+        run(agent_main, "disable", "dev", "--user", "alice")
+        assert "disabled" in run(agent_main, "list", "--user", "alice")
+        run(agent_main, "enable", "dev", "--user", "alice")
         assert "enabled" in run(agent_main, "list", "--user", "alice")
         run(token_main, "create", "--user", "alice", "--agent", "dev")
         listed = run(token_main, "list", "--user", "alice")

@@ -481,7 +481,10 @@ class AuthMiddleware:
         """
         if token.startswith(KEY_PREFIX):
             owner_id = await self._key_owner(token)
-            return owner_id, None if owner_id else "Key revoked, expired or unknown"
+            return (
+                owner_id,
+                None if owner_id else "Key revoked, expired or unknown, or its agent is disabled",
+            )
 
         # Try self-signed JWT first
         owner_id, error = self._try_self_signed(token)

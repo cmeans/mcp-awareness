@@ -81,6 +81,7 @@ pct exec "$CT_ID" -- bash -c "sudo -u awareness python3 -m venv /opt/mcp-awarene
 pct exec "$CT_ID" -- bash -c "sudo -u awareness /opt/mcp-awareness/scripts/holodeck/install-locked.sh /opt/mcp-awareness"
 
 echo "Creating CLI symlinks..."
+pct exec "$CT_ID" -- bash -c "ln -sf /opt/mcp-awareness/venv/bin/mcp-awareness-agent /usr/local/bin/"
 pct exec "$CT_ID" -- bash -c "ln -sf /opt/mcp-awareness/venv/bin/mcp-awareness-token /usr/local/bin/"
 pct exec "$CT_ID" -- bash -c "ln -sf /opt/mcp-awareness/venv/bin/mcp-awareness-user /usr/local/bin/"
 pct exec "$CT_ID" -- bash -c "ln -sf /opt/mcp-awareness/venv/bin/mcp-awareness-secret /usr/local/bin/"
