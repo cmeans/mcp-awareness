@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **`search` takes less time.** On one server with about 9,800 entries, the search query took about a quarter less time, with the same results. ([#569](https://github.com/cmeans/mcp-awareness/pull/569))
+
 ## [0.19.0] - 2026-12-29
 
 ### Highlights

@@ -9,6 +9,8 @@
    has picked about hnsw.ef_search candidates, so it dropped the closest entries
    and sometimes returned no rows at all (#426).  The cost usually grows with the
    number of embeddings that pass the filters.
+   Only the query vector is checked for NULL (a stored one can't be): a condition
+   on distance would make Postgres read every vector and compute its distance twice.
    The lexical branch parses the query once per language, because a tsv holds
    words stemmed in its own entry's language (#427).  queries holds one parsed
    query per language among the owner's entries, so that each can use the GIN
@@ -21,16 +23,17 @@
    Params (positional):
      1: query_vector (vector_hits distance; NULL = words only, no vector branch)
      2: model        (embedding model name)
-     3: [...filter params from {{where}}, for vector_hits]
-     4: branch_limit (rows the vector branch keeps)
-     5: query_language (regconfig for plainto_tsquery; NULL = each entry's own)
-     6: query_text     (text for plainto_tsquery)
-     7: owner_id       (languages to parse the query in)
-     8: [...filter params from {{where}}, for lexical_hits]
-     9: branch_limit (rows the lexical branch keeps)
-    10: query_vector (cosine of each hit)
-    11: model        (embedding model name)
-    12: limit
+     3: query_vector (NULL check)
+     4: [...filter params from {{where}}, for vector_hits]
+     5: branch_limit (rows the vector branch keeps)
+     6: query_language (regconfig for plainto_tsquery; NULL = each entry's own)
+     7: query_text     (text for plainto_tsquery)
+     8: owner_id       (languages to parse the query in)
+     9: [...filter params from {{where}}, for lexical_hits]
+    10: branch_limit (rows the lexical branch keeps)
+    11: query_vector (cosine of each hit)
+    12: model        (embedding model name)
+    13: limit
    Each hit carries its raw cosine, whichever branch found it; it's NULL if the
    entry has no embedding for the model.  It's rounded here, so the score a
    caller sees is the one a relevance cutoff is compared with.  best_cosine is
@@ -46,9 +49,8 @@ WITH vector_hits AS (
     SELECT e.id, (emb.embedding <=> %s::vector) + 0 AS distance
     FROM entries e
     JOIN embeddings emb ON e.id = emb.entry_id AND emb.model = %s
-    WHERE {where}
+    WHERE %s::vector IS NOT NULL AND {where}
   ) d
-  WHERE distance IS NOT NULL
   ORDER BY distance
   LIMIT %s
 ),

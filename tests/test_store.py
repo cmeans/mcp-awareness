@@ -21,7 +21,9 @@ import threading
 import time
 from datetime import UTC
 
+import psycopg
 import pytest
+from psycopg import sql
 
 from mcp_awareness.language import SIMPLE
 from mcp_awareness.postgres_store import PostgresStore
@@ -2594,6 +2596,35 @@ class TestHybridRetrieval:
         results = store.hybrid_search(TEST_OWNER, embedding=None, model="m", query_text="sensors")
         assert [(h.entry.id, h.cosine) for h in results.hits] == [(match, None)]
         assert store.hybrid_search(TEST_OWNER, embedding=None, model="m").hits == []
+
+    def _search_plan(self, store, monkeypatch, embedding):
+        """The plan of the query hybrid_search runs, as Postgres describes it."""
+        ran = []
+        execute = psycopg.Cursor.execute
+
+        def spy(cur, query, params=None, **kwargs):
+            ran.append((query, params))
+            return execute(cur, query, params, **kwargs)
+
+        with monkeypatch.context() as m:
+            m.setattr(psycopg.Cursor, "execute", spy)
+            store.hybrid_search(TEST_OWNER, embedding=embedding, model="m", query_text="sensor")
+        query, params = ran[-1]
+        with store._pool.connection() as conn, conn.cursor() as cur:
+            cur.execute(sql.SQL("EXPLAIN ") + query, params)
+            return [row["QUERY PLAN"].strip() for row in cur.fetchall()]
+
+    def test_search_computes_each_distance_once(self, store, monkeypatch):
+        """No condition uses the distance: that would compute each one a second time."""
+        self._add_at(store, "sensor", 0.9)
+        plan = self._search_plan(store, monkeypatch, self._vec(768, 0))
+        assert any("<=>" in line for line in plan)
+        assert not [line[:80] for line in plan if "Filter:" in line and "<=>" in line]
+
+    def test_words_only_search_skips_the_vectors(self, store, monkeypatch):
+        """Without a query vector, Postgres doesn't scan the stored ones for the closest."""
+        self._add_at(store, "sensor", 0.9)
+        assert "One-Time Filter: false" in self._search_plan(store, monkeypatch, None)
 
     def test_hybrid_search_returns_cosine(self, store):
         """Every hit carries its raw cosine, or None when it has no embedding."""
