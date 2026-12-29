@@ -23,7 +23,6 @@ protocol stays swappable (no jsonschema import in store.py).
 
 from __future__ import annotations
 
-import contextlib
 from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
@@ -68,8 +67,12 @@ def validate_schema_body(schema: Any) -> None:
     # Index the anchors and embedded $ids once: otherwise each lookup of one
     # goes through the whole schema again. A part written for an older draft can make
     # that fail; pointers such as "#/$defs/x" still resolve without it.
-    with contextlib.suppress(Exception):
+    try:
         registry = registry.crawl()
+    except (MemoryError, SystemError):  # says nothing about the schema
+        raise
+    except Exception:
+        pass
     _check_references(root, registry.resolver(uri))
 
 
@@ -87,6 +90,8 @@ def _check_references(resource: Resource[Any], resolver: Any) -> None:
             continue
         try:
             target = resolver.lookup(contents[keyword]).contents
+        except (MemoryError, SystemError):  # says nothing about the schema
+            raise
         except Exception:  # referencing also lets ValueError, AttributeError, ... out
             target = None
         if not isinstance(target, (dict, bool)):

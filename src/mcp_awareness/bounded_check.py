@@ -135,9 +135,9 @@ async def _run(job: bytes) -> dict[str, Any]:
             text = f"{text[:2000]}\n...\n{text[-2000:]}"
         logger.warning("A schema check ended with code %s: %s", code, text)
     if code != 0:
-        if code < 0:
-            # Stopped by a signal: how Python, or the system, reacts to running out of
-            # memory where no MemoryError can be raised.
+        if code < 0 or b"MemoryError" in log:
+            # Stopped by a signal, or out of memory again while reporting it: how Python,
+            # or the system, reacts where a MemoryError can't be raised or handled.
             raise CheckLimitError("The check was stopped, probably for needing too much memory.")
         raise RuntimeError("The check ended unexpectedly.")
     result: dict[str, Any] = json.loads(output)
@@ -182,10 +182,17 @@ def _result(job: dict[str, Any]) -> dict[str, Any]:
 
 
 def main() -> None:
+    # Imported before memory is limited: an import that runs out fails in its own ways.
+    import jsonschema.exceptions  # noqa: F401
+
+    import mcp_awareness.validation  # noqa: F401
+
     _limit_resources()
     try:
         output = json.dumps(_result(json.load(sys.stdin)))
-    except MemoryError:
+    except (MemoryError, SystemError) as e:
+        if isinstance(e, SystemError):  # C code can raise it when out of memory, or for a bug
+            traceback.print_exc()
         output = json.dumps({"limit": "The check needed too much memory."})
     except Exception as e:
         traceback.print_exc()

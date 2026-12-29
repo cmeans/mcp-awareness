@@ -175,6 +175,7 @@ async def test_a_process_that_cannot_start_can_be_retried(monkeypatch):
     [
         ("import os; os.abort()", CheckLimitError),
         ("raise SystemExit(3)", RuntimeError),
+        ("raise MemoryError", CheckLimitError),
         ("""print('{"error": "broken"}')""", RuntimeError),
         ("""print('{"limit": "too much memory"}')""", CheckLimitError),
     ],
@@ -221,6 +222,7 @@ def test_main_answers_each_kind_of_result(monkeypatch, capsys):
     ("raised", "expected"),
     [
         (MemoryError(), {"limit": "The check needed too much memory."}),
+        (SystemError(), {"limit": "The check needed too much memory."}),
         (ValueError("odd"), {"error": "odd"}),
         (ValueError(), {"error": "ValueError"}),
     ],
@@ -235,7 +237,7 @@ def test_main_reports_failures(monkeypatch, capsys, raised, expected):
     bounded_check.main()
     output, log = capsys.readouterr()
     assert json.loads(output) == expected
-    assert ("Traceback" in log) == ("error" in expected)
+    assert ("Traceback" in log) == (not isinstance(raised, MemoryError))
 
 
 @pytest.mark.anyio

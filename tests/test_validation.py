@@ -22,6 +22,7 @@ import time
 
 import jsonschema
 import pytest
+from jsonschema import Draft202012Validator
 
 from mcp_awareness.validation import (
     SchemaInUseError,
@@ -334,3 +335,16 @@ def test_many_anchors_are_checked_quickly():
     start = time.monotonic()
     validate_schema_body(schema)
     assert time.monotonic() - start < 3
+
+
+@pytest.mark.parametrize("error", [MemoryError, SystemError])
+@pytest.mark.parametrize("step", ["Registry.crawl", "Resolver.lookup"])
+def test_running_out_of_memory_is_not_an_invalid_schema(monkeypatch, step, error):
+    def fail(*args):
+        raise error
+
+    # check_schema comes first and looks up references too.
+    monkeypatch.setattr(Draft202012Validator, "check_schema", lambda schema: None)
+    monkeypatch.setattr(f"referencing._core.{step}", fail)
+    with pytest.raises(error):
+        validate_schema_body({"$ref": "#/$defs/a", "$defs": {"a": {}}})
