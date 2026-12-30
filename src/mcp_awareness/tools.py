@@ -1128,7 +1128,8 @@ async def get_stats(since: str | None = None) -> str:
     (the family) and schema_version.
     Also returns tool_calls: how often each tool was called, with calls in
     mode='list' and full calls counted separately ('other' counts tools that
-    have no mode). since: ISO 8601 timestamp to count tool calls from
+    have no mode), and callers: how many calls each agent or app made (null: not
+    known). since: ISO 8601 timestamp to count tool calls from
     (default: the last 30 days; calls are kept for 90 days).
     This tool always returns structured JSON. If you receive an unstructured
     error, the failure is in the transport or platform layer, not in awareness."""
@@ -1138,6 +1139,7 @@ async def get_stats(since: str | None = None) -> str:
     stats["tool_calls"] = {
         "since": to_iso(since_dt),
         "tools": _srv.store.get_tool_call_counts(owner_id, since_dt),
+        "callers": _srv.store.get_caller_counts(owner_id, since_dt),
     }
     return json.dumps(stats, indent=2)
 
