@@ -487,6 +487,18 @@ class Store(Protocol):
         """
         ...
 
+    def create_site_session(self, owner_id: str, token_hash: str, expires: datetime) -> None:
+        """Sign a browser in, and delete the owner's sessions that have ended."""
+        ...
+
+    def get_site_session(self, token_hash: str) -> dict[str, Any] | None:
+        """Who is signed in with a cookie (owner_id, display_name, email), or None."""
+        ...
+
+    def delete_site_session(self, token_hash: str) -> None:
+        """Sign a browser out."""
+        ...
+
     def clear(self, owner_id: str) -> None:
         """Delete all of an owner's entries and everything recorded about them."""
         ...

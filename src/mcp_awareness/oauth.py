@@ -510,8 +510,10 @@ class OAuthTokenValidator:
                 return {}
             raise UserinfoUnavailable(str(exc)) from exc
 
-    def validate(self, token: str) -> dict[str, str]:
+    def validate(self, token: str, nonce: str | None = None) -> dict[str, str]:
         """Validate an OAuth JWT and return extracted identity claims.
+
+        An ID token must also carry the *nonce* its sign-in was started with, if given.
 
         Returns:
             dict with 'owner_id' and optional 'email', 'name' keys. With 'email'
@@ -551,6 +553,9 @@ class OAuthTokenValidator:
             kwargs["options"] = {"verify_aud": False, "verify_iat": True}
 
         payload = jwt.decode(token, **kwargs)  # type: ignore[arg-type]
+
+        if nonce is not None and payload.get("nonce") != nonce:
+            raise jwt.InvalidTokenError("The token belongs to another sign-in")
 
         # Extract owner_id from configured claim
         owner_id = payload.get(self.user_claim)

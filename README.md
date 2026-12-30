@@ -247,6 +247,9 @@ See the [Auth Setup Guide](docs/auth-setup.md) for complete configuration instru
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `AWARENESS_APPROVALS` | `false` | When `true`, adds three tools with which an agent can ask the user to approve something: `request_approval`, `get_approval_requests` and `cancel_approval_request`. For development only: the page where the user approves doesn't exist yet, and the only action is a test that changes nothing. |
+| `AWARENESS_SITE_URL` | _(empty)_ | The address of the site where the user will approve requests, for example `https://my.example.com`. It needs an address of its own. Empty: no site. So far it can only sign people in: see the [Auth Setup Guide](docs/auth-setup.md#the-site-being-built). |
+| `AWARENESS_SITE_CLIENT_ID` | _(required for the site)_ | The site's client ID at your sign-in provider |
+| `AWARENESS_SITE_CLIENT_SECRET` | _(required for the site)_ | Its client secret |
 
 #### Session persistence (optional)
 

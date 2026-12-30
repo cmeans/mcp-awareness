@@ -287,7 +287,7 @@ async def _seen_by_the_app(
     store = MagicMock()
     store.get_key_owner.return_value = (OWNER, "dev")
     monkeypatch.setattr(server_mod, "store", store)
-    monkeypatch.setattr(AuthMiddleware, "_resolve_user", lambda *_: OWNER)
+    monkeypatch.setattr(AuthMiddleware, "resolve_user", lambda *_: OWNER)
     middleware = AuthMiddleware(app, _SECRET, oauth_validator=_Validator(**claims))
     scope = {
         "type": "http",

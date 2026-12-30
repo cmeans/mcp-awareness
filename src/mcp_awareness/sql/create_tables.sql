@@ -1,7 +1,7 @@
 /* name: create_tables */
 /* mode: templated */
 /* DDL for all tables: users, entries, reads, actions, embeddings, tool_calls, agents,
-   agent_keys, entry_events, approval_requests.
+   agent_keys, entry_events, approval_requests, site_sessions.
    Creates tables, indexes (B-tree, GIN, HNSW), and the pgvector extension.
    {{default_owner}} — escaped default owner ID for column DEFAULT values
    {{embedding_dimensions}} — vector dimension for the embeddings VECTOR column
@@ -256,3 +256,13 @@ CREATE TABLE IF NOT EXISTS approval_requests (
     decided_by   JSONB,
     UNIQUE (owner_id, number)
 );
+
+/* Who is signed in on the site. Of the browser's cookie, only a hash is stored. */
+CREATE TABLE IF NOT EXISTS site_sessions (
+    token_hash TEXT PRIMARY KEY,
+    owner_id   TEXT NOT NULL,
+    created    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    expires    TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_site_sessions_owner
+    ON site_sessions(owner_id);

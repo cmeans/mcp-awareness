@@ -1,0 +1,451 @@
+# mcp-awareness — ambient system awareness for AI agents
+# Copyright (C) 2026 Chris Means
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+"""The site: a person signs in with a browser, to see and approve what agents ask for.
+
+It has its own address, and only a browser sign-in made here counts: bearer tokens and
+agents' keys are never looked at. The server talks to the sign-in provider itself (OpenID
+Connect, authorization code flow). The browser gets one random cookie and never a token.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import hmac
+import json
+import logging
+import re
+import secrets
+import threading
+import urllib.parse
+import urllib.request
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from typing import Any, NamedTuple, TypeVar
+from urllib.error import HTTPError
+
+import jwt
+from starlette.requests import Request
+from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from starlette.types import ASGIApp, Receive, Scope, Send
+
+from .failed_keys import address_group
+from .helpers import safe_url_for_log
+from .oauth import OAuthTokenValidator
+from .oauth_proxy import RateLimiter, resolve_client_ip
+from .schema import now_utc
+
+logger = logging.getLogger(__name__)
+
+T = TypeVar("T")
+
+# How long a sign-in lasts. Signing in shows requests; approving one needs a code as well.
+SESSION_LIFETIME = timedelta(days=7)
+# How long someone has to finish signing in at the provider.
+_SIGN_IN_SECONDS = 600
+# ``__Host-`` makes browsers refuse these from any other address, subdomains included.
+SESSION_COOKIE = "__Host-awareness"
+SIGN_IN_COOKIE = "__Host-awareness-signin"
+
+_PROVIDER_TIMEOUT = 10
+_PROVIDER_MAX_BYTES = 1024 * 1024
+# Starting and finishing sign-ins, per address and minute.
+_SIGN_IN_RATE = 30
+
+_TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
+# A path on the site: not another address (``//host``, ``/\host``), nor a sign-in path.
+_RETURN_PATH = re.compile(r"/(?!/|site/)[!-\[\]-~]{0,500}")
+
+_HEADERS = {
+    "Cache-Control": "no-store",
+    "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+    # Not no-referrer: browsers would then send "Origin: null" with our own forms.
+    "Referrer-Policy": "same-origin",
+    "Strict-Transport-Security": "max-age=31536000",
+    "X-Content-Type-Options": "nosniff",
+}
+
+
+class _Unavailable(Exception):
+    """The sign-in provider or the database can't answer right now."""
+
+
+class _Provider(NamedTuple):
+    authorization_endpoint: str
+    token_endpoint: str
+    pkce: bool
+    names_issuer: bool
+    validator: OAuthTokenValidator
+
+
+def check_url(url: str) -> str:
+    """The site's address without a trailing slash. Raises ValueError if it can't be used."""
+    parts = urllib.parse.urlsplit(url.rstrip("/"))
+    local = parts.hostname in ("localhost", "127.0.0.1")
+    if not (parts.scheme == "https" or (parts.scheme == "http" and local)):
+        raise ValueError("AWARENESS_SITE_URL must start with https:// (or be http://localhost)")
+    if not parts.hostname or parts.path or parts.query or parts.fragment or "@" in parts.netloc:
+        raise ValueError(
+            "AWARENESS_SITE_URL must be only an address, such as https://my.example.com"
+        )
+    return f"{parts.scheme}://{_host(parts.netloc, parts.scheme)}"
+
+
+def _host(netloc: str, scheme: str) -> str:
+    return netloc.lower().removesuffix(":443" if scheme == "https" else ":80")
+
+
+def _hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _page(title: str, text: str, status: int) -> HTMLResponse:
+    """A page for when signing in goes wrong. Fixed text only."""
+    return HTMLResponse(
+        f'<!DOCTYPE html><html lang="en"><meta charset="utf-8">'
+        f'<meta name="viewport" content="width=device-width"><title>{title}</title>'
+        f'<h1>{title}</h1><p>{text}</p><p><a href="/site/signin">Sign in</a></p></html>',
+        status_code=status,
+    )
+
+
+def _failed() -> Response:
+    return _page("Sign-in didn't work", "Nothing was changed. Please try again.", 400)
+
+
+def _unavailable() -> Response:
+    return _page("Can't sign you in right now", "Please try again in a minute.", 503)
+
+
+class SiteMiddleware:
+    """Answers every request to the site's address; passes the rest on.
+
+    So the MCP endpoint isn't on the site's address, and ``/site/`` is on no other.
+    """
+
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        url: str,
+        client_id: str,
+        client_secret: str,
+        issuer: str,
+        store: Any,
+        resolve_user: Callable[[dict[str, str], str], str | None],
+        user_claim: str = "sub",
+        jwks_uri: str = "",
+        ip_headers: list[str] | None = None,
+    ) -> None:
+        self.app = app
+        self._url = check_url(url)
+        self._scheme, _, self._netloc = self._url.partition("://")
+        self._client_id = client_id
+        self._client_secret = client_secret
+        self._issuer = issuer.rstrip("/")
+        self._store = store
+        self._resolve_user = resolve_user
+        self._user_claim = user_claim
+        self._jwks_uri = jwks_uri
+        self._ip_headers = ip_headers
+        self._redirect_uri = f"{self._url}/site/callback"
+        self._sign_ins = RateLimiter(_SIGN_IN_RATE, 60)
+        self._provider: _Provider | None = None
+        self._provider_lock = threading.Lock()
+        # Threads of its own, so a slow provider can't hold up agents' requests, nor
+        # people who are already signed in.
+        self._provider_threads = ThreadPoolExecutor(4, thread_name_prefix="site-provider")
+        self._database_threads = ThreadPoolExecutor(4, thread_name_prefix="site-database")
+        self._routes = {
+            "/site/signin": ("GET", self._sign_in),
+            "/site/callback": ("GET", self._callback),
+            "/site/signout": ("POST", self._sign_out),
+            "/site/me": ("GET", self._me),
+        }
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or not self._is_site(scope):
+            await self.app(scope, receive, send)
+            return
+        response = await self._respond(Request(scope, receive))
+        response.headers.update(_HEADERS)
+        await response(scope, receive, send)
+
+    def _is_site(self, scope: Scope) -> bool:
+        host = dict(scope.get("headers", [])).get(b"host", b"").decode("latin-1")
+        return _host(host, self._scheme) == self._netloc
+
+    async def _respond(self, request: Request) -> Response:
+        route = self._routes.get(request.url.path)
+        if route is None:
+            return Response("Not Found", status_code=404)
+        method, handler = route
+        if request.method != method:
+            return Response("Method Not Allowed", status_code=405, headers={"Allow": method})
+        # Browsers send Origin with every POST. SameSite alone would let other
+        # subdomains of our domain through.
+        if method == "POST" and request.headers.get("origin") != self._url:
+            return Response("Forbidden", status_code=403)
+        return await handler(request)
+
+    async def _run(self, threads: ThreadPoolExecutor, work: Callable[..., T], *args: Any) -> T:
+        """Do blocking work in a thread. Raises _Unavailable if it fails or takes too long."""
+        try:
+            return await asyncio.wait_for(
+                asyncio.get_running_loop().run_in_executor(threads, work, *args),
+                2 * _PROVIDER_TIMEOUT,
+            )
+        except _Unavailable:
+            raise
+        except Exception as exc:
+            logger.warning("Site: %s failed", work.__name__, exc_info=True)
+            raise _Unavailable from exc
+
+    def _too_many(self, request: Request) -> Response | None:
+        address = resolve_client_ip(request.scope, ip_headers=self._ip_headers)
+        if self._sign_ins.check(address_group(address)):
+            return None
+        return _page("Too many tries", "Please wait a minute, then try again.", 429)
+
+    def _set_cookie(self, response: Response, name: str, value: str, seconds: int) -> None:
+        response.set_cookie(
+            name, value, max_age=seconds, path="/", secure=True, httponly=True, samesite="lax"
+        )
+
+    # ------------------------------------------------------------------
+    # Signing in
+    # ------------------------------------------------------------------
+
+    async def _sign_in(self, request: Request) -> Response:
+        """Send the browser to the provider, remembering this try in a cookie."""
+        if refused := self._too_many(request):
+            return refused
+        try:
+            provider = await self._run(self._provider_threads, self._find_provider)
+        except _Unavailable:
+            return _unavailable()
+        back_to = request.query_params.get("return", "/")
+        if not _RETURN_PATH.fullmatch(back_to):
+            back_to = "/"
+        state, nonce, verifier = (secrets.token_urlsafe(32) for _ in range(3))
+        query = {
+            "response_type": "code",
+            "client_id": self._client_id,
+            "redirect_uri": self._redirect_uri,
+            "scope": "openid profile email",
+            "state": state,
+            "nonce": nonce,
+        }
+        if provider.pkce:
+            digest = hashlib.sha256(verifier.encode()).digest()
+            query["code_challenge"] = base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
+            query["code_challenge_method"] = "S256"
+        separator = "&" if "?" in provider.authorization_endpoint else "?"
+        response = RedirectResponse(
+            provider.authorization_endpoint + separator + urllib.parse.urlencode(query), 303
+        )
+        path = base64.urlsafe_b64encode(back_to.encode()).rstrip(b"=").decode()
+        cookie = ".".join((state, nonce, verifier, path))
+        self._set_cookie(response, SIGN_IN_COOKIE, cookie, _SIGN_IN_SECONDS)
+        return response
+
+    async def _callback(self, request: Request) -> Response:
+        """The browser is back from the provider: find out who it is and sign it in."""
+        response = self._too_many(request) or await self._finish_sign_in(request)
+        # Each try counts once, whatever came of it.
+        self._set_cookie(response, SIGN_IN_COOKIE, "", 0)
+        return response
+
+    async def _finish_sign_in(self, request: Request) -> Response:
+        params = request.query_params
+        started = request.cookies.get(SIGN_IN_COOKIE, "").split(".")
+        if len(started) != 4 or not all(_TOKEN.fullmatch(part) for part in started[:3]):
+            return _failed()
+        state, nonce, verifier, path = started
+        # The answer has to belong to the sign-in that this browser started.
+        if not hmac.compare_digest(params.get("state", "").encode(), state.encode()):
+            return _failed()
+        code = params.get("code")
+        if not code:
+            logger.info("Site: the provider didn't sign the user in: %.100r", params.get("error"))
+            return _failed()
+        try:
+            owner_id = await self._run(
+                self._provider_threads, self._who_is, code, params.get("iss"), nonce, verifier
+            )
+            if owner_id is None:
+                return _failed()
+            if not owner_id:
+                return _page(
+                    "No user here", "You signed in, but this server has no user for you.", 403
+                )
+            token = secrets.token_urlsafe(32)
+            await self._run(
+                self._database_threads,
+                self._start_session,
+                owner_id,
+                token,
+                request.cookies.get(SESSION_COOKIE, ""),
+            )
+        except _Unavailable:
+            return _unavailable()
+        try:
+            back_to = base64.urlsafe_b64decode(path + "=" * (-len(path) % 4)).decode()
+        except ValueError:
+            back_to = "/"
+        if not _RETURN_PATH.fullmatch(back_to):
+            back_to = "/"
+        response = RedirectResponse(back_to, 303)
+        self._set_cookie(response, SESSION_COOKIE, token, int(SESSION_LIFETIME.total_seconds()))
+        return response
+
+    def _start_session(self, owner_id: str, token: str, previous: str) -> None:
+        self._store.create_site_session(owner_id, _hash(token), now_utc() + SESSION_LIFETIME)
+        if _TOKEN.fullmatch(previous):  # signing in again replaces this browser's session
+            self._store.delete_site_session(_hash(previous))
+
+    def _who_is(self, code: str, iss: str | None, nonce: str, verifier: str) -> str | None:
+        """The user a sign-in belongs to; "" if there's none here, None if it isn't valid."""
+        provider = self._find_provider()
+        # RFC 9207: the answer names its provider, so another's can't be passed off as it.
+        if (iss is None and provider.names_issuer) or (iss or self._issuer) != self._issuer:
+            logger.warning("Site: a sign-in came back from the wrong provider")
+            return None
+        tokens = self._redeem(provider, code, verifier)
+        if tokens is None:
+            return None
+        id_token, access_token = tokens
+        try:
+            claims = provider.validator.validate(id_token, nonce=nonce)
+        except jwt.PyJWKClientConnectionError as exc:
+            raise _Unavailable from exc
+        except (jwt.InvalidTokenError, jwt.PyJWKClientError):
+            logger.warning("Site: the provider's ID token isn't valid", exc_info=True)
+            return None
+        if claims.pop("client_id", self._client_id) != self._client_id:
+            logger.warning("Site: the ID token is for another application")
+            return None
+        return self._resolve_user(claims, access_token) or ""
+
+    def _redeem(self, provider: _Provider, code: str, verifier: str) -> tuple[str, str] | None:
+        """Exchange the code for (ID token, access token); None if the provider refuses it."""
+        form = {
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": self._redirect_uri,
+            "client_id": self._client_id,
+            "client_secret": self._client_secret,
+        }
+        if provider.pkce:
+            form["code_verifier"] = verifier
+        request = urllib.request.Request(
+            provider.token_endpoint,
+            data=urllib.parse.urlencode(form).encode(),
+            headers={"Accept": "application/json"},
+        )
+        try:
+            reply = _fetch_json(request)
+        except HTTPError as exc:
+            with exc:
+                body = exc.read(500)
+            if exc.code in (400, 401, 403):
+                # Says why, for example invalid_client if the secret is wrong.
+                logger.warning("Site: the provider refused the sign-in: %r", body)
+                return None
+            raise
+        id_token, access_token = reply.get("id_token"), reply.get("access_token")
+        if not isinstance(id_token, str) or not isinstance(access_token, str):
+            logger.warning("Site: the provider's reply has no ID token or access token")
+            return None
+        return id_token, access_token
+
+    def _find_provider(self) -> _Provider:
+        """The provider's addresses, asked for once, at the first sign-in that gets them."""
+        with self._provider_lock:
+            if self._provider is None:
+                config = _fetch_json(
+                    urllib.request.Request(f"{self._issuer}/.well-known/openid-configuration")
+                )
+                authorize, token = config["authorization_endpoint"], config["token_endpoint"]
+                # The client secret goes there, so never downgrade from https.
+                if self._issuer.startswith("https://"):
+                    for endpoint in (authorize, token):
+                        if not endpoint.startswith("https://"):
+                            raise ValueError(f"Not https: {safe_url_for_log(endpoint)}")
+                self._provider = _Provider(
+                    authorize,
+                    token,
+                    "S256" in (config.get("code_challenge_methods_supported") or []),
+                    config.get("authorization_response_iss_parameter_supported") is True,
+                    OAuthTokenValidator(
+                        self._issuer,
+                        audience=self._client_id,
+                        jwks_uri=self._jwks_uri or config["jwks_uri"],
+                        user_claim=self._user_claim,
+                    ),
+                )
+            return self._provider
+
+    # ------------------------------------------------------------------
+    # Signed in
+    # ------------------------------------------------------------------
+
+    async def _user(self, request: Request) -> dict[str, Any] | None:
+        """Who is signed in with this browser's cookie, or None."""
+        token = request.cookies.get(SESSION_COOKIE, "")
+        if not _TOKEN.fullmatch(token):
+            return None
+        user: dict[str, Any] | None = await self._run(
+            self._database_threads, self._store.get_site_session, _hash(token)
+        )
+        return user
+
+    async def _me(self, request: Request) -> Response:
+        try:
+            user = await self._user(request)
+        except _Unavailable:
+            return _error(503, "unavailable", "Can't check who is signed in; try again shortly")
+        if user is None:
+            return _error(401, "signed_out", "Not signed in")
+        return JSONResponse({"name": user["display_name"] or user["email"] or user["owner_id"]})
+
+    async def _sign_out(self, request: Request) -> Response:
+        """End this browser's session here. The provider's own sign-in isn't touched."""
+        token = request.cookies.get(SESSION_COOKIE, "")
+        if _TOKEN.fullmatch(token):
+            try:
+                await self._run(
+                    self._database_threads, self._store.delete_site_session, _hash(token)
+                )
+            except _Unavailable:
+                return _page("You're still signed in", "Please try signing out again.", 503)
+        response = RedirectResponse("/", 303)
+        self._set_cookie(response, SESSION_COOKIE, "", 0)
+        return response
+
+
+def _error(status: int, code: str, message: str) -> Response:
+    return JSONResponse({"error": {"code": code, "message": message}}, status_code=status)
+
+
+def _fetch_json(request: urllib.request.Request) -> dict[str, Any]:
+    with urllib.request.urlopen(request, timeout=_PROVIDER_TIMEOUT) as reply:
+        data = json.loads(reply.read(_PROVIDER_MAX_BYTES))
+    if not isinstance(data, dict):
+        raise ValueError("The provider's reply isn't a JSON object")
+    return data
