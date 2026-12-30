@@ -263,7 +263,11 @@ class SiteMiddleware:
         # people who are already signed in.
         self._provider_threads = ThreadPoolExecutor(4, thread_name_prefix="site-provider")
         self._database_threads = ThreadPoolExecutor(4, thread_name_prefix="site-database")
-        self._page = _load_page(PAGE_FOLDER)
+        try:
+            self._page = _load_page(PAGE_FOLDER)
+        except OSError:  # agents don't need the page, so the server starts without it
+            logger.warning("Site: can't read its page in %s", PAGE_FOLDER, exc_info=True)
+            self._page = {}
         if not self._page:
             logger.warning("Site: its page isn't installed (scripts/fetch-page.py gets it)")
         self._routes = {
@@ -288,6 +292,10 @@ class SiteMiddleware:
                 "/site/codes/confirm": ("POST", self._confirm_codes),
                 "/site/codes/backup": ("POST", self._new_backup_codes),
             }
+        else:
+            logger.warning(
+                "Site: AWARENESS_SITE_CODES_KEY isn't set, so nobody can set up codes or approve"
+            )
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or not self._is_site(scope):

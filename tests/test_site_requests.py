@@ -90,6 +90,7 @@ async def test_approving(
     for answer in ("approve", "decline"):
         status, reply = await _answer(browser, asked["id"], answer, backup[1])
         assert (status, reply["error"]["code"]) == (409, "not_waiting")
+        assert reply["error"]["message"] == "That request is no longer waiting."
         assert reply["error"]["request"]["state"] == "approved"
     status, reply = await _answer(browser, _ask(store)["id"], "approve", backup[0])
     assert (status, reply["error"]["code"]) == (403, "wrong_code")  # used up

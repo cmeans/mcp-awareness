@@ -270,7 +270,7 @@ Other OIDC-compliant providers (Auth0, Cloudflare Access, Keycloak, AWS Cognito)
 
 People will approve what can't be undone on a site of their own, not in a chat. There, they sign in, set up their codes, and see and answer what agents asked for. So far the only thing to approve is a test that changes nothing, so leave the site off unless you want to try it.
 
-The page itself is built by [awareness-canvas](https://github.com/cmeans/awareness-canvas) and comes with the Docker image. In a checkout, run `python scripts/fetch-page.py`, then restart the server: it gets the release named in `scripts/page.json` and checks its SHA-256. Without it, the site only says who is signed in.
+The page itself is built by [awareness-canvas](https://github.com/cmeans/awareness-canvas) and comes with the Docker image. In a checkout, run `python scripts/fetch-page.py`, then restart the server: it gets the release named in `scripts/page.json` and checks its SHA-256. Run it again after each update: it does nothing if the page is current. Without it, the site only says who is signed in.
 
 It needs an address that nothing else uses, OAuth sign-in as set up above, and an application of its own at your provider. It must be a confidential one (with a client secret), and its redirect address is `https://my.example.com/site/callback`. In WorkOS, that's a first-party OAuth application under Connect.
 
@@ -278,6 +278,7 @@ It needs an address that nothing else uses, OAuth sign-in as set up above, and a
 AWARENESS_SITE_URL=https://my.example.com
 AWARENESS_SITE_CLIENT_ID=client_...
 AWARENESS_SITE_CLIENT_SECRET=...
+AWARENESS_SITE_CODES_KEY=...    # see "Codes for approving" below
 ```
 
 - **The two addresses are separate.** The site's address answers only the site's own paths, and never the MCP endpoint. Your proxy has to pass on the original `Host` header.

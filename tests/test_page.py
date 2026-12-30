@@ -27,6 +27,7 @@ import tarfile
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
+from unittest.mock import Mock
 
 import httpx2
 import pytest
@@ -35,7 +36,7 @@ from mcp_awareness import server as server_mod
 from mcp_awareness import site as site_mod
 from mcp_awareness.postgres_store import PostgresStore
 
-from .test_site import Provider, _app
+from .test_site import Provider, _app, _finish, _start
 from .test_site import browser as browser
 from .test_site import provider as provider
 
@@ -73,7 +74,7 @@ def fetch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[..., Modu
     """The script, set to find *archive* on the web and to expect it, or *expected*."""
     script = _script()
     monkeypatch.setattr(script, "ROOT", tmp_path)
-    monkeypatch.setattr(sys, "argv", ["fetch-page.py", str(tmp_path / "page")])
+    monkeypatch.setattr(sys, "argv", ["fetch-page.py"])
     (tmp_path / "scripts").mkdir()
 
     def on_the_web(archive: bytes, expected: bytes | None = None) -> ModuleType:
@@ -99,13 +100,13 @@ def test_fetching(
 ) -> None:
     script = fetch(_archive(FILES))
     script.main()
-    assert _found(tmp_path / "page") == FILES
+    assert _found(tmp_path / "src/mcp_awareness/page") == FILES
     # Again: it's there already, so nothing is downloaded.
     monkeypatch.setattr(script, "download", lambda url: pytest.fail("downloaded again"))
     script.main()
     # A new version replaces the old one's files.
     fetch(_archive({"index.html": b"new"})).main()
-    assert _found(tmp_path / "page") == {"index.html": b"new"}
+    assert _found(tmp_path / "src/mcp_awareness/page") == {"index.html": b"new"}
 
 
 def test_an_unfinished_page_is_fetched_again(
@@ -113,9 +114,9 @@ def test_an_unfinished_page_is_fetched_again(
 ) -> None:
     script = fetch(_archive(FILES))
     script.main()
-    (tmp_path / "page/index.html").unlink()
+    (tmp_path / "src/mcp_awareness/page/index.html").unlink()
     script.main()
-    assert _found(tmp_path / "page") == FILES
+    assert _found(tmp_path / "src/mcp_awareness/page") == FILES
     # Stopped halfway through a new version: the next run doesn't take it for finished.
     script = fetch(_archive({"index.html": b"new"}))
     with monkeypatch.context() as patch, pytest.raises(OSError, match="disk full"):
@@ -125,7 +126,7 @@ def test_an_unfinished_page_is_fetched_again(
 
         patch.setattr(Path, "rename", fail)
         script.main()
-    assert not (tmp_path / "page.sha256").exists()
+    assert not (tmp_path / "src/mcp_awareness/page.sha256").exists()
 
 
 class _Reply(io.BytesIO):
@@ -187,25 +188,33 @@ def test_a_bad_archive_changes_nothing(
     fetch: Callable[..., ModuleType], tmp_path: Path, archive: bytes
 ) -> None:
     fetch(_archive(FILES)).main()
-    with pytest.raises((SystemExit, tarfile.FilterError)):
+    with pytest.raises(SystemExit):
         fetch(archive).main()
-    assert _found(tmp_path / "page") == FILES
-    assert not (tmp_path / "outside.txt").exists()
+    assert _found(tmp_path / "src/mcp_awareness/page") == FILES
+    assert not (tmp_path / "src/mcp_awareness/outside.txt").exists()
+    # What the failed try left doesn't stop the next one.
+    fetch(_archive({"index.html": b"new"})).main()
+    assert _found(tmp_path / "src/mcp_awareness/page") == {"index.html": b"new"}
 
 
 def test_another_file_than_expected(fetch: Callable[..., ModuleType], tmp_path: Path) -> None:
     with pytest.raises(SystemExit, match="isn't the file we expect"):
         fetch(_archive(FILES), expected=b"something else").main()
-    assert not (tmp_path / "page").exists()
+    assert not (tmp_path / "src/mcp_awareness/page").exists()
+
+
+@pytest.fixture
+def not_installed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(site_mod, "PAGE_FOLDER", tmp_path / "nothing")
 
 
 @pytest.fixture
 def installed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     for name, body in FILES.items():
-        file = tmp_path / "page" / name
+        file = tmp_path / "src/mcp_awareness/page" / name
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_bytes(body)
-    monkeypatch.setattr(site_mod, "PAGE_FOLDER", tmp_path / "page")
+    monkeypatch.setattr(site_mod, "PAGE_FOLDER", tmp_path / "src/mcp_awareness/page")
 
 
 @pytest.mark.anyio
@@ -215,8 +224,11 @@ async def test_serving(installed: None, browser: httpx2.AsyncClient) -> None:
     assert front.headers["content-type"] == "text/html; charset=utf-8"
     # Otherwise the Back button could bring back a page that showed backup codes.
     assert front.headers["cache-control"] == "no-store"
-    assert "script-src 'self'" in front.headers["content-security-policy"]
-    assert "unsafe" not in front.headers["content-security-policy"]
+    assert front.headers["content-security-policy"] == (
+        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "
+        "font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; "
+        "frame-ancestors 'none'"
+    )
     script = await browser.get("/assets/index-abc.js")
     assert script.content == FILES["assets/index-abc.js"]
     assert script.headers["content-type"] == "text/javascript; charset=utf-8"
@@ -242,7 +254,22 @@ def test_no_page(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     monkeypatch.setattr(server_mod, "store", store)
-    monkeypatch.setattr(site_mod, "PAGE_FOLDER", tmp_path / "page")
+    monkeypatch.setattr(site_mod, "PAGE_FOLDER", tmp_path / "src/mcp_awareness/page")
     with caplog.at_level(logging.WARNING):
         _app(provider, monkeypatch)
     assert "its page isn't installed" in caplog.text
+    assert "AWARENESS_SITE_CODES_KEY isn't set" in caplog.text
+    # A page it can't read doesn't stop the server: agents don't need it.
+    monkeypatch.setattr(site_mod, "_load_page", Mock(side_effect=PermissionError))
+    with caplog.at_level(logging.WARNING):
+        _app(provider, monkeypatch)
+    assert "can't read its page" in caplog.text
+
+
+@pytest.mark.anyio
+async def test_the_front_page_without_it(
+    not_installed: None, browser: httpx2.AsyncClient, provider: Provider
+) -> None:
+    assert "re not signed in." in (await browser.get("/")).text
+    await _finish(browser, provider, await _start(browser))
+    assert "whoever runs it can add it" in (await browser.get("/")).text

@@ -73,17 +73,24 @@ def unpack(archive: bytes, folder: Path) -> None:
                 sys.exit("fetch-page.py: the archive is too big")
             if not (item.isreg() or item.isdir()):
                 sys.exit(f"fetch-page.py: not a plain file: {item.name!r}")
-            # Refuses absolute paths and "..", and ignores the archive's owners.
-            tar.extract(item, folder, filter="data")
+            # Not tar.extract: Debian 12's Python can't make it refuse paths outside the folder.
+            target = (folder / item.name).resolve()
+            if not target.is_relative_to(folder.resolve()):
+                sys.exit(f"fetch-page.py: outside the folder: {item.name!r}")
+            if item.isdir():
+                target.mkdir(parents=True, exist_ok=True)
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            content = tar.extractfile(item)
+            assert content is not None  # only for what isn't a file
+            target.write_bytes(content.read())
     if not (folder / "index.html").is_file():
         sys.exit("fetch-page.py: the archive has no index.html at its root")
 
 
 def main() -> None:
-    options = argparse.ArgumentParser(description="Get the site's page (scripts/page.json).")
-    usual = ROOT / "src" / "mcp_awareness" / "page"
-    options.add_argument("folder", nargs="?", type=Path, default=usual, help="where to put it")
-    folder: Path = options.parse_args().folder
+    argparse.ArgumentParser(description="Get the site's page (scripts/page.json).").parse_args()
+    folder = ROOT / "src" / "mcp_awareness" / "page"
     wanted = json.loads((ROOT / "scripts" / "page.json").read_text())
     # Beside the folder, not in it: everything in the folder is served.
     mark = folder.with_name(folder.name + ".sha256")

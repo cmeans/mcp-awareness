@@ -58,5 +58,6 @@ SYNC=("${VENV}/bin/uv" sync --locked --no-dev --group build --quiet)
 # Agents don't need it, so without it the server still gets installed and started.
 if ! "${VENV}/bin/python" scripts/fetch-page.py; then
     echo "  WARNING: couldn't get the site's page; the site keeps the one it has, if any." >&2
-    echo "  To try again: run scripts/fetch-page.py in ${APP_DIR}, then restart the server." >&2
+    echo "  To try again, as root (a page root owns couldn't be updated later):" >&2
+    echo "  sudo -u $(id -un) ${VENV}/bin/python ${APP_DIR}/scripts/fetch-page.py && systemctl restart mcp-awareness" >&2
 fi
