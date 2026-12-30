@@ -387,6 +387,24 @@ What agents asked the user to approve, and the answers. Being built: nothing use
 
 RLS: enabled and forced. A user's rows can be read and deleted (for deleting a user), added only as `waiting`, and changed only while `state` is `waiting`: an answer is final.
 
+## Table: `site_sessions`
+
+Who is signed in on the site, one row per browser. Used only if `AWARENESS_SITE_URL` is set. A row is deleted when the user signs out, when they sign in again in the same browser, or at one of their sign-ins after it expired. `mcp-awareness-user export` includes a user's rows without the hash; `delete` deletes them.
+
+| Column | Type | Nullable | Description |
+|--------|------|----------|-------------|
+| `token_hash` | TEXT | No | Primary key. SHA-256 hash of the browser's cookie. The cookie itself isn't stored. |
+| `owner_id` | TEXT | No | Who is signed in. |
+| `created` | TIMESTAMPTZ | No | When they signed in. Default: `now()`. |
+| `expires` | TIMESTAMPTZ | No | When the sign-in ends: 7 days later. |
+
+| Index | Columns | Type | Purpose |
+|-------|---------|------|---------|
+| `site_sessions_pkey` | `token_hash` | B-tree (unique) | The check on each request |
+| `idx_site_sessions_owner` | `owner_id` | B-tree | Deleting a user's expired sessions |
+
+RLS: enabled and forced. A user's rows can be read, added and deleted, never changed. A request can also read or delete the one row whose hash it presents, because the server has to find a session before it knows whose it is.
+
 ## Table: `embeddings`
 
 Stores vector embeddings for semantic search. One embedding per entry per model.

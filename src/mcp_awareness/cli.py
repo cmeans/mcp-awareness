@@ -635,6 +635,15 @@ def _user_export(dsn: str, args: argparse.Namespace) -> None:
                     request[k] = v.isoformat()
         data["approval_requests"] = approval_requests
 
+        # Sign-ins on the site (the cookies themselves aren't stored)
+        cur.execute(
+            "SELECT created, expires FROM site_sessions WHERE owner_id = %s ORDER BY created",
+            (args.user_id,),
+        )
+        data["site_sessions"] = [
+            {k: v.isoformat() for k, v in session.items()} for session in cur.fetchall()
+        ]
+
     output = json.dumps(data, indent=2, default=str)
     if args.output == "-":
         print(output)
@@ -674,6 +683,7 @@ def _user_delete(dsn: str, args: argparse.Namespace) -> None:
         # After the entries: deleting those adds rows.
         cur.execute("DELETE FROM entry_events WHERE owner_id = %s", (args.user_id,))
         cur.execute("DELETE FROM approval_requests WHERE owner_id = %s", (args.user_id,))
+        cur.execute("DELETE FROM site_sessions WHERE owner_id = %s", (args.user_id,))
         cur.execute("DELETE FROM users WHERE id = %s", (args.user_id,))
         user_deleted = cur.rowcount
 

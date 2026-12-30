@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import os
 import uuid
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse, urlunparse
@@ -53,6 +54,7 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
+from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
 from mcp_awareness.postgres_store import PostgresStore
@@ -526,6 +528,105 @@ class TestApprovalRequestsMigration:
                         " WHERE table_name = 'approval_requests' ORDER BY ordinal_position",
                         "SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint"
                         " WHERE conrelid = 'approval_requests'::regclass ORDER BY 1",
+                    )
+                ]
+
+        assert shape(migration_test_dsn) == shape(pg_dsn)
+
+
+class TestSiteSessionsMigration:
+    """The site_sessions migration."""
+
+    _REVISION = "s4n5o6p7q8r9"
+    _PREVIOUS = "r3m4n5o6p7q8"
+
+    @staticmethod
+    def _check_store(dsn: str) -> None:
+        """The server's queries work in a role that RLS applies to, and leave nothing open."""
+        with psycopg.connect(dsn) as conn:
+            conn.execute(f"GRANT SELECT ON users TO {RLS_TEST_ROLE}")
+            conn.execute("INSERT INTO users (id, display_name) VALUES ('alice', 'Alice')")
+        role_dsn = psycopg.conninfo.make_conninfo(dsn, options=f"-c role={RLS_TEST_ROLE}")
+        with ConnectionPool(
+            role_dsn, min_size=1, max_size=1, kwargs={"row_factory": dict_row}
+        ) as pool:
+            store = object.__new__(PostgresStore)  # Only its queries: no table setup.
+            store._pool = pool
+            expires = datetime.now(UTC) + timedelta(days=1)
+            store.create_site_session("alice", "h3", expires)
+            store.create_site_session("alice", "h4", expires)
+            assert store.get_site_session("other") is None
+            assert store.get_site_session("h3") == {
+                "owner_id": "alice",
+                "display_name": "Alice",
+                "email": None,
+            }
+            with pool.connection() as conn:
+                assert conn.execute("SELECT * FROM site_sessions").fetchall() == []
+            store.delete_site_session("h3")
+            assert store.get_site_session("h3") is None
+            assert store.get_site_session("h4") is not None
+
+    def test_upgrade_and_downgrade(self, migration_test_dsn: str) -> None:
+        dsn = migration_test_dsn
+        _upgrade_to(dsn, self._REVISION)
+        with psycopg.connect(dsn, autocommit=True) as conn, conn.cursor() as cur:
+            _provision_rls_role(conn)
+            # UPDATE too: a missing policy, not a missing grant, has to refuse it.
+            cur.execute(f"GRANT SELECT, INSERT, UPDATE, DELETE ON site_sessions TO {RLS_TEST_ROLE}")
+            cur.execute(
+                "SELECT relrowsecurity, relforcerowsecurity FROM pg_class "
+                "WHERE relname = 'site_sessions'"
+            )
+            assert cur.fetchone() == (True, True)
+
+        def run(query: str, owner: str = "", cookie: str = "") -> int:
+            with psycopg.connect(dsn) as conn, conn.cursor() as cur:
+                _set_rls_ctx(cur, owner)
+                cur.execute("SELECT set_config('app.session_hash', %s, true)", (cookie,))
+                cur.execute(query)
+                return cur.rowcount
+
+        insert = (
+            "INSERT INTO site_sessions (token_hash, owner_id, expires) "
+            "VALUES ('h1', 'alice', now() + interval '1 day'),"
+            " ('h2', 'alice', now() + interval '1 day')"
+        )
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            run(insert, "bob")
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            run(insert, cookie="h1")
+        assert run(insert, "alice") == 2
+        see = "SELECT owner_id FROM site_sessions"
+        assert [run(see, "alice"), run(see, "bob"), run(see)] == [2, 0, 0]
+        assert [run(see, cookie="h1"), run(see, cookie="other")] == [1, 0]
+        change = "UPDATE site_sessions SET expires = now() + interval '9 days'"
+        assert [run(change, "alice"), run(change, cookie="h1")] == [0, 0]
+        delete = "DELETE FROM site_sessions"
+        assert [run(delete, "bob"), run(delete), run(delete, cookie="h1")] == [0, 0, 1]
+        assert run(delete, "alice") == 1
+        self._check_store(dsn)
+
+        command.downgrade(_alembic_config_for(dsn), self._PREVIOUS)
+        with psycopg.connect(dsn) as conn, conn.cursor() as cur:
+            cur.execute("SELECT to_regclass('public.site_sessions')")
+            assert cur.fetchone() == (None,)
+
+    def test_same_as_a_new_database(self, migration_test_dsn: str, pg_dsn: str) -> None:
+        """create_tables.sql and the migration make the same table."""
+        _upgrade_to(migration_test_dsn, self._REVISION)
+        PostgresStore(pg_dsn)
+
+        def shape(dsn: str) -> list[object]:
+            with psycopg.connect(dsn) as conn:
+                return [
+                    conn.execute(query).fetchall()
+                    for query in (
+                        "SELECT column_name, data_type, is_nullable, column_default"
+                        " FROM information_schema.columns"
+                        " WHERE table_name = 'site_sessions' ORDER BY ordinal_position",
+                        "SELECT indexdef FROM pg_indexes"
+                        " WHERE tablename = 'site_sessions' ORDER BY 1",
                     )
                 ]
 

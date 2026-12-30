@@ -37,6 +37,7 @@ import time
 from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 from mcp import MCPError
 from mcp.server.lowlevel.helper_types import ReadResourceContents
@@ -128,6 +129,11 @@ OAUTH_PROXY_IP_HEADERS = [
 
 # Approval requests: being built, so off unless turned on
 APPROVALS = os.environ.get("AWARENESS_APPROVALS", "false").lower() == "true"
+
+# The site where the user approves them: being built, so off unless its address is set
+SITE_URL = os.environ.get("AWARENESS_SITE_URL", "")
+SITE_CLIENT_ID = os.environ.get("AWARENESS_SITE_CLIENT_ID", "")
+SITE_CLIENT_SECRET = os.environ.get("AWARENESS_SITE_CLIENT_SECRET", "")
 
 # Embedding provider — optional, configured via env vars
 EMBEDDING_PROVIDER = os.environ.get("AWARENESS_EMBEDDING_PROVIDER", "")
@@ -1182,6 +1188,36 @@ def _wrap_with_oauth_proxy(app: Any) -> Any:
     return app
 
 
+def _wrap_with_site(app: Any, auth: Any) -> Any:
+    """Serve the site on its own address, if one is set. *auth* finds the user."""
+    if not SITE_URL:
+        return app
+    if not (AUTH_REQUIRED and OAUTH_ISSUER and SITE_CLIENT_ID and SITE_CLIENT_SECRET):
+        raise ValueError(
+            "AWARENESS_SITE_URL also needs AWARENESS_AUTH_REQUIRED=true, AWARENESS_OAUTH_ISSUER,"
+            " AWARENESS_SITE_CLIENT_ID and AWARENESS_SITE_CLIENT_SECRET"
+        )
+    from mcp_awareness.site import SiteMiddleware, check_url
+
+    if PUBLIC_URL and urlsplit(check_url(SITE_URL)).hostname == urlsplit(PUBLIC_URL).hostname:
+        raise ValueError(
+            "AWARENESS_SITE_URL needs an address of its own, not AWARENESS_PUBLIC_URL's"
+        )
+    logger.info("Site: enabled at %s", check_url(SITE_URL))
+    return SiteMiddleware(
+        app,
+        url=SITE_URL,
+        client_id=SITE_CLIENT_ID,
+        client_secret=SITE_CLIENT_SECRET,
+        issuer=OAUTH_ISSUER,
+        store=store,
+        resolve_user=auth.resolve_user,
+        user_claim=OAUTH_USER_CLAIM,
+        jwks_uri=OAUTH_JWKS_URI,
+        ip_headers=OAUTH_PROXY_IP_HEADERS,
+    )
+
+
 def _wrap_with_session_registry(app: Any) -> Any:
     """Wrap an ASGI app with SessionRegistryMiddleware if configured.
 
@@ -1248,8 +1284,8 @@ def _run() -> None:
                 mount_path=MOUNT_PATH,
             )
 
-        app = _wrap_with_auth(app)
-        app = _wrap_with_oauth_proxy(app)
+        auth = _wrap_with_auth(app)
+        app = _wrap_with_site(_wrap_with_oauth_proxy(auth), auth)
 
         from starlette.middleware.gzip import GZipMiddleware
 
@@ -1283,8 +1319,8 @@ def _run() -> None:
                 mount_path=MOUNT_PATH,
             )
 
-        health_app = _wrap_with_auth(health_app)
-        health_app = _wrap_with_oauth_proxy(health_app)
+        auth = _wrap_with_auth(health_app)
+        health_app = _wrap_with_site(_wrap_with_oauth_proxy(auth), auth)
 
         from starlette.middleware.gzip import GZipMiddleware
 

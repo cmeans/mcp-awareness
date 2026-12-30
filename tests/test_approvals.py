@@ -108,7 +108,7 @@ class TestTools:
         _ask(store)
         assert (await _error(server_mod.request_approval("test")))["code"] == "too_many_requests"
         # Another user isn't held up, and an answered request makes room.
-        _ask(store, "someone-else")
+        assert _ask(store, "someone-else")["number"] == 1  # counted per user
         store.clear("someone-else")
         store.decide_approval_request(TEST_OWNER, first["id"], "declined")
         assert json.loads(await server_mod.request_approval("test"))["number"] == 3

@@ -861,7 +861,7 @@ class TestAuthMiddleware:
         def forbidden(*args: Any, **kwargs: Any) -> Any:
             raise AssertionError("the health path looked up the user")
 
-        monkeypatch.setattr(AuthMiddleware, "_resolve_user", forbidden)
+        monkeypatch.setattr(AuthMiddleware, "resolve_user", forbidden)
         validator = MagicMock()
         validator.validate.return_value = {"owner_id": "alice"}
         validator.fetch_userinfo.side_effect = forbidden

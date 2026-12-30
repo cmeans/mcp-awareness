@@ -1866,6 +1866,27 @@ class PostgresStore:
                 approvals.ACTIONS[row["action"]].run(cur, owner_id)
             return row
 
+    def create_site_session(self, owner_id: str, token_hash: str, expires: datetime) -> None:
+        """Sign a browser in, and delete the owner's sessions that have ended."""
+        with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+            self._set_rls_context(cur, owner_id)
+            cur.execute(_load_sql("delete_expired_site_sessions"), (owner_id,))
+            cur.execute(_load_sql("insert_site_session"), (token_hash, owner_id, expires))
+
+    def get_site_session(self, token_hash: str) -> dict[str, Any] | None:
+        """Who is signed in with a cookie (owner_id, display_name, email), or None."""
+        with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+            # The owner isn't known yet: this shows only the row with this hash.
+            cur.execute("SELECT set_config('app.session_hash', %s, true)", (token_hash,))
+            cur.execute(_load_sql("site_session_user"), (token_hash,))
+            return cur.fetchone()
+
+    def delete_site_session(self, token_hash: str) -> None:
+        """Sign a browser out."""
+        with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+            cur.execute("SELECT set_config('app.session_hash', %s, true)", (token_hash,))
+            cur.execute(_load_sql("delete_site_session"), (token_hash,))
+
     def clear(self, owner_id: str) -> None:
         with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             self._set_rls_context(cur, owner_id)
@@ -1876,3 +1897,4 @@ class PostgresStore:
             cur.execute(_load_sql("clear_entries"), (owner_id,))
             cur.execute(_load_sql("clear_entry_events"), (owner_id,))
             cur.execute(_load_sql("clear_approval_requests"), (owner_id,))
+            cur.execute(_load_sql("clear_site_sessions"), (owner_id,))

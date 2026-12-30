@@ -2009,7 +2009,7 @@ class TestDualAuth:
             oauth_validator=mock_oauth,
             auto_provision=False,
         )
-        app._resolve_user = lambda claims, token: claims["owner_id"]  # type: ignore[method-assign]
+        app.resolve_user = lambda claims, token: claims["owner_id"]  # type: ignore[method-assign]
 
         scope = {
             "type": "http",

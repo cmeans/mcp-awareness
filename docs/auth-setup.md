@@ -220,6 +220,23 @@ Requires `AWARENESS_DATABASE_URL` environment variable.
 
 Other OIDC-compliant providers (Auth0, Cloudflare Access, Keycloak, AWS Cognito) work the same way: set `AWARENESS_OAUTH_ISSUER` to your provider's issuer URL. If yours doesn't say whether emails are verified, see [Resolution order](#resolution-order).
 
+## The site (being built)
+
+People will approve what can't be undone on a site of their own, not in a chat. So far the site can only sign them in, and it has no page yet. Leave it off unless you're developing it.
+
+It needs an address that nothing else uses, OAuth sign-in as set up above, and an application of its own at your provider. It must be a confidential one (with a client secret), and its redirect address is `https://my.example.com/site/callback`. In WorkOS, that's a first-party OAuth application under Connect.
+
+```bash
+AWARENESS_SITE_URL=https://my.example.com
+AWARENESS_SITE_CLIENT_ID=client_...
+AWARENESS_SITE_CLIENT_SECRET=...
+```
+
+- **The two addresses are separate.** The site's address answers only the site's own paths, and never the MCP endpoint. Your proxy has to pass on the original `Host` header.
+- **Tokens and agents' keys don't work on the site.** Only signing in there with a browser does. The browser gets a random cookie, never a token, and stays signed in for 7 days.
+- **You're the same user there as in your chat apps**: the site finds users as described under [Resolution order](#resolution-order). If you changed `AWARENESS_OAUTH_USER_CLAIM`, the provider has to put that claim in ID tokens too. The provider also has to use the same issuer, and the same user ID (`sub`), for both applications.
+- **Signing out** ends the site's sign-in, not the one at your provider.
+
 ## User provisioning
 
 ### Pre-provision via CLI (recommended for early access)

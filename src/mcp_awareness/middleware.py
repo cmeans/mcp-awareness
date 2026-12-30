@@ -680,7 +680,7 @@ class AuthMiddleware:
         owner_id = claims["owner_id"]
         # In a thread, so the database and the provider can't block the event loop.
         try:
-            resolved_id = await asyncio.to_thread(self._resolve_user, claims, token)
+            resolved_id = await asyncio.to_thread(self.resolve_user, claims, token)
         except Exception as exc:
             logger.warning("User resolution failed for owner_id=%r", owner_id, exc_info=True)
             raise _UserLookupFailed from exc
@@ -692,7 +692,7 @@ class AuthMiddleware:
             caller.current.set(caller.Caller(client[:_MAX_CLIENT_ID], "oauth-client"))
         return resolved_id
 
-    def _resolve_user(self, claims: dict[str, str], token: str) -> str | None:
+    def resolve_user(self, claims: dict[str, str], token: str) -> str | None:
         """Find the user a valid OAuth token belongs to, linking or creating it as needed.
 
         1. The user this sign-in (issuer + subject) is linked to
