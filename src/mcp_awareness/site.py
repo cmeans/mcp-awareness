@@ -46,7 +46,7 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from . import caller
+from . import approvals, caller
 from .codes import LOCKED_FOR, MAX_WRONG, Codes, Refused
 from .failed_keys import address_group
 from .helpers import safe_url_for_log
@@ -71,6 +71,8 @@ SIGN_IN_COOKIE = "__Host-awareness-signin"
 
 _BODY_MAX_BYTES = 1000
 _BODY_SECONDS = 10
+_NUMBER = re.compile(r"[0-9]{1,6}")
+_MAX_LISTED = 100
 
 _PROVIDER_TIMEOUT = 10
 _PROVIDER_MAX_BYTES = 1024 * 1024
@@ -81,6 +83,10 @@ _TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 _ADDRESS = re.compile(r"(https|http)://([a-z0-9-]+(?:\.[a-z0-9-]+)*)(?::([0-9]{1,5}))?")
 # A path on the site: not another address (``//host``, ``/\host``), nor a sign-in path.
 _RETURN_PATH = re.compile(r"/(?!/|site/)[!-\[\]-~]{0,500}")
+
+_REQUEST_PATH = re.compile(r"/site/requests/([0-9A-Za-z-]{1,64})(?:/(approve|decline))?")
+# How an answer given here is recorded (the page shows it as "You, on this site").
+_HERE = caller.Caller("site", "site")
 
 _HEADERS = {
     "Cache-Control": "no-store",
@@ -216,6 +222,12 @@ class SiteMiddleware:
             "/site/signout": ("POST", self._sign_out),
             "/site/me": ("GET", self._me),
         }
+        self._request_routes = {
+            None: ("GET", self._one_request),
+            "approve": ("POST", self._approve),
+            "decline": ("POST", self._decline),
+        }
+        self._routes["/site/requests"] = ("GET", self._requests)
         self._codes: Codes | None = None
         if codes_key:
             # Authenticator apps show the address, so two servers' codes aren't mixed up.
@@ -240,6 +252,9 @@ class SiteMiddleware:
 
     async def _respond(self, request: Request) -> Response:
         route = self._routes.get(request.url.path)
+        if one := _REQUEST_PATH.fullmatch(request.url.path):
+            request.state.request_id = one[1]
+            route = self._request_routes[one[2]]
         if route is None:
             return Response("Not Found", status_code=404)
         method, handler = route
@@ -533,7 +548,7 @@ class SiteMiddleware:
         except _Unavailable:
             return _error(503, "unavailable", "Can't check who is signed in; try again shortly")
         if user is None:
-            return _error(401, "signed_out", "Not signed in")
+            return _signed_out()
         shown: dict[str, Any] = {"name": _name(user)}
         if self._codes:
             try:
@@ -596,11 +611,10 @@ class SiteMiddleware:
         try:
             user = await self._user(request)
             if user is None:
-                return _error(401, "signed_out", "Not signed in")
-            try:
-                code = await asyncio.wait_for(_typed_code(request), _BODY_SECONDS)
-            except (ClientDisconnect, TimeoutError):
-                return _error(400, "bad_request", "The request didn't arrive whole")
+                return _signed_out()
+            code = await _typed_code(request)
+            if code is None:
+                return _cut_off()
             now = now_utc()
             checked = user["authenticated"]
             if fresh and (checked is None or checked < now - _FRESH):
@@ -613,15 +627,120 @@ class SiteMiddleware:
                 lambda row: change(row, *typed, now),
             )
         except _Unavailable:
-            return _error(503, "unavailable", "Can't do that right now; try again shortly")
+            return _cant_now()
         if isinstance(result, Refused):
-            just_locked = result.until == now + LOCKED_FOR
-            tell = f"Someone signed in as them typed {MAX_WRONG} wrong codes" if just_locked else ""
+            return await self._refuse(result, user, now)
         if tell:
             # The answer can hold codes that are shown only once, so it's sent regardless.
             with contextlib.suppress(_Unavailable):
                 await self._run(self._database_threads, self._tell, user["owner_id"], tell)
-        return _refusal(result) if isinstance(result, Refused) else JSONResponse(result)
+        return JSONResponse(result)
+
+    async def _refuse(self, refused: Refused, user: dict[str, Any], now: datetime) -> Response:
+        """The reply for a code that wasn't accepted. The fifth in a row is reported too."""
+        if refused.until == now + LOCKED_FOR:
+            tell = f"Someone signed in as them typed {MAX_WRONG} wrong codes"
+            with contextlib.suppress(_Unavailable):
+                await self._run(self._database_threads, self._tell, user["owner_id"], tell)
+        return _refusal(refused)
+
+    # ------------------------------------------------------------------
+    # Requests
+    # ------------------------------------------------------------------
+
+    async def _requests(self, request: Request) -> Response:
+        """What's waiting for the user, or what isn't any more, newest first."""
+        params = request.query_params
+        state, limit, offset = params.get("state"), params.get("limit"), params.get("offset")
+        if state not in ("waiting", "answered") or not all(
+            _NUMBER.fullmatch(number or "0") for number in (limit, offset)
+        ):
+            return _error(
+                400, "bad_request", "state must be waiting or answered; limit and offset, numbers"
+            )
+        count = min(int(limit or 10), _MAX_LISTED)
+        try:
+            user = await self._user(request)
+            if user is None:
+                return _signed_out()
+            rows = await self._run(
+                self._database_threads,
+                self._store.get_approval_requests,
+                user["owner_id"],
+                None,
+                count + 1,
+                int(offset or 0),
+                state == "waiting",
+            )
+        except _Unavailable:
+            return _cant_now()
+        entries = [approvals.describe(row) for row in rows[:count]]
+        return JSONResponse({"entries": entries, "has_more": len(rows) > count})
+
+    async def _one_request(self, request: Request) -> Response:
+        try:
+            user = await self._user(request)
+            if user is None:
+                return _signed_out()
+            row = await self._find_request(user, request.state.request_id)
+        except _Unavailable:
+            return _cant_now()
+        return _not_found() if row is None else JSONResponse(approvals.describe(row))
+
+    async def _find_request(self, user: dict[str, Any], request_id: str) -> dict[str, Any] | None:
+        rows: list[dict[str, Any]] = await self._run(
+            self._database_threads, self._store.get_approval_requests, user["owner_id"], request_id
+        )
+        return rows[0] if rows else None
+
+    async def _approve(self, request: Request) -> Response:
+        """Do what a request asks for, if the code is right."""
+        try:
+            user = await self._user(request)
+            if user is None:
+                return _signed_out()
+            if self._codes is None:
+                return _refusal(Refused("codes_not_set_up"))
+            code = await _typed_code(request)
+            if code is None:
+                return _cut_off()
+            codes, now = self._codes, now_utc()
+            refused, row = await self._run(
+                self._database_threads,
+                _as_the_user,
+                self._store.approve_request,
+                user["owner_id"],
+                request.state.request_id,
+                lambda codes_row: codes.check(codes_row, code, now),
+            )
+        except _Unavailable:
+            return _cant_now()
+        if refused is None:
+            return JSONResponse(approvals.describe(row))
+        if refused.code == "not_waiting":
+            return _not_waiting(row)
+        return await self._refuse(refused, user, now)
+
+    async def _decline(self, request: Request) -> Response:
+        """Say no. That takes no code: it changes nothing."""
+        try:
+            user = await self._user(request)
+            if user is None:
+                return _signed_out()
+            row = await self._run(
+                self._database_threads,
+                _as_the_user,
+                self._store.decide_approval_request,
+                user["owner_id"],
+                request.state.request_id,
+                "declined",
+            )
+            if row is not None:
+                return JSONResponse(approvals.describe(row))
+            row = await self._find_request(user, request.state.request_id)
+        except _Unavailable:
+            return _cant_now()
+        return _not_found() if row is None else _not_waiting(row)
 
     def _tell(self, owner_id: str, what: str) -> None:
         """Put a notice in the user's next briefing, in case it wasn't them."""
@@ -647,19 +766,56 @@ class SiteMiddleware:
             self._store.add(owner_id, notice)
 
 
-async def _typed_code(request: Request) -> str:
-    """The code in a JSON body; "" if there's none, or it isn't one."""
-    body = b""
-    async for part in request.stream():
-        body += part
-        if len(body) > _BODY_MAX_BYTES:
-            return ""
+def _as_the_user(work: Callable[..., T], *args: Any) -> T:
+    """Record what *work* does as done by the user, on the site."""
+    with caller.acting_as(_HERE):
+        return work(*args)
+
+
+async def _typed_code(request: Request) -> str | None:
+    """The code in a JSON body; "" if there's none, None if the body didn't arrive whole."""
+    try:
+        body = await asyncio.wait_for(_read_body(request), _BODY_SECONDS)
+    except (ClientDisconnect, TimeoutError):
+        return None
     try:
         data = json.loads(body)
     except (ValueError, RecursionError):
         return ""
     code = data.get("code") if isinstance(data, dict) else None
     return code if isinstance(code, str) else ""
+
+
+async def _read_body(request: Request) -> bytes:
+    """The body, or nothing if it's too long to be ours."""
+    body = b""
+    async for part in request.stream():
+        body += part
+        if len(body) > _BODY_MAX_BYTES:
+            return b""
+    return body
+
+
+def _signed_out() -> Response:
+    return _error(401, "signed_out", "Not signed in")
+
+
+def _cut_off() -> Response:
+    return _error(400, "bad_request", "The request didn't arrive whole")
+
+
+def _cant_now() -> Response:
+    return _error(503, "unavailable", "Can't answer right now; it may still have gone through")
+
+
+def _not_found() -> Response:
+    return _error(404, "not_found", "There's no such request.")
+
+
+def _not_waiting(row: dict[str, Any]) -> Response:
+    return _error(
+        409, "not_waiting", "That request isn't waiting any more.", request=approvals.describe(row)
+    )
 
 
 def _name(user: dict[str, Any]) -> str:
@@ -681,6 +837,10 @@ def _refusal(refused: Refused) -> Response:
             "codes_unreadable",
             "This server can't read your codes any more. Whoever runs it has to reset them.",
         )
+    if refused.code == "not_found":
+        return _not_found()
+    if refused.code == "action_failed":
+        return _error(500, "action_failed", "That didn't work. Nothing was changed.")
     if refused.code == "code_needed":
         return _error(409, "code_needed", "Codes are already set up, so this needs one.")
     if refused.code == "setup_ended":
