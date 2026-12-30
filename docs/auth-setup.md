@@ -68,6 +68,8 @@ key=$(mcp-awareness-token create --user alice --agent claude-code) &&
     awareness https://your-host/mcp
 ```
 
+That writes the key into Claude Code's settings file. To keep it in your computer's password store instead, or to give each of your agents its own key, use [`mcp-awareness-key`](#mcp-awareness-key).
+
 ## Environment variables reference
 
 ### Authentication
@@ -175,6 +177,33 @@ mcp-awareness-token --user alice --expires 90d
 | `--expires` | `30d` | Token lifetime (`30d`, `24h`, `90d`, etc.) |
 
 Requires `AWARENESS_JWT_SECRET` environment variable.
+
+### `mcp-awareness-key`
+
+Keeps an agent's named key in your computer's password store: Keychain on macOS, Credential Manager on Windows, or Secret Service (GNOME Keyring, KWallet) on Linux. It runs where the agent runs and needs no database.
+
+```bash
+# Install it on that computer
+uv tool install "mcp-awareness-server[keys] @ git+https://github.com/cmeans/mcp-awareness"
+
+# Store a key: paste it when asked (it isn't shown), or pipe it in
+mcp-awareness-key save --agent dev-website --server https://your-host/mcp
+
+# Take it out again. It still works until you revoke it on the server.
+mcp-awareness-key remove --agent dev-website --server https://your-host/mcp
+```
+
+A key is stored for one agent at one server, and is never given out for another address.
+
+**Claude Code** asks for the key each time it connects:
+
+```bash
+claude mcp add-json --scope user awareness '{"type": "http", "url": "https://your-host/mcp", "headersHelper": "mcp-awareness-key headers --agent dev-website"}'
+```
+
+If you run several agents, set a variable such as `AGENT_ID` when you start each one, and use `--agent $AGENT_ID` there (`%AGENT_ID%` on Windows). With no key stored for an agent, Claude Code connects without one, and the server refuses it or asks you to sign in.
+
+Any program that runs as you can read the password store. Separate keys tell agents apart, and let you revoke one; they don't keep one agent from using another's.
 
 ### `mcp-awareness-user`
 

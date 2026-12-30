@@ -30,6 +30,38 @@ permissions:
   contents: read
 
 jobs:
+  # mcp-awareness-key with the real password stores: Keychain and Credential Manager.
+  password-store:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      # The uv version comes from the Dockerfile, so CI, the image and the
+      # holodeck deploy use the same uv.
+      - name: Read the uv version
+        id: uv-version
+        run: echo "version=$(scripts/uv-version.sh)" >> "$GITHUB_OUTPUT"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ steps.uv-version.outputs.version }}
+          python-version: "3.12"
+          activate-environment: true
+      - name: Install dependencies
+        run: uv sync --locked --extra dev
+      - name: Store, use and remove a key
+        env:
+          TEST_REAL_KEYRING: "1"
+        run: python -m pytest tests/test_key_store.py --noconftest -v
+
   lint:
     runs-on: ubuntu-latest
     steps:

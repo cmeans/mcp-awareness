@@ -378,7 +378,7 @@ If you believe you've found a security issue in `mcp-awareness`, please do **not
 - **One-line demo install** — `curl | bash` sets up Awareness + Postgres + Cloudflare quick tunnel with pre-loaded demo data and a `getting-started` prompt that personalizes your instance
 - **Published Docker images** — `ghcr.io/cmeans/mcp-awareness` (GHCR) and Docker Hub, auto-built on release tags
 - **Optional embedding provider** — add `AWARENESS_EMBEDDING_PROVIDER=ollama` and `docker compose --profile embeddings up -d` to enable the vector branch of hybrid search. FTS works without it
-- **CLI tools** — `mcp-awareness-user` (user management), `mcp-awareness-agent` (register the agents, scripts and services that act for a user), `mcp-awareness-token` (named, revocable keys for them; JWT generation), `mcp-awareness-secret` (signing secret generation), `mcp-awareness-register-schema` (seed `_system`-owned schemas at deploy time)
+- **CLI tools** — `mcp-awareness-user` (user management), `mcp-awareness-agent` (register the agents, scripts and services that act for a user), `mcp-awareness-key` (keep a key in the password store of the agent's own computer), `mcp-awareness-token` (named, revocable keys for them; JWT generation), `mcp-awareness-secret` (signing secret generation), `mcp-awareness-register-schema` (seed `_system`-owned schemas at deploy time)
 
 ### Knowledge store
 - `remember`, `learn_pattern`, `add_context`, `set_preference` with filtered retrieval
