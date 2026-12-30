@@ -6875,6 +6875,8 @@ class TestReplySize:
         await server_mod.delete_entry(entry_id=first["id"])
         found["get_deleted"] = await server_mod.get_deleted()
         assert "old one" in await server_mod.get_deleted(include_history="true")
+        with pytest.raises(ToolError, match="include_history"):  # get_knowledge's third value
+            await server_mod.get_deleted(include_history="only")
         await server_mod.restore_entry(entry_id=first["id"])
         for name, reply in found.items():
             expected = asked["id"] if name == "get_intentions" else first["id"]
@@ -6904,6 +6906,7 @@ class TestReplySize:
 
     @pytest.mark.parametrize(
         "char",
+        "\u115f\u1160\u17b4\uffa0\U0001bca0\U0001d173\U0001d17a"
         "\x7f\x85\x9b\x9f\xad\u061c\u180e\u200b\u200e\u200f\u2028\u2029\u202a\u202e\u2060\u2066"
         "\u2069\u206f\u3164\ufeff\ufff9\ufffb\ud800\udfff\U000e0001\U000e0041\U000e0100\U000e01ef",
     )

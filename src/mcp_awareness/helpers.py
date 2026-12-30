@@ -282,10 +282,12 @@ def _suggest(value: str, valid_values: set[str] | list[str]) -> str | None:
 # Sent as \uXXXX even so. Some clients end a line at U+0085, U+2028 or U+2029, and lone
 # surrogates can't be sent at all. The rest are control characters, or invisible, or change the
 # direction of the text, so they could hide something from a reader. Left as they are, because
-# ordinary text and emoji need them: U+200C, U+200D and U+FE00 to U+FE0F.
+# ordinary text and emoji can need them: U+034F, U+180B to U+180D, U+180F, U+200C, U+200D and
+# U+FE00 to U+FE0F.
 _ESCAPED = re.compile(
-    "[\x7f-\x9f\xad\u061c\u180e\u200b\u200e\u200f\u2028-\u202e\u2060-\u206f\u3164\ufeff"
-    "\ufff9-\ufffb\ud800-\udfff\U000e0000-\U000e0fff]"
+    "[\x7f-\x9f\xad\u061c\u115f\u1160\u17b4\u17b5\u180e\u200b\u200e\u200f\u2028-\u202e"
+    "\u2060-\u206f\u3164\ufeff\uffa0\ufff9-\ufffb\ud800-\udfff"
+    "\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0000-\U000e0fff]"
 )
 _SURROGATE = re.compile("[\ud800-\udfff]")
 

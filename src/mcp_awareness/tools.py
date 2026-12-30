@@ -1427,8 +1427,11 @@ async def get_deleted(
     Trashed entries auto-purge after 30 days.
     since: ISO 8601 timestamp — only return entries deleted after this time.
     mode: omit for full entries, 'list' for metadata only.
-    include_history: 'true' to include each entry's change history in full entries.
+    include_history: 'true' to include each entry's change history in full entries;
+        omit or 'false' to leave it out.
     Use limit/offset for pagination."""
+    if include_history is not None:
+        _validate_enum(include_history, "include_history", {"true", "false"})
     pv = _validate_pagination(limit, offset)
     if isinstance(pv, str):
         _error_response(
