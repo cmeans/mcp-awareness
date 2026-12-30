@@ -27,6 +27,8 @@ permissions:
 
 jobs:
   gitleaks:
+    # Meant to be a required check on main. If you rename it, change main's ruleset
+    # too, or every PR waits for a check that never reports.
     name: gitleaks
     runs-on: ubuntu-latest
     steps:
