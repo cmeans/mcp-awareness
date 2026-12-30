@@ -33,6 +33,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from mcp_awareness import approvals, caller
 from mcp_awareness import server as server_mod
+from mcp_awareness.codes import Refused
 from mcp_awareness.postgres_store import PostgresStore
 
 from .conftest import TEST_OWNER
@@ -187,8 +188,8 @@ class TestAnswers:
 
         monkeypatch.setitem(approvals.ACTIONS, "test", approvals.Action("t", "d", write_then_fail))
         request = _ask(store)
-        with pytest.raises(RuntimeError):
-            _approve(store, TEST_OWNER, request["id"])
+        refused, _ = store.approve_request(TEST_OWNER, request["id"], lambda codes: None)
+        assert refused == Refused("action_failed")
         assert store.get_approval_requests(TEST_OWNER)[0]["state"] == "waiting"
         with store._pool.connection() as conn:
             assert conn.execute("SELECT id FROM agents WHERE id = 'a'").fetchone() is None
@@ -246,6 +247,5 @@ def test_unclassified_is_destructive(store: PostgresStore) -> None:
     request = _ask(store, action="from-a-newer-server")
     shown = approvals.describe(request)
     assert (shown["title"], shown["destructive"]) == ("Unknown action", True)
-    with pytest.raises(KeyError):
-        _approve(store, TEST_OWNER, request["id"])
+    assert _approve(store, TEST_OWNER, request["id"]) is None
     assert store.get_approval_requests(TEST_OWNER)[0]["state"] == "waiting"
