@@ -30,6 +30,7 @@ import hmac
 import html
 import json
 import logging
+import os
 import re
 import secrets
 import time
@@ -195,13 +196,23 @@ def hide_sign_in_answers(record: logging.LogRecord) -> bool:
 
 
 def _load_page(folder: Path) -> dict[str, tuple[bytes, dict[str, str]]]:
-    """The page's files, by path on the site, each with its headers. Empty without a page."""
-    if not (folder / "index.html").is_file():
+    """The page's files, by path on the site, each with its headers. Empty without a page.
+
+    Raises OSError for a page it can't read all of. Path.is_file and rglob would hide that.
+    """
+
+    def fail(error: OSError) -> None:
+        raise error
+
+    try:
+        os.scandir(folder).close()
+    except FileNotFoundError:
+        return {}
+    found = [Path(at, name) for at, _, names in os.walk(folder, onerror=fail) for name in names]
+    if folder / "index.html" not in found:
         return {}
     files = {}
-    for file in sorted(folder.rglob("*")):
-        if not file.is_file():
-            continue
+    for file in sorted(found):
         path = "/" + file.relative_to(folder).as_posix()
         headers = {
             "Content-Type": _FILE_TYPES.get(file.suffix, "application/octet-stream"),

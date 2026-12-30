@@ -18,16 +18,18 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import importlib.util
 import io
 import json
 import logging
+import os
 import sys
 import tarfile
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
-from unittest.mock import Mock
+from typing import Any
 
 import httpx2
 import pytest
@@ -44,6 +46,8 @@ ROOT = Path(__file__).parent.parent
 FILES = {
     "index.html": b"<!doctype html><title>The page</title>",
     "assets/index-abc.js": b"let a = 1",
+    "assets/mark.svg": b"<svg/>",
+    "assets/outfit.woff2": b"font",
     "licenses/outfit.txt": b"OFL",
     "site/me": b"not the API",
 }
@@ -98,7 +102,7 @@ def _found(folder: Path) -> dict[str, bytes]:
 def test_fetching(
     fetch: Callable[..., ModuleType], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    script = fetch(_archive(FILES))
+    script = fetch(_archive(FILES, _odd("assets", tarfile.DIRTYPE)))  # real ones list folders
     script.main()
     assert _found(tmp_path / "src/mcp_awareness/page") == FILES
     # Again: it's there already, so nothing is downloaded.
@@ -142,16 +146,17 @@ class _Reply(io.BytesIO):
         (b"1234", 0, -1, "can't download .*: it took too long"),
         (b"12345", 0, 120, "too big"),
         (OSError("no network"), 0, 120, "can't download .*: no network"),
+        (http.client.IncompleteRead(b""), 0, 120, "can't download .*: IncompleteRead"),
     ],
-    ids=["cut-off", "slow", "too-big", "no-network"],
+    ids=["cut-off", "slow", "too-big", "no-network", "broken-reply"],
 )
 def test_a_failed_download(
-    monkeypatch: pytest.MonkeyPatch, body: bytes | OSError, missing: int, seconds: int, says: str
+    monkeypatch: pytest.MonkeyPatch, body: bytes | Exception, missing: int, seconds: int, says: str
 ) -> None:
     script = _script()
 
     def urlopen(url: str, timeout: int) -> _Reply:
-        if isinstance(body, OSError):
+        if isinstance(body, Exception):
             raise body
         reply = _Reply(body)
         reply.length = missing
@@ -233,6 +238,8 @@ async def test_serving(installed: None, browser: httpx2.AsyncClient) -> None:
     assert script.content == FILES["assets/index-abc.js"]
     assert script.headers["content-type"] == "text/javascript; charset=utf-8"
     assert "immutable" in script.headers["cache-control"]
+    for name, kind in (("mark.svg", "image/svg+xml"), ("outfit.woff2", "font/woff2")):
+        assert (await browser.get(f"/assets/{name}")).headers["content-type"].startswith(kind)
     assert script.headers["x-content-type-options"] == "nosniff"
     assert (await browser.head("/assets/index-abc.js")).status_code == 200
     assert (await browser.post("/assets/index-abc.js")).status_code == 405
@@ -260,7 +267,16 @@ def test_no_page(
     assert "its page isn't installed" in caplog.text
     assert "AWARENESS_SITE_CODES_KEY isn't set" in caplog.text
     # A page it can't read doesn't stop the server: agents don't need it.
-    monkeypatch.setattr(site_mod, "_load_page", Mock(side_effect=PermissionError))
+    folder = tmp_path / "src/mcp_awareness/page"
+    (folder / "assets").mkdir(parents=True)
+    (folder / "index.html").touch()
+    walk = os.walk
+
+    def refused(top: Path, onerror: Callable[[OSError], None]) -> Any:
+        yield from walk(top)
+        onerror(PermissionError("assets"))  # as os.walk does for a folder it can't open
+
+    monkeypatch.setattr(site_mod.os, "walk", refused)
     caplog.clear()
     with caplog.at_level(logging.WARNING):
         _app(provider, monkeypatch)
