@@ -26,8 +26,10 @@ permissions:
   contents: read
 
 jobs:
-  scan:
-    name: scan
+  semgrep:
+    # Meant to be a required check on main. If you rename it, change main's ruleset
+    # too, or every PR waits for a check that never reports.
+    name: semgrep
     runs-on: ubuntu-latest
     # The semgrep container ships the CLI + required runtime; no extra
     # install step needed. Using a pinned tag rather than :latest so a
