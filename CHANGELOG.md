@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- The server side of the site, which is off by default, can set up an authenticator app and ten backup codes for a person, to approve requests with later. There's no page for it yet. It needs the new `AWARENESS_SITE_CODES_KEY`; `mcp-awareness-user reset-codes` helps someone who lost theirs. Run `mcp-awareness-migrate` when upgrading. ([#600](https://github.com/cmeans/mcp-awareness/pull/600))
 - `mcp-awareness-key` keeps an agent's key in your computer's password store (macOS, Windows or Linux) and hands it to Claude Code when it connects, so no key is written in a settings file. Install it with `mcp-awareness-server[keys]`; see [the guide](https://github.com/cmeans/mcp-awareness/blob/main/docs/auth-setup.md#mcp-awareness-key). ([#602](https://github.com/cmeans/mcp-awareness/pull/602))
 
 ### Maintenance

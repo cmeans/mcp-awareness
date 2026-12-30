@@ -134,6 +134,7 @@ APPROVALS = os.environ.get("AWARENESS_APPROVALS", "false").lower() == "true"
 SITE_URL = os.environ.get("AWARENESS_SITE_URL", "")
 SITE_CLIENT_ID = os.environ.get("AWARENESS_SITE_CLIENT_ID", "")
 SITE_CLIENT_SECRET = os.environ.get("AWARENESS_SITE_CLIENT_SECRET", "")
+SITE_CODES_KEY = os.environ.get("AWARENESS_SITE_CODES_KEY", "")
 
 # Embedding provider — optional, configured via env vars
 EMBEDDING_PROVIDER = os.environ.get("AWARENESS_EMBEDDING_PROVIDER", "")
@@ -1216,6 +1217,7 @@ def _wrap_with_site(app: Any, auth: Any) -> Any:
         user_claim=OAUTH_USER_CLAIM,
         jwks_uri=OAUTH_JWKS_URI,
         ip_headers=OAUTH_PROXY_IP_HEADERS,
+        codes_key=SITE_CODES_KEY,
     )
 
 

@@ -101,6 +101,7 @@ src/mcp_awareness/
 ├── caller.py          # Who is making the request, for recording who changed an entry
 ├── approvals.py       # What the user can be asked to approve; no tool may approve
 ├── site.py            # The site for people: its own address, browser sign-in (OpenID Connect), session cookie
+├── codes.py           # One-time codes for approving on the site: authenticator app and backup codes
 ├── key_store.py       # mcp-awareness-key: an agent's key in its computer's password store (no database)
 ├── failed_keys.py     # Slows down an address that keeps sending named keys that don't work
 ├── oauth.py           # OAuth 2.1 resource server — JWKS-based token validation for external providers
@@ -137,7 +138,7 @@ src/mcp_awareness/
 - Multi-tenant: `owner_id` column on all data tables, threaded via `contextvars.ContextVar` from auth middleware through store/collator. Default owner from `AWARENESS_DEFAULT_OWNER` or `getpass.getuser()`
 - JWT auth: opt-in via `AWARENESS_AUTH_REQUIRED=true`. `AuthMiddleware` validates Bearer tokens, extracts `sub` claim. Named keys (`awareness_…`) are random, stored only as a SHA-256 hash in `agent_keys`, and looked up on every request. Each belongs to a registered agent (`agents`), which is disabled, never deleted. Dual auth: self-signed JWTs (HS256) + OAuth provider tokens (RS256 via JWKS). Postgres RLS policies as defense-in-depth
 - OAuth 2.1 resource server: provider-agnostic JWKS validation (WorkOS, Auth0, Cloudflare Access, Keycloak). `/.well-known/oauth-protected-resource` serves RFC 9728 metadata. User identity resolved via OAuth lookup → email linking → auto-provisioning
-- CLI tools: `mcp-awareness-user` (add/list/set-password/export/delete), `mcp-awareness-agent` (add/list/disable/enable registered agents), `mcp-awareness-token` (create/list/revoke named keys; unnamed JWTs), `mcp-awareness-key` (keep a key in the password store of the agent's computer), `mcp-awareness-secret` (signing secret), `mcp-awareness-migrate` (Alembic migrations). All registered as console_scripts in pyproject.toml
+- CLI tools: `mcp-awareness-user` (add/list/set-password/reset-codes/export/delete), `mcp-awareness-agent` (add/list/disable/enable registered agents), `mcp-awareness-token` (create/list/revoke named keys; unnamed JWTs), `mcp-awareness-key` (keep a key in the password store of the agent's computer), `mcp-awareness-secret` (signing secret), `mcp-awareness-migrate` (Alembic migrations). All registered as console_scripts in pyproject.toml
 
 ## Deployment
 

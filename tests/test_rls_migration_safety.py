@@ -540,33 +540,6 @@ class TestSiteSessionsMigration:
     _REVISION = "s4n5o6p7q8r9"
     _PREVIOUS = "r3m4n5o6p7q8"
 
-    @staticmethod
-    def _check_store(dsn: str) -> None:
-        """The server's queries work in a role that RLS applies to, and leave nothing open."""
-        with psycopg.connect(dsn) as conn:
-            conn.execute(f"GRANT SELECT ON users TO {RLS_TEST_ROLE}")
-            conn.execute("INSERT INTO users (id, display_name) VALUES ('alice', 'Alice')")
-        role_dsn = psycopg.conninfo.make_conninfo(dsn, options=f"-c role={RLS_TEST_ROLE}")
-        with ConnectionPool(
-            role_dsn, min_size=1, max_size=1, kwargs={"row_factory": dict_row}
-        ) as pool:
-            store = object.__new__(PostgresStore)  # Only its queries: no table setup.
-            store._pool = pool
-            expires = datetime.now(UTC) + timedelta(days=1)
-            store.create_site_session("alice", "h3", expires)
-            store.create_site_session("alice", "h4", expires)
-            assert store.get_site_session("other") is None
-            assert store.get_site_session("h3") == {
-                "owner_id": "alice",
-                "display_name": "Alice",
-                "email": None,
-            }
-            with pool.connection() as conn:
-                assert conn.execute("SELECT * FROM site_sessions").fetchall() == []
-            store.delete_site_session("h3")
-            assert store.get_site_session("h3") is None
-            assert store.get_site_session("h4") is not None
-
     def test_upgrade_and_downgrade(self, migration_test_dsn: str) -> None:
         dsn = migration_test_dsn
         _upgrade_to(dsn, self._REVISION)
@@ -605,11 +578,84 @@ class TestSiteSessionsMigration:
         delete = "DELETE FROM site_sessions"
         assert [run(delete, "bob"), run(delete), run(delete, cookie="h1")] == [0, 0, 1]
         assert run(delete, "alice") == 1
-        self._check_store(dsn)
 
         command.downgrade(_alembic_config_for(dsn), self._PREVIOUS)
         with psycopg.connect(dsn) as conn, conn.cursor() as cur:
             cur.execute("SELECT to_regclass('public.site_sessions')")
+            assert cur.fetchone() == (None,)
+
+
+class TestOneTimeCodesMigration:
+    """The one_time_codes migration."""
+
+    _REVISION = "t5o6p7q8r9s0"
+    _PREVIOUS = "s4n5o6p7q8r9"
+
+    @staticmethod
+    def _check_store(dsn: str) -> None:
+        """The server's queries work in a role that RLS applies to, and leave nothing open."""
+        with psycopg.connect(dsn) as conn:
+            conn.execute(f"GRANT SELECT ON users TO {RLS_TEST_ROLE}")
+            conn.execute("INSERT INTO users (id, display_name) VALUES ('alice', 'Alice')")
+        role_dsn = psycopg.conninfo.make_conninfo(dsn, options=f"-c role={RLS_TEST_ROLE}")
+        with ConnectionPool(
+            role_dsn, min_size=1, max_size=1, kwargs={"row_factory": dict_row}
+        ) as pool:
+            store = object.__new__(PostgresStore)  # Only its queries: no table setup.
+            store._pool = pool
+            expires = datetime.now(UTC) + timedelta(days=1)
+            store.create_site_session("alice", "h3", expires, expires)
+            store.create_site_session("alice", "h4", expires, None)
+            assert store.get_site_session("other") is None
+            assert store.get_site_session("h3") == {
+                "owner_id": "alice",
+                "display_name": "Alice",
+                "email": None,
+                "authenticated": expires,
+            }
+            with pool.connection() as conn:
+                assert conn.execute("SELECT * FROM site_sessions").fetchall() == []
+            store.change_codes("alice", lambda row: row.update(secret="s", backup_codes=["b"]))
+            assert store.get_codes_state("alice")["codes_set_up"] is True
+            assert store.get_codes_state("bob")["codes_set_up"] is False
+            store.delete_site_session("h3")
+            assert store.get_site_session("h3") is None
+            assert store.get_site_session("h4") is not None
+
+    def test_upgrade_and_downgrade(self, migration_test_dsn: str) -> None:
+        dsn = migration_test_dsn
+        _upgrade_to(dsn, self._REVISION)
+        with psycopg.connect(dsn, autocommit=True) as conn, conn.cursor() as cur:
+            _provision_rls_role(conn)
+            for table in ("site_sessions", "one_time_codes"):
+                cur.execute(f"GRANT SELECT, INSERT, UPDATE, DELETE ON {table} TO {RLS_TEST_ROLE}")
+            cur.execute(
+                "SELECT relrowsecurity, relforcerowsecurity FROM pg_class "
+                "WHERE relname = 'one_time_codes'"
+            )
+            assert cur.fetchone() == (True, True)
+
+        def run(query: str, owner: str = "") -> int:
+            with psycopg.connect(dsn) as conn, conn.cursor() as cur:
+                _set_rls_ctx(cur, owner)
+                cur.execute(query)
+                return cur.rowcount
+
+        insert = "INSERT INTO one_time_codes (owner_id) VALUES ('carol')"
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            run(insert, "bob")
+        assert run(insert, "carol") == 1
+        for query in (
+            "SELECT 1 FROM one_time_codes",
+            "UPDATE one_time_codes SET wrong_tries = 0",
+            "DELETE FROM one_time_codes",
+        ):
+            assert [run(query, "bob"), run(query), run(query, "carol")] == [0, 0, 1]
+        self._check_store(dsn)
+
+        command.downgrade(_alembic_config_for(dsn), self._PREVIOUS)
+        with psycopg.connect(dsn) as conn, conn.cursor() as cur:
+            cur.execute("SELECT to_regclass('public.one_time_codes')")
             assert cur.fetchone() == (None,)
 
     def test_same_as_a_new_database(self, migration_test_dsn: str, pg_dsn: str) -> None:
@@ -622,11 +668,12 @@ class TestSiteSessionsMigration:
                 return [
                     conn.execute(query).fetchall()
                     for query in (
-                        "SELECT column_name, data_type, is_nullable, column_default"
+                        "SELECT table_name, column_name, data_type, is_nullable, column_default"
                         " FROM information_schema.columns"
-                        " WHERE table_name = 'site_sessions' ORDER BY ordinal_position",
+                        " WHERE table_name IN ('site_sessions', 'one_time_codes')"
+                        " ORDER BY table_name, ordinal_position",
                         "SELECT indexdef FROM pg_indexes"
-                        " WHERE tablename = 'site_sessions' ORDER BY 1",
+                        " WHERE tablename IN ('site_sessions', 'one_time_codes') ORDER BY 1",
                     )
                 ]
 

@@ -644,6 +644,13 @@ def _user_export(dsn: str, args: argparse.Namespace) -> None:
             {k: v.isoformat() for k, v in session.items()} for session in cur.fetchall()
         ]
 
+        # Whether codes for approving are set up (never what makes them)
+        cur.execute(
+            "SELECT 1 FROM one_time_codes WHERE owner_id = %s AND secret IS NOT NULL",
+            (args.user_id,),
+        )
+        data["codes_set_up"] = cur.fetchone() is not None
+
     output = json.dumps(data, indent=2, default=str)
     if args.output == "-":
         print(output)
@@ -667,6 +674,8 @@ def _user_delete(dsn: str, args: argparse.Namespace) -> None:
 
     with psycopg.connect(dsn) as conn, conn.cursor() as cur:
         _set_owner(cur, args.user_id)
+        # Codes first: approving a request locks them before anything else.
+        cur.execute("DELETE FROM one_time_codes WHERE owner_id = %s", (args.user_id,))
         # Delete cascading data first (entries cascade to embeddings)
         cur.execute("DELETE FROM reads WHERE owner_id = %s", (args.user_id,))
         reads_deleted = cur.rowcount
@@ -695,6 +704,25 @@ def _user_delete(dsn: str, args: argparse.Namespace) -> None:
         f"{entries_deleted} entries, {reads_deleted} reads, {actions_deleted} actions, "
         f"{tool_calls_deleted} tool calls, {agents_deleted} agents, "
         f"{agent_keys_deleted} named keys."
+    )
+
+
+def _user_reset_codes(dsn: str, args: argparse.Namespace) -> None:
+    """Remove a user's codes for approving, and sign them out of the site."""
+    import psycopg
+
+    with psycopg.connect(dsn) as conn, conn.cursor() as cur:
+        _require_user(cur, args.user_id)
+        cur.execute(
+            "DELETE FROM one_time_codes WHERE owner_id = %s RETURNING secret IS NOT NULL",
+            (args.user_id,),
+        )
+        row = cur.fetchone()
+        cur.execute("DELETE FROM site_sessions WHERE owner_id = %s", (args.user_id,))
+    done = "Removed the codes of" if row and row[0] else "No codes were set up for"
+    print(
+        f"{done} '{args.user_id}'. They're signed out of the site,"
+        " and can set up new codes after signing in again."
     )
 
 
@@ -728,6 +756,13 @@ def user_main() -> None:
     dl.add_argument("user_id", help="User ID")
     dl.add_argument("--confirm", action="store_true", help="Confirm deletion")
 
+    # reset-codes
+    rc = sub.add_parser(
+        "reset-codes",
+        help="Remove a user's codes for approving on the site (check first that it's them)",
+    )
+    rc.add_argument("user_id", help="User ID")
+
     args = parser.parse_args()
 
     dsn = _get_dsn()
@@ -742,3 +777,5 @@ def user_main() -> None:
         _user_export(dsn, args)
     elif args.command == "delete":
         _user_delete(dsn, args)
+    elif args.command == "reset-codes":
+        _user_reset_codes(dsn, args)
