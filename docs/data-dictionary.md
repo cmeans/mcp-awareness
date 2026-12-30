@@ -352,6 +352,7 @@ One row per change to an entry: who did what, and when. Triggers on `entries` ad
 |---------|---------|
 | `key` | The registered agent whose named key was used |
 | `oauth-client` | The app that signed the user in, as the OAuth provider names it. Agents that share one sign-in look the same |
+| `site` | The user, on the site. `id` is `site` |
 | `server` | `mcp-awareness`: the server did it by itself, such as firing an intention that is due |
 
 A caller with an unnamed token, or on a server without sign-in, isn't known.

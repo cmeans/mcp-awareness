@@ -32,7 +32,8 @@ import os
 import threading
 import time
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal, TypeVar
@@ -43,6 +44,7 @@ from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
 from . import approvals, caller
+from .codes import Refused
 from .language import SIMPLE
 from .schema import Entry, EntryType, ensure_dt, ensure_dt_optional, make_id, now_utc, to_iso
 from .store import SearchHit, SearchResults
@@ -1841,33 +1843,74 @@ class PostgresStore:
             return cur.fetchone()
 
     def get_approval_requests(
-        self, owner_id: str, request_id: str | None = None, limit: int = 10, offset: int = 0
+        self,
+        owner_id: str,
+        request_id: str | None = None,
+        limit: int = 10,
+        offset: int = 0,
+        waiting: bool | None = None,
     ) -> list[dict[str, Any]]:
-        """An owner's approval requests, newest first; only one if request_id is given."""
+        """An owner's approval requests, newest first; only one if request_id is given,
+        and only those still waiting, or no longer waiting, if *waiting* is."""
         with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             self._set_rls_context(cur, owner_id)
             cur.execute(
                 _load_sql("get_approval_requests"),
-                (owner_id, request_id, request_id, limit, offset),
+                (owner_id, request_id, request_id, waiting, waiting, limit, offset),
             )
             return cur.fetchall()
 
     def decide_approval_request(
-        self, owner_id: str, request_id: str, state: Literal["approved", "declined", "canceled"]
+        self, owner_id: str, request_id: str, state: Literal["declined", "canceled"]
     ) -> dict[str, Any] | None:
-        """Answer a request, and if approved, do what it asks for in the same transaction.
+        """Decline or cancel a request. None if it isn't waiting any more, or doesn't exist.
 
-        None if it isn't waiting any more, or doesn't exist. Only the user may approve
-        or decline: never call this with those from a tool.
+        Only the user may decline: never call this with that from a tool.
         """
         with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             self._set_rls_context(cur, owner_id)
             cur.execute(_load_sql("decide_approval_request"), (state, owner_id, request_id))
-            row = cur.fetchone()
-            if row is not None and state == "approved":
-                # An unknown action or a failure raises, which undoes the approval too.
-                approvals.ACTIONS[row["action"]].run(cur, owner_id)
-            return row
+            return cur.fetchone()
+
+    def approve_request(
+        self, owner_id: str, request_id: str, check: Callable[[dict[str, Any]], Refused | None]
+    ) -> tuple[Refused | None, dict[str, Any] | None]:
+        """Approve a request and do what it asks for, if *check* accepts the user's code.
+
+        *check* gets the user's codes, as in change_codes. Returns why it wasn't approved
+        (None if it was) and the request as it is now (None with a refused code). Never
+        call this from a tool: only the user may approve.
+        """
+        look = (owner_id, request_id, request_id, None, None, 1, 0)
+        with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+            self._set_rls_context(cur, owner_id)
+            with self._locked_codes(cur, owner_id) as codes:
+                # Looked at first, so that a code isn't used up on an answered request.
+                cur.execute(_load_sql("get_approval_requests"), look)
+                row = cur.fetchone()
+                if row is None:
+                    return Refused("not_found"), None
+                if row["state"] != "waiting":
+                    return Refused("not_waiting"), row
+                if refused := check(codes):
+                    return refused, None
+            try:
+                # A transaction of its own: if the action fails, the request goes on
+                # waiting, but the code stays used up.
+                with conn.transaction():
+                    cur.execute(
+                        _load_sql("decide_approval_request"), ("approved", owner_id, request_id)
+                    )
+                    approved = cur.fetchone()
+                    if approved is not None:
+                        approvals.ACTIONS[approved["action"]].run(cur, owner_id)
+                        return None, approved
+            except Exception:
+                logger.exception("The approved action %r failed", row["action"])
+                return Refused("action_failed"), row
+            # Canceled in this very moment.
+            cur.execute(_load_sql("get_approval_requests"), look)
+            return Refused("not_waiting"), cur.fetchone()
 
     def create_site_session(
         self, owner_id: str, token_hash: str, expires: datetime, authenticated: datetime | None
@@ -1905,24 +1948,30 @@ class PostgresStore:
         """Run *work* on a user's codes with the row locked, and save what it changed."""
         with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             self._set_rls_context(cur, owner_id)
-            cur.execute(_load_sql("lock_one_time_codes"), (owner_id,))
-            row = cur.fetchone()
-            assert row is not None
-            result = work(row)
-            cur.execute(
-                _load_sql("update_one_time_codes"),
-                (
-                    row["secret"],
-                    row["last_step"],
-                    json.dumps(row["backup_codes"]),
-                    row["pending_secret"],
-                    row["pending_expires"],
-                    row["wrong_tries"],
-                    row["locked_until"],
-                    owner_id,
-                ),
-            )
-            return result
+            with self._locked_codes(cur, owner_id) as row:
+                return work(row)
+
+    @staticmethod
+    @contextmanager
+    def _locked_codes(cur: psycopg.Cursor[Any], owner_id: str) -> Iterator[dict[str, Any]]:
+        """A user's codes, locked until the transaction ends. Changes to them are saved."""
+        cur.execute(_load_sql("lock_one_time_codes"), (owner_id,))
+        row = cur.fetchone()
+        assert row is not None
+        yield row
+        cur.execute(
+            _load_sql("update_one_time_codes"),
+            (
+                row["secret"],
+                row["last_step"],
+                json.dumps(row["backup_codes"]),
+                row["pending_secret"],
+                row["pending_expires"],
+                row["wrong_tries"],
+                row["locked_until"],
+                owner_id,
+            ),
+        )
 
     def clear(self, owner_id: str) -> None:
         with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:

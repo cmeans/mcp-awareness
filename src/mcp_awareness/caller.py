@@ -32,8 +32,8 @@ class Caller(NamedTuple):
     """A caller's name, and how the server knows it.
 
     ``basis`` is ``key`` (the name of the registered agent whose key was used),
-    ``oauth-client`` (the app that signed the user in, as the provider names it) or
-    ``server`` (the server did it by itself).
+    ``oauth-client`` (the app that signed the user in, as the provider names it),
+    ``site`` (the user, on the site) or ``server`` (the server did it by itself).
     """
 
     id: str
