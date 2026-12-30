@@ -243,7 +243,9 @@ class SiteMiddleware:
         if route is None:
             return Response("Not Found", status_code=404)
         method, handler = route
-        if request.method != method:
+        # Link checkers ask with HEAD. A sign-in's one-time code mustn't be used up by one.
+        front = request.url.path == "/"
+        if request.method != method and not (front and request.method == "HEAD"):
             return Response("Method Not Allowed", status_code=405, headers={"Allow": method})
         # Browsers send Origin with every POST. SameSite alone would let other
         # subdomains of our domain through.
@@ -518,7 +520,8 @@ class SiteMiddleware:
         try:
             user = await self._user(request)
         except _Unavailable:
-            return _unavailable()
+            text = "Please wait a minute, then reload this page."
+            return _page("Something went wrong", text, 503, 60, action="")
         if user is None:
             return _page("Awareness", "You're not signed in.", 200)
         text = f"You're signed in as {_name(user)}. There's nothing to do here yet."
@@ -552,7 +555,13 @@ class SiteMiddleware:
                     self._database_threads, self._store.delete_site_session, _hash(token)
                 )
             except _Unavailable:
-                return _page("You're still signed in", "Please try signing out again.", 503, 5)
+                return _page(
+                    "You're still signed in",
+                    "Please try signing out again.",
+                    503,
+                    5,
+                    action=_SIGN_OUT_BUTTON,
+                )
         response = RedirectResponse("/", 303)
         self._set_cookie(response, SESSION_COOKIE, "", 0)
         return response
