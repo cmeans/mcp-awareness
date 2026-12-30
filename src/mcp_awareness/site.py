@@ -891,6 +891,8 @@ def _refusal(refused: Refused) -> Response:
         )
     if refused.code == "wrong_code":
         return _error(403, "wrong_code", "That code didn't match.", tries_left=refused.tries_left)
+    if refused.code == "code_used":
+        return _error(403, "code_used", "That code was already used. Wait for the next one.")
     if refused.code == "codes_unreadable":
         return _error(
             409,

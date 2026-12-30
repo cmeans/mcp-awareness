@@ -143,6 +143,9 @@ class Codes:
             row["last_step"] = step
         elif (used := self._backup_hash(row["owner_id"], code)) in row["backup_codes"]:
             row["backup_codes"] = [left for left in row["backup_codes"] if left != used]
+        elif step is not None and step == row["last_step"]:
+            # Still on the phone after it was used: not a wrong guess.
+            return Refused("code_used")
         else:
             return self._wrong(row, now)
         row["wrong_tries"] = 0

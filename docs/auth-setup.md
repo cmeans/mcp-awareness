@@ -293,7 +293,7 @@ People will approve with a six-digit code from an authenticator app, or one of t
 
 - **Setting up needs a sign-in from the last 10 minutes.** The site asks your provider to check again who it is (`prompt=login`, `max_age=0`), and goes by the time that the ID token gives (`auth_time`). If the provider leaves that out, the site can't tell: it logs that, and accepts the sign-in. Someone using a browser that's still signed in at the provider could then get around the check, so choose a provider that sends `auth_time`.
 - **Approving takes a code; declining doesn't.** No tool can do either, so an agent can't.
-- **Each code works once.** Five wrong ones in a row stop all codes for 15 minutes.
+- **Each code works once.** Typing the app code you just used again isn't a wrong try, but five wrong ones in a row stop all codes for 15 minutes.
 - **The user is told** in their next briefing when codes are set up, when new backup codes are made, and after five wrong codes. That's a help, not a safeguard: it's an ordinary entry, so an agent can dismiss it.
 - **Someone lost their phone and their backup codes?** Make sure it's really them, then run `mcp-awareness-user reset-codes <user-id>`. It removes their codes and signs them out of the site.
 
