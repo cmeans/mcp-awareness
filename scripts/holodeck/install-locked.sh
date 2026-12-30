@@ -53,3 +53,6 @@ UV_VERSION="$(scripts/uv-version.sh "$APP_DIR")"
 SYNC=("${VENV}/bin/uv" sync --locked --no-dev --group build --quiet)
 "${SYNC[@]}" --no-install-project
 "${SYNC[@]}" --no-build-isolation-package mcp-awareness-server
+
+# The site's page, at the version in scripts/page.json. Fetched only when that changes.
+"${VENV}/bin/python" scripts/fetch-page.py

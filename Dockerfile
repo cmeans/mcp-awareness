@@ -28,6 +28,8 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 WORKDIR /src
 COPY pyproject.toml uv.lock README.md ./
 COPY src/ src/
+COPY scripts/fetch-page.py scripts/page.json scripts/
+RUN python scripts/fetch-page.py
 RUN uv export --locked --only-group build --no-emit-project \
         | uv pip install --no-config --system --no-cache --require-hashes -r - \
     && uv build --wheel --no-build-isolation --python /usr/local/bin/python --out-dir /dist

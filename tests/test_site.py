@@ -27,6 +27,7 @@ import urllib.parse
 from collections.abc import AsyncIterator, Iterator
 from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -147,6 +148,12 @@ async def browser(
         yield client
     with psycopg.connect(pg_dsn) as conn:
         conn.execute("DELETE FROM users WHERE id = %s", (TEST_OWNER,))
+
+
+@pytest.fixture(autouse=True)
+def _no_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests are about the server's own pages, even where the real one is installed."""
+    monkeypatch.setattr(site_mod, "PAGE_FOLDER", Path("/nowhere"))
 
 
 async def _start(browser: httpx2.AsyncClient, path: str = "/site/signin") -> dict[str, str]:

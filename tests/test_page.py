@@ -1,0 +1,171 @@
+# mcp-awareness — ambient system awareness for AI agents
+# Copyright (C) 2026 Chris Means
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+"""The site's page: fetching it (scripts/fetch-page.py) and serving its files."""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import io
+import json
+import sys
+import tarfile
+from collections.abc import Callable
+from pathlib import Path
+from types import ModuleType
+
+import httpx2
+import pytest
+
+from mcp_awareness import site as site_mod
+from mcp_awareness.site import _load_page
+
+from .test_site import browser as browser
+from .test_site import provider as provider
+
+ROOT = Path(__file__).parent.parent
+FILES = {
+    "index.html": b"<!doctype html><title>The page</title>",
+    "assets/index-abc.js": b"let a = 1",
+    "licenses/outfit.txt": b"OFL",
+}
+
+
+def _archive(files: dict[str, bytes], *odd: tarfile.TarInfo) -> bytes:
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w:gz") as tar:
+        for name, body in files.items():
+            item = tarfile.TarInfo(name)
+            item.size = len(body)
+            tar.addfile(item, io.BytesIO(body))
+        for item in odd:
+            tar.addfile(item)
+    return out.getvalue()
+
+
+@pytest.fixture
+def fetch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[..., ModuleType]:
+    """The script, set to find *archive* on the web and to expect it, or *expected*."""
+    spec = importlib.util.spec_from_file_location("fetch_page", ROOT / "scripts/fetch-page.py")
+    assert spec and spec.loader
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    monkeypatch.setattr(script, "ROOT", tmp_path)
+    monkeypatch.setattr(sys, "argv", ["fetch-page.py", str(tmp_path / "page")])
+    (tmp_path / "scripts").mkdir()
+
+    def on_the_web(archive: bytes, expected: bytes | None = None) -> ModuleType:
+        digest = hashlib.sha256(archive if expected is None else expected).hexdigest()
+        wanted = {"url": "https://example.com/page.tar.gz", "sha256": digest}
+        (tmp_path / "scripts/page.json").write_text(json.dumps(wanted))
+        monkeypatch.setattr(script, "download", lambda url: archive)
+        return script
+
+    return on_the_web
+
+
+def _found(folder: Path) -> dict[str, bytes]:
+    return {
+        file.relative_to(folder).as_posix(): file.read_bytes()
+        for file in folder.rglob("*")
+        if file.is_file()
+    }
+
+
+def test_fetching(
+    fetch: Callable[..., ModuleType], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = fetch(_archive(FILES))
+    script.main()
+    assert _found(tmp_path / "page") == FILES
+    # Again: it's there already, so nothing is downloaded.
+    monkeypatch.setattr(script, "download", lambda url: pytest.fail("downloaded again"))
+    script.main()
+    # A new version replaces the old one's files.
+    fetch(_archive({"index.html": b"new"})).main()
+    assert _found(tmp_path / "page") == {"index.html": b"new"}
+
+
+def _odd(name: str, kind: bytes, target: str = "") -> tarfile.TarInfo:
+    item = tarfile.TarInfo(name)
+    item.type, item.linkname = kind, target
+    return item
+
+
+@pytest.mark.parametrize(
+    "archive",
+    [
+        _archive({"readme.txt": b"no page"}),
+        _archive(FILES, _odd("link", tarfile.SYMTYPE, "/etc/passwd")),
+        _archive(FILES, _odd("hard", tarfile.LNKTYPE, "index.html")),
+        _archive(FILES | {"../outside.txt": b"out"}),
+        _archive(FILES | {f"{n}.txt": b"" for n in range(501)}),
+    ],
+    ids=["no-index", "symlink", "hard-link", "outside", "too-many"],
+)
+def test_a_bad_archive_changes_nothing(
+    fetch: Callable[..., ModuleType], tmp_path: Path, archive: bytes
+) -> None:
+    fetch(_archive(FILES)).main()
+    with pytest.raises((SystemExit, tarfile.FilterError)):
+        fetch(archive).main()
+    assert _found(tmp_path / "page") == FILES
+    assert not (tmp_path / "outside.txt").exists()
+
+
+def test_another_file_than_expected(fetch: Callable[..., ModuleType], tmp_path: Path) -> None:
+    with pytest.raises(SystemExit, match="isn't the file we expect"):
+        fetch(_archive(FILES), expected=b"something else").main()
+    assert not (tmp_path / "page").exists()
+
+
+@pytest.fixture
+def installed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for name, body in FILES.items():
+        file = tmp_path / "page" / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(body)
+    monkeypatch.setattr(site_mod, "PAGE_FOLDER", tmp_path / "page")
+
+
+@pytest.mark.anyio
+async def test_serving(installed: None, browser: httpx2.AsyncClient) -> None:
+    front = await browser.get("/?request=x")
+    assert (front.status_code, front.content) == (200, FILES["index.html"])
+    assert front.headers["content-type"] == "text/html; charset=utf-8"
+    # Otherwise the Back button could bring back a page that showed backup codes.
+    assert front.headers["cache-control"] == "no-store"
+    assert "script-src 'self'" in front.headers["content-security-policy"]
+    assert "unsafe" not in front.headers["content-security-policy"]
+    script = await browser.get("/assets/index-abc.js")
+    assert script.content == FILES["assets/index-abc.js"]
+    assert script.headers["content-type"] == "text/javascript; charset=utf-8"
+    assert "immutable" in script.headers["cache-control"]
+    assert script.headers["x-content-type-options"] == "nosniff"
+    assert (await browser.head("/assets/index-abc.js")).status_code == 200
+    assert (await browser.post("/assets/index-abc.js")).status_code == 405
+    for path in ("/assets/", "/assets/other.js", "/../page.sha256", "/index.html"):
+        assert (await browser.get(path)).status_code == 404, path
+    # The API is still there, with its own stricter policy.
+    me = await browser.get("/site/me")
+    assert me.status_code == 401
+    assert "script-src" not in me.headers["content-security-policy"]
+    elsewhere = await browser.get("/assets/index-abc.js", headers={"Host": "mcp.example.com"})
+    assert elsewhere.content != FILES["assets/index-abc.js"]
+
+
+def test_no_page(tmp_path: Path) -> None:
+    assert _load_page(tmp_path / "page") == {}

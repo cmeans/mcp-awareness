@@ -38,6 +38,7 @@ import urllib.request
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple, TypeVar
 from urllib.error import HTTPError
 
@@ -95,6 +96,33 @@ _HEADERS = {
     "Referrer-Policy": "same-origin",
     "Strict-Transport-Security": "max-age=31536000",
     "X-Content-Type-Options": "nosniff",
+}
+
+
+# The page, built by cmeans/awareness-canvas. scripts/fetch-page.py puts it here; a plain
+# checkout doesn't have it.
+PAGE_FOLDER = Path(__file__).parent / "page"
+# The page asks for nothing from other addresses, and has no scripts or styles in its HTML.
+_PAGE_POLICY = "; ".join(
+    (
+        "default-src 'none'",
+        *(f"{kind}-src 'self'" for kind in ("script", "style", "img", "font", "connect")),
+        "form-action 'self'",
+        "base-uri 'none'",
+        "frame-ancestors 'none'",
+    )
+)
+# Fixed here because Python's own list depends on the computer.
+_FILE_TYPES = {
+    ".css": "text/css; charset=utf-8",
+    ".html": "text/html; charset=utf-8",
+    ".ico": "image/x-icon",
+    ".js": "text/javascript; charset=utf-8",
+    ".md": "text/plain; charset=utf-8",
+    ".png": "image/png",
+    ".svg": "image/svg+xml",
+    ".txt": "text/plain; charset=utf-8",
+    ".woff2": "font/woff2",
 }
 
 
@@ -166,6 +194,26 @@ def hide_sign_in_answers(record: logging.LogRecord) -> bool:
     return True
 
 
+def _load_page(folder: Path) -> dict[str, tuple[bytes, dict[str, str]]]:
+    """The page's files, by path on the site, each with its headers. Empty without a page."""
+    if not (folder / "index.html").is_file():
+        return {}
+    files = {}
+    for file in sorted(folder.rglob("*")):
+        if not file.is_file():
+            continue
+        path = "/" + file.relative_to(folder).as_posix()
+        headers = {
+            "Content-Type": _FILE_TYPES.get(file.suffix, "application/octet-stream"),
+            "Content-Security-Policy": _PAGE_POLICY,
+        }
+        if PurePosixPath(path).parts[1] == "assets":  # a changed file gets a new name
+            headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        files[path] = (file.read_bytes(), headers)
+    files["/"] = files.pop("/index.html")
+    return files
+
+
 def _failed() -> Response:
     return _page("Sign-in didn't work", "Nothing was changed. Please try again.", 400)
 
@@ -215,6 +263,9 @@ class SiteMiddleware:
         # people who are already signed in.
         self._provider_threads = ThreadPoolExecutor(4, thread_name_prefix="site-provider")
         self._database_threads = ThreadPoolExecutor(4, thread_name_prefix="site-database")
+        self._page = _load_page(PAGE_FOLDER)
+        if not self._page:
+            logger.warning("Site: its page isn't installed (scripts/fetch-page.py gets it)")
         self._routes = {
             "/": ("GET", self._front),
             "/site/signin": ("GET", self._sign_in),
@@ -243,7 +294,8 @@ class SiteMiddleware:
             await self.app(scope, receive, send)
             return
         response = await self._respond(Request(scope, receive))
-        response.headers.update(_HEADERS)
+        for name, value in _HEADERS.items():
+            response.headers.setdefault(name, value)
         await response(scope, receive, send)
 
     def _is_site(self, scope: Scope) -> bool:
@@ -255,12 +307,15 @@ class SiteMiddleware:
         if one := _REQUEST_PATH.fullmatch(request.url.path):
             request.state.request_id = one[1]
             route = self._request_routes[one[2]]
+        in_page = request.url.path in self._page
+        if in_page and (route is None or request.url.path == "/"):
+            route = ("GET", self._show_page)
         if route is None:
             return Response("Not Found", status_code=404)
         method, handler = route
         # Link checkers ask with HEAD. A sign-in's one-time code mustn't be used up by one.
         front = request.url.path == "/"
-        if request.method != method and not (front and request.method == "HEAD"):
+        if request.method != method and not ((front or in_page) and request.method == "HEAD"):
             return Response("Method Not Allowed", status_code=405, headers={"Allow": method})
         # Browsers send Origin with every POST. SameSite alone would let other
         # subdomains of our domain through.
@@ -530,8 +585,13 @@ class SiteMiddleware:
         )
         return user
 
+    async def _show_page(self, request: Request) -> Response:
+        """A file of the page. It holds nothing about the user: it asks for that itself."""
+        body, headers = self._page[request.url.path]
+        return Response(body, headers=headers)
+
     async def _front(self, request: Request) -> Response:
-        """Stands in until the site has its real page."""
+        """Stands in for the page where it isn't installed."""
         try:
             user = await self._user(request)
         except _Unavailable:
