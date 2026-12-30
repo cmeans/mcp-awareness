@@ -340,7 +340,12 @@ class TestSignIn:
         """
         import httpx2
         import jwt
+        from mcp.server import MCPServer
 
+        # Its own server: a test that reloads server.py leaves that one without tools.
+        mcp = MCPServer("test")
+        mcp.tool()(server_mod.remember)
+        monkeypatch.setattr(server_mod, "mcp", mcp)
         keys = {name: new_key()[1] for name in ("dev", "qa")}
         agents = {key_hash(key): name for name, key in keys.items()}
         monkeypatch.setattr(store, "get_key_owner", lambda hashed: (OWNER, agents[hashed]))
@@ -359,12 +364,12 @@ class TestSignIn:
                 json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
                 headers={**headers, "Authorization": f"Bearer {token}"},
             )
-            assert reply.status_code == 200, reply.text
+            assert reply.status_code == 200 and '"isError":true' not in reply.text, reply.text
             return reply
 
         unnamed = jwt.encode({"sub": OWNER}, _SECRET, algorithm="HS256")
         async with (
-            server_mod.mcp.session_manager.run(),
+            mcp.session_manager.run(),
             httpx2.AsyncClient(
                 transport=httpx2.ASGITransport(app=app), base_url="http://test"
             ) as client,
