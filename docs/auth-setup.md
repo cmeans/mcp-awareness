@@ -214,7 +214,7 @@ On Windows, where the shells treat quotes differently, put it into `%USERPROFILE
 }
 ```
 
-If you run several agents, set a variable such as `AGENT_ID` when you start each one, and use `--agent $AGENT_ID` there. With no key stored for an agent, Claude Code connects without one, and the server refuses it or asks you to sign in.
+If you run several agents, set a variable such as `AGENT_ID` when you start each one, and use `--agent $AGENT_ID` there. That works on macOS and Linux; on Windows it's untested, so write the name out. With no key stored for an agent, Claude Code connects without one, and the server refuses it or asks you to sign in.
 
 Any program that runs as you can read the password store. Separate keys tell agents apart, and let you revoke one; they don't keep one agent from using another's.
 
@@ -268,7 +268,9 @@ Other OIDC-compliant providers (Auth0, Cloudflare Access, Keycloak, AWS Cognito)
 
 ## The site (being built)
 
-People will approve what can't be undone on a site of their own, not in a chat. So far the site can sign them in, set up their codes and take their answers, but its only page says who is signed in. Leave it off unless you're developing it.
+People will approve what can't be undone on a site of their own, not in a chat. There, they sign in, set up their codes, and see and answer what agents asked for. So far the only thing to approve is a test that changes nothing, so leave the site off unless you want to try it.
+
+The page itself is built by [awareness-canvas](https://github.com/cmeans/awareness-canvas) and comes with the Docker image. In a checkout, run `python scripts/fetch-page.py`, then restart the server: it gets the release named in `scripts/page.json` and checks its SHA-256. Without it, the site only says who is signed in.
 
 It needs an address that nothing else uses, OAuth sign-in as set up above, and an application of its own at your provider. It must be a confidential one (with a client secret), and its redirect address is `https://my.example.com/site/callback`. In WorkOS, that's a first-party OAuth application under Connect.
 

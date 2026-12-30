@@ -35,6 +35,8 @@ on:
       - "pyproject.toml"
       - "uv.lock"
       - ".dockerignore"
+      - "scripts/fetch-page.py"
+      - "scripts/page.json"
       - ".github/workflows/docker-smoke.yml"
 
 permissions:
@@ -74,6 +76,11 @@ jobs:
         run: >
           docker run --rm --entrypoint python mcp-awareness:pr-smoke
           -c "from mcp_awareness import server; print('import mcp_awareness.server: ok')"
+
+      - name: Page smoke — the site's page is in the image
+        run: >
+          docker run --rm --entrypoint python mcp-awareness:pr-smoke
+          -c "from mcp_awareness import site; page = site._load_page(site.PAGE_FOLDER); assert '/' in page, 'no page'; print(len(page), 'files')"
 
       - name: Import smoke — CLI entry points resolve
         run: |
