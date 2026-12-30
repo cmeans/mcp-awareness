@@ -56,6 +56,7 @@ from .helpers import (
     _validate_enum,
     _validate_pagination,
     _validate_timestamp,
+    to_reply,
 )
 from .language import (
     ISO_639_1_TO_REGCONFIG,
@@ -128,7 +129,7 @@ async def get_briefing() -> str:
     `get_intentions(state='fired')` is redundant after this call.
     This tool always returns structured JSON. If you receive an unstructured
     error, the failure is in the transport or platform layer, not in awareness."""
-    return json.dumps(generate_briefing(_srv.store, _srv._owner_id()), indent=2)
+    return to_reply(generate_briefing(_srv.store, _srv._owner_id()))
 
 
 @_srv.mcp.tool()
@@ -168,7 +169,7 @@ async def get_alerts(
     else:
         _srv._log_reads(alerts[:limit], "get_alerts")
         page = _paginate([a.to_dict() for a in alerts], limit, offset)
-    return json.dumps(page, indent=2)
+    return to_reply(page)
 
 
 @_srv.mcp.tool()
@@ -181,7 +182,7 @@ async def get_status(source: str) -> str:
     or platform layer, not in awareness."""
     entry = _srv.store.get_latest_status(_srv._owner_id(), source)
     if entry:
-        return json.dumps(entry.to_dict(), indent=2)
+        return to_reply(entry.to_dict())
     _error_response(
         "not_found",
         f"No status found for source: '{source}'",
@@ -358,17 +359,17 @@ async def get_knowledge(
             d.update(hint_scores.get(e.id, {}))
             result_items.append(d)
         page = _paginate(result_items, limit, offset)
-        return json.dumps(page, indent=2)
+        return to_reply(page)
     # Only full mode returns content, so only it counts as a read (#425).
     # Log after re-ranking so we track exactly what's returned.
     _srv._log_reads(entries[:limit], "get_knowledge")
     items = []
     for e in entries:
-        d = e.to_dict()
+        d = e.to_dict(history=True)  # the store left it out if it wasn't asked for
         d.update(hint_scores.get(e.id, {}))
         items.append(d)
     page = _paginate(items, limit, offset)
-    return json.dumps(page, indent=2)
+    return to_reply(page)
 
 
 @_srv.mcp.tool()
@@ -378,7 +379,7 @@ async def get_suppressions() -> str:
     The briefing already applies suppressions — call this to show the user
     what's currently being suppressed."""
     entries = _srv.store.get_active_suppressions(_srv._owner_id())
-    return json.dumps([e.to_dict() for e in entries], indent=2)
+    return to_reply([e.to_dict() for e in entries])
 
 
 # ---------------------------------------------------------------------------
@@ -1141,7 +1142,7 @@ async def get_stats(since: str | None = None) -> str:
         "tools": _srv.store.get_tool_call_counts(owner_id, since_dt),
         "callers": _srv.store.get_caller_counts(owner_id, since_dt),
     }
-    return json.dumps(stats, indent=2)
+    return to_reply(stats)
 
 
 @_srv.mcp.tool()
@@ -1152,7 +1153,7 @@ async def get_tags() -> str:
     tag drift (e.g., 'infrastructure' vs 'infra'). This tool always returns
     structured JSON. If you receive an unstructured error, the failure is in
     the transport or platform layer, not in awareness."""
-    return json.dumps(_srv.store.get_tags(_srv._owner_id()), indent=2)
+    return to_reply(_srv.store.get_tags(_srv._owner_id()))
 
 
 @_srv.mcp.tool()
@@ -1443,7 +1444,7 @@ async def get_deleted(
         page = _paginate([e.to_list_dict() for e in entries], limit, offset)
     else:
         page = _paginate([e.to_dict() for e in entries], limit, offset)
-    return json.dumps(page, indent=2)
+    return to_reply(page)
 
 
 # ---------------------------------------------------------------------------
@@ -1521,7 +1522,7 @@ async def get_reads(
         _srv._owner_id(), entry_id=entry_id, since=since_dt, platform=platform, limit=limit + 1
     )
     page = _paginate(reads, limit, None)
-    return json.dumps(page, indent=2)
+    return to_reply(page)
 
 
 @_srv.mcp.tool()
@@ -1549,7 +1550,7 @@ async def get_actions(
         limit=limit + 1,
     )
     page = _paginate(actions, limit, None)
-    return json.dumps(page, indent=2)
+    return to_reply(page)
 
 
 @_srv.mcp.tool()
@@ -1569,7 +1570,7 @@ async def get_unread(since: str | None = None, limit: int | None = None) -> str:
     since_dt = _validate_timestamp(since, "since")
     entries = _srv.store.get_unread(_srv._owner_id(), since=since_dt, limit=limit + 1)
     page = _paginate([e.to_list_dict() for e in entries], limit, None)
-    return json.dumps(page, indent=2)
+    return to_reply(page)
 
 
 @_srv.mcp.tool()
@@ -1592,7 +1593,7 @@ async def get_activity(
         _srv._owner_id(), since=since_dt, platform=platform, limit=limit + 1
     )
     page = _paginate(activity, limit, None)
-    return json.dumps(page, indent=2)
+    return to_reply(page)
 
 
 # ---------------------------------------------------------------------------
@@ -1659,7 +1660,7 @@ async def remind(
     )
     _srv.store.add(_srv._owner_id(), entry)
     _srv._generate_embedding(entry)
-    return json.dumps({"status": "ok", "id": entry.id, "state": "pending"}, indent=2)
+    return to_reply({"status": "ok", "id": entry.id, "state": "pending"})
 
 
 @_srv.mcp.tool()
@@ -1689,7 +1690,7 @@ async def get_intentions(
         page = _paginate([e.to_list_dict() for e in entries], limit, None)
     else:
         page = _paginate([e.to_dict() for e in entries], limit, None)
-    return json.dumps(page, indent=2)
+    return to_reply(page)
 
 
 @_srv.mcp.tool()
@@ -1860,7 +1861,8 @@ async def search(
     A supported ISO 639-1 code (e.g., 'en') stems the query in that language only;
     unsupported codes are ignored. 'simple' doesn't stem the query, so it's mainly
     for entries with no detected language.
-    mode: omit for full entries, 'list' for metadata only + scores.
+    mode: omit for full entries, 'list' for metadata only + scores. Full entries come
+    without their change history: get_knowledge(include_history='true') has it.
     limit: at most 100. 'has_more' is usually true: it means lower-ranked candidates
     were left out, not that they're relevant. There is no offset, so to see more,
     raise limit or narrow the search with filters.
@@ -1968,7 +1970,7 @@ async def search(
             "message": "Matched by words only, not by meaning, so related entries may be "
             "missing. No result has a cosine_similarity, so no cutoff applies. " + advice,
         }
-    return json.dumps(page, indent=2)
+    return to_reply(page)
 
 
 @_srv.mcp.tool()
@@ -2116,9 +2118,9 @@ async def get_related(
             related.append(e)
 
     if mode == "list":
-        return json.dumps([e.to_list_dict() for e in related], indent=2)
+        return to_reply([e.to_list_dict() for e in related])
     _srv._log_reads(related, "get_related")
-    return json.dumps([e.to_dict() for e in related], indent=2)
+    return to_reply([e.to_dict() for e in related])
 
 
 # ---------------------------------------------------------------------------
@@ -2176,7 +2178,7 @@ async def get_approval_requests(
     rows = _srv.store.get_approval_requests(
         _srv._owner_id(), request_id, limit=limit + 1, offset=offset or 0
     )
-    return json.dumps(_paginate([approvals.describe(r) for r in rows], limit, offset), indent=2)
+    return to_reply(_paginate([approvals.describe(r) for r in rows], limit, offset))
 
 
 @_approval_tool

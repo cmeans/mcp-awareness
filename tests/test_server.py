@@ -6838,3 +6838,45 @@ class TestServerHealth:
         }  # fmt: skip
         assert status["inventory"]["index_check"]["error"] == "E"
         assert status["inventory"]["embeddings"]["error"] == "RuntimeError"
+
+
+class TestReplySize:
+    """What a reply leaves out, because an agent pays for every character of it."""
+
+    @pytest.mark.anyio
+    async def test_old_versions_only_when_asked_for(self) -> None:
+        """An often-updated note once made a search reply of 129,000 characters (#598)."""
+        first = json.loads(await server_mod.remember(source="s", tags=["t"], description="old one"))
+        await server_mod.update_entry(entry_id=first["id"], description="new one")
+        entry = server_mod.store.get_entry_by_id(server_mod._owner_id(), first["id"])
+        assert entry is not None and "changelog" in entry.data
+        assert "changelog" not in entry.to_dict()["data"]
+        assert "changelog" in entry.data  # only the copy lost it
+
+        asked = json.loads(await server_mod.remind(goal="water plants", source="s", tags=["t"]))
+        await server_mod.update_intention(entry_id=asked["id"], state="active", reason="now")
+        found = {
+            "search": await server_mod.search(query="new one"),
+            "get_intentions": await server_mod.get_intentions(),
+            "get_knowledge": await server_mod.get_knowledge(tags=["t"]),
+        }
+        await server_mod.delete_entry(entry_id=first["id"])
+        found["get_deleted"] = await server_mod.get_deleted()
+        await server_mod.restore_entry(entry_id=first["id"])
+        for name, reply in found.items():
+            expected = asked["id"] if name == "get_intentions" else first["id"]
+            assert expected in reply and "changelog" not in reply, name
+        history = await server_mod.get_knowledge(tags=["t"], include_history="true")
+        assert "old one" in history
+
+    @pytest.mark.anyio
+    async def test_no_spacing(self) -> None:
+        text = "Zoë — 東京\u2028next\x85line"
+        await server_mod.remember(source="s", tags=["t"], description=text)
+        for mode in (None, "list"):
+            reply = await server_mod.get_knowledge(tags=["t"], mode=mode)
+            assert "\n" not in reply and '": ' not in reply
+            assert "Zoë — 東京" in reply
+            # Clients that split a reply into lines would split it at these.
+            assert "\u2028" not in reply and "\x85" not in reply
+            assert text in json.dumps(json.loads(reply), ensure_ascii=False)

@@ -278,6 +278,15 @@ def _suggest(value: str, valid_values: set[str] | list[str]) -> str | None:
     return best
 
 
+# Not escaped by json.dumps, but some clients take them for the end of a line of the reply.
+_LINE_ENDS = {ord(char): f"\\u{ord(char):04x}" for char in "\x85\u2028\u2029"}
+
+
+def to_reply(value: Any) -> str:
+    """*value* as JSON for an agent: no spacing, and letters as they are (#610)."""
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":")).translate(_LINE_ENDS)
+
+
 def _error_response(
     code: str,
     message: str,
