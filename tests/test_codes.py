@@ -122,9 +122,11 @@ def test_a_code_works_once(codes: Codes) -> None:
     row = _row()
     secret, _ = _set_up(codes, row)
     # The one that confirmed the setup is used up, but typing it again is no wrong guess.
+    # Nor does it clear the wrong ones, or guessing could go on for good.
+    codes.check(row, "nope", NOW)
     for _ in range(6):
         assert codes.check(row, _app_code(secret, NOW), NOW) == Refused("code_used")
-    assert row["wrong_tries"] == 0
+    assert row["wrong_tries"] == 1
     # Those before it are used up too.
     refused = codes.check(row, _app_code(secret, NOW - timedelta(seconds=30)), NOW)
     assert refused is not None and refused.code == "wrong_code"
