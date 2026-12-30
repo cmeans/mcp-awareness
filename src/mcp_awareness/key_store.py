@@ -30,6 +30,7 @@ import argparse
 import getpass
 import json
 import os
+import re
 import sys
 import threading
 from collections.abc import Callable
@@ -41,9 +42,11 @@ from .cli import _require_agent_name
 
 SERVICE = "mcp-awareness"
 
-# A locked store can wait for its owner without end. Claude Code gives up after 10 seconds
-# and then can't say why, so stop before that.
-TIMEOUT = 8.0
+# A locked store can wait for its owner without end. Claude Code gives up on ``headers``
+# after 10 seconds and then can't say why, so stop before that.
+HEADERS_TIMEOUT = 8.0
+# Someone at the keyboard needs time to unlock it.
+TIMEOUT = 120.0
 
 T = TypeVar("T")
 
@@ -60,15 +63,18 @@ def _origin(url: str) -> str:
         port = parts.port
     except ValueError:
         parts, port = urlsplit(""), None
+    # Programs disagree on which server these name, and an address never needs them.
+    if re.search(r"[\\@\s\x00-\x1f\x7f]", url):
+        parts = urlsplit("")
     if parts.scheme not in ("http", "https") or not parts.hostname:
         _fail("the server's address must look like https://your-host/mcp")
     host = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
     default = {"http": 80, "https": 443}[parts.scheme]
-    return f"{parts.scheme}://{host}" + (f":{port}" if port and port != default else "")
+    return f"{parts.scheme}://{host}" + (f":{port}" if port not in (None, default) else "")
 
 
-def _ask_store(what: Callable[[], T]) -> T:
-    """Ask the password store, for at most ``TIMEOUT`` seconds."""
+def _ask_store(what: Callable[[], T], timeout: float) -> T:
+    """Ask the password store, for at most ``timeout`` seconds."""
     answer: list[T] = []
     failure: list[Exception] = []
 
@@ -80,7 +86,7 @@ def _ask_store(what: Callable[[], T]) -> T:
 
     thread = threading.Thread(target=ask, daemon=True)
     thread.start()
-    thread.join(TIMEOUT)
+    thread.join(timeout)
     if answer:
         return answer[0]
     if not failure:
@@ -111,18 +117,22 @@ def _save(args: argparse.Namespace) -> None:
         keyring.set_password(SERVICE, account, key)
         return keyring.get_password(SERVICE, account) == key
 
-    if not _ask_store(store):
+    if not _ask_store(store, TIMEOUT):
         _fail("the password store didn't keep the key")
     print(f"Stored the key for {account}.")
 
 
 def _headers(args: argparse.Namespace) -> None:
     """Print the header that signs the agent in, as Claude Code's headersHelper wants it."""
-    server = args.server or os.environ.get("CLAUDE_CODE_MCP_SERVER_URL")
+    connecting = os.environ.get("CLAUDE_CODE_MCP_SERVER_URL")
+    server = args.server or connecting
     if not server:
         _fail("say which server with --server (Claude Code does that by itself)")
-    account = f"{args.agent}@{_origin(server)}"
-    key = _ask_store(lambda: _get(account))
+    origin = _origin(server)
+    if connecting and _origin(connecting) != origin:
+        _fail(f"Claude Code is connecting to another server than {origin}")
+    account = f"{args.agent}@{origin}"
+    key = _ask_store(lambda: _get(account), HEADERS_TIMEOUT)
     if not key:
         _fail(f"no key stored for {account}. Store one with: mcp-awareness-key save")
     print(json.dumps({"Authorization": f"Bearer {key}"}))
@@ -140,9 +150,27 @@ def _remove(args: argparse.Namespace) -> None:
         keyring.delete_password(SERVICE, account)
         return True
 
-    if not _ask_store(delete):
+    if not _ask_store(delete, TIMEOUT):
         _fail(f"no key stored for {account}")
     print(f"Removed the key for {account}. It still works until you revoke it on the server.")
+
+
+def _check(args: argparse.Namespace) -> None:
+    """See if the store keeps things, with a made-up one, before making a real key."""
+    account = f"check@{_origin(args.server)}"
+
+    def works() -> bool:
+        import keyring
+
+        keyring.set_password(SERVICE, account, "check")
+        kept = _get(account) == "check"
+        if kept:
+            keyring.delete_password(SERVICE, account)
+        return kept
+
+    if not _ask_store(works, TIMEOUT):
+        _fail("the password store doesn't keep what's stored in it")
+    print("The password store works.")
 
 
 def main() -> None:
@@ -156,9 +184,11 @@ def main() -> None:
         ("save", _save, "Store a key (typed in, or from a pipe)"),
         ("headers", _headers, "Print the sign-in header, for Claude Code's headersHelper"),
         ("remove", _remove, "Take a key out of the store"),
+        ("check", _check, "See if this computer's password store works"),
     ):
         command = sub.add_parser(name, help=text)
-        command.add_argument("--agent", required=True, help="The agent's registered name")
+        if run is not _check:
+            command.add_argument("--agent", required=True, help="The agent's registered name")
         command.add_argument(
             "--server",
             required=name != "headers",
@@ -166,5 +196,6 @@ def main() -> None:
         )
         command.set_defaults(run=run)
     args = parser.parse_args()
-    _require_agent_name(args.agent)
+    if args.run is not _check:
+        _require_agent_name(args.agent)
     args.run(args)

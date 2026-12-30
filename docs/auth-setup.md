@@ -186,6 +186,9 @@ Keeps an agent's named key in your computer's password store: Keychain on macOS,
 # Install it on that computer
 uv tool install "mcp-awareness-server[keys] @ git+https://github.com/cmeans/mcp-awareness"
 
+# See if the password store works
+mcp-awareness-key check --server https://your-host/mcp
+
 # Store a key: paste it when asked (it isn't shown), or pipe it in
 mcp-awareness-key save --agent dev-website --server https://your-host/mcp
 
@@ -193,7 +196,7 @@ mcp-awareness-key save --agent dev-website --server https://your-host/mcp
 mcp-awareness-key remove --agent dev-website --server https://your-host/mcp
 ```
 
-A key is stored for one agent at one server, and is never given out for another address.
+A key is stored for one agent at one server. If Claude Code is connecting to another address, it doesn't get the key.
 
 **Claude Code** asks for the key each time it connects:
 
@@ -201,7 +204,17 @@ A key is stored for one agent at one server, and is never given out for another 
 claude mcp add-json --scope user awareness '{"type": "http", "url": "https://your-host/mcp", "headersHelper": "mcp-awareness-key headers --agent dev-website"}'
 ```
 
-If you run several agents, set a variable such as `AGENT_ID` when you start each one, and use `--agent $AGENT_ID` there (`%AGENT_ID%` on Windows). With no key stored for an agent, Claude Code connects without one, and the server refuses it or asks you to sign in.
+On Windows, where the shells treat quotes differently, put it into `%USERPROFILE%\.claude.json` yourself, under `mcpServers`:
+
+```json
+"awareness": {
+  "type": "http",
+  "url": "https://your-host/mcp",
+  "headersHelper": "mcp-awareness-key headers --agent dev-website"
+}
+```
+
+If you run several agents, set a variable such as `AGENT_ID` when you start each one, and use `--agent $AGENT_ID` there. With no key stored for an agent, Claude Code connects without one, and the server refuses it or asks you to sign in.
 
 Any program that runs as you can read the password store. Separate keys tell agents apart, and let you revoke one; they don't keep one agent from using another's.
 

@@ -24,8 +24,10 @@ import os
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from collections.abc import Iterator
+from pathlib import Path
 
 import keyring
 import pytest
@@ -35,8 +37,16 @@ from keyring.errors import KeyringLocked, PasswordDeleteError
 from mcp_awareness import key_store
 from mcp_awareness.agent_keys import new_key
 
+RUN = "from mcp_awareness.key_store import main; main()"
 SERVER = "https://aware.example.com/mcp"
 KEY = new_key()[1]
+# Some programs read these as evil.example, others as the real server.
+TRICKS = [
+    "https://aware.example.com@evil.example/mcp",
+    "https://evil.example\\@aware.example.com/mcp",
+    "https://evil.example\\.aware.example.com/mcp",
+    "https://aware.example.com\t.evil.example/mcp",
+]
 
 
 class Memory(KeyringBackend):
@@ -101,6 +111,11 @@ def test_save_use_and_remove(tool: Tool, memory: Memory, monkeypatch: pytest.Mon
     monkeypatch.setenv("CLAUDE_CODE_MCP_SERVER_URL", "HTTPS://Aware.Example.com:443/mcp/")
     assert json.loads(tool("headers", "--agent", "dev")[1]) == signed_in
 
+    # Named by hand, but connecting elsewhere.
+    monkeypatch.setenv("CLAUDE_CODE_MCP_SERVER_URL", "https://evil.example/mcp")
+    code, out, err = tool("headers", "--agent", "dev", "--server", SERVER)
+    assert (code, out) == (1, "") and "another server" in err
+
     code, out, _ = tool("remove", "--agent", "dev", "--server", SERVER)
     assert code == 0 and "until you revoke it" in out and memory.kept == {}
     code, _, err = tool("remove", "--agent", "dev", "--server", SERVER)
@@ -114,7 +129,6 @@ def test_save_use_and_remove(tool: Tool, memory: Memory, monkeypatch: pytest.Mon
         ("dev", "https://aware.example.com.evil.example/mcp"),
         ("dev", "http://aware.example.com/mcp"),
         ("dev", "https://aware.example.com:8443/mcp"),
-        ("dev", "https://aware.example.com@evil.example/mcp"),
     ],
 )
 def test_a_key_is_only_for_its_agent_and_server(
@@ -126,7 +140,7 @@ def test_a_key_is_only_for_its_agent_and_server(
 
 
 @pytest.mark.parametrize(
-    "server", ["aware.example.com", "ftp://x/mcp", "https://x:port/", "https://"]
+    "server", ["aware.example.com", "ftp://x/mcp", "https://x:port/", "https://", *TRICKS]
 )
 def test_not_an_address(tool: Tool, memory: Memory, server: str) -> None:
     code, _, err = tool("save", "--agent", "dev", "--server", server, typed=KEY)
@@ -136,6 +150,37 @@ def test_not_an_address(tool: Tool, memory: Memory, server: str) -> None:
 def test_an_ipv6_address(tool: Tool, memory: Memory) -> None:
     assert tool("save", "--agent", "dev", "--server", "http://[::1]:8420/mcp", typed=KEY)[0] == 0
     assert list(memory.kept) == [("mcp-awareness", "dev@http://[::1]:8420")]
+
+
+def test_checking_the_store(tool: Tool, memory: Memory, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert tool("check", "--server", SERVER)[0] == 0
+    assert memory.kept == {}
+    monkeypatch.setattr(memory, "set_password", lambda *args: None)
+    code, _, err = tool("check", "--server", SERVER)
+    assert code == 1 and "doesn't keep" in err
+
+
+def test_a_locked_store_does_not_hold_up_claude_code(tmp_path: Path) -> None:
+    """The process has to end by itself before Claude Code's 10 seconds, whatever the store does."""
+    (tmp_path / "stuck.py").write_text(
+        "import time\nfrom keyring.backend import KeyringBackend\n"
+        "class Stuck(KeyringBackend):\n"
+        "    priority = 1\n"
+        "    def get_password(self, *args): time.sleep(30)\n"
+        "    set_password = delete_password = get_password\n"
+    )
+    paths = [str(tmp_path), *filter(None, sys.path)]
+    began = time.monotonic()
+    done = subprocess.run(
+        [sys.executable, "-c", RUN, "headers", "--agent", "dev", "--server", SERVER],
+        env=os.environ
+        | {"PYTHON_KEYRING_BACKEND": "stuck.Stuck", "PYTHONPATH": os.pathsep.join(paths)},
+        capture_output=True,
+        text=True,
+        timeout=25,
+    )
+    assert (done.returncode, done.stdout) == (1, "") and "Is it locked?" in done.stderr
+    assert time.monotonic() - began < 10
 
 
 def test_what_is_refused(tool: Tool, memory: Memory) -> None:
@@ -175,7 +220,7 @@ def test_when_the_store_fails(tool: Tool, memory: Memory, monkeypatch: pytest.Mo
     assert code == 1 and "didn't keep the key" in err
 
     done = threading.Event()
-    monkeypatch.setattr(key_store, "TIMEOUT", 0.1)
+    monkeypatch.setattr(key_store, "HEADERS_TIMEOUT", 0.1)
     monkeypatch.setattr(memory, "get_password", lambda *args: done.wait(10))
     code, out, err = tool("headers", "--agent", "dev", "--server", SERVER)
     done.set()
@@ -191,11 +236,9 @@ def test_the_real_store() -> None:
     """Keychain, Credential Manager or Secret Service. CI runs it on macOS and Windows."""
     where = ["--agent", f"test-{uuid.uuid4().hex[:8]}", "--server", SERVER]
 
-    code = "from mcp_awareness.key_store import main; main()"
-
     def run(command: str, typed: str = "") -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            [sys.executable, "-c", code, command, *where],
+            [sys.executable, "-c", RUN, command, *where],
             input=typed,
             capture_output=True,
             text=True,

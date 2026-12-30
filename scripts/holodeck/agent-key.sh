@@ -36,14 +36,14 @@ for word in "$AGENT" "$OWNER"; do
         exit 1
     fi
 done
-# Before a key is made that couldn't be stored.
+# Before a key is made that couldn't be stored. This also asks to unlock the store.
 if ! command -v mcp-awareness-key > /dev/null; then
     echo "Install mcp-awareness-key first: see docs/auth-setup.md" >&2
     exit 1
 fi
+mcp-awareness-key check --server "$SERVER"
 
-# shellcheck disable=SC2087  # nothing in the script below is filled in here
-ssh "root@${NODE}" "sudo -u awareness bash -s -- '${AGENT}' '${OWNER}'" << 'REMOTE' |
+key="$(ssh "root@${NODE}" "sudo -u awareness bash -s -- '${AGENT}' '${OWNER}'" << 'REMOTE'
 set -euo pipefail
 set -a && source /etc/awareness/env && set +a
 agent="$1" owner="$2"
@@ -55,4 +55,11 @@ if ! grep -q "^${agent//./\\.}  " <<< "$known"; then
 fi
 "$bin/mcp-awareness-token" create --agent "$agent" --user "$owner"
 REMOTE
-    mcp-awareness-key save --agent "$AGENT" --server "$SERVER"
+)"
+# printf is part of the shell, so the key isn't in any program's arguments.
+if ! printf '%s' "$key" | mcp-awareness-key save --agent "$AGENT" --server "$SERVER"; then
+    id="${key#awareness_}"
+    echo "The key works but wasn't stored. Revoke it on the server:" >&2
+    echo "  mcp-awareness-token revoke ${id%%_*} --user ${OWNER}" >&2
+    exit 1
+fi
