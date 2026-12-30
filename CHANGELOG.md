@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- The server side of the site, which is off by default, can set up an authenticator app and ten backup codes for a person, to approve requests with later. There's no page for it yet. It needs the new `AWARENESS_SITE_CODES_KEY`; `mcp-awareness-user reset-codes` helps someone who lost theirs. Run `mcp-awareness-migrate` when upgrading. ([#600](https://github.com/cmeans/mcp-awareness/pull/600))
+
 ### Maintenance
 - The site, which is off by default, now has a simple front page that says who is signed in, instead of "Not Found". ([#597](https://github.com/cmeans/mcp-awareness/pull/597))
 - The site's sign-in, which is off by default, now gives people 30 minutes instead of 10, says so when that has passed, logs why a sign-in failed, and keeps the provider's one-time code out of the log. ([#595](https://github.com/cmeans/mcp-awareness/pull/595))

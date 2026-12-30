@@ -397,6 +397,7 @@ Who is signed in on the site, one row per browser. Used only if `AWARENESS_SITE_
 | `owner_id` | TEXT | No | Who is signed in. |
 | `created` | TIMESTAMPTZ | No | When they signed in. Default: `now()`. |
 | `expires` | TIMESTAMPTZ | No | When the sign-in ends: 7 days later. |
+| `authenticated` | TIMESTAMPTZ | Yes | When the sign-in provider checked who the user is. NULL if that isn't known. Setting up codes needs a recent one. |
 
 | Index | Columns | Type | Purpose |
 |-------|---------|------|---------|
@@ -404,6 +405,23 @@ Who is signed in on the site, one row per browser. Used only if `AWARENESS_SITE_
 | `idx_site_sessions_owner` | `owner_id` | B-tree | Deleting a user's expired sessions |
 
 RLS: enabled and forced. A user's rows can be read, added and deleted, never changed. A request can also read or delete the one row whose hash it presents, because the server has to find a session before it knows whose it is.
+
+## Table: `one_time_codes`
+
+The codes a user approves requests with on the site, one row per user. Used only if `AWARENESS_SITE_CODES_KEY` is set. `mcp-awareness-user export` says only whether codes are set up; `reset-codes` and `delete` delete the row.
+
+| Column | Type | Nullable | Description |
+|--------|------|----------|-------------|
+| `owner_id` | TEXT | No | Primary key. Whose codes they are. |
+| `secret` | TEXT | Yes | What the authenticator app's codes are made from, encrypted (AES-256-GCM) with a key that isn't in the database. NULL until codes are set up. |
+| `last_step` | BIGINT | No | The 30-second step of the last code used. Codes from that step or earlier no longer work. Default: `0`. |
+| `backup_codes` | JSONB | No | Keyed hashes (HMAC-SHA-256) of the backup codes that are left. Default: `[]`. |
+| `pending_secret` | TEXT | Yes | The new app's secret while it's being set up, encrypted in the same way. |
+| `pending_expires` | TIMESTAMPTZ | Yes | When that setup ends: 30 minutes after it began. |
+| `wrong_tries` | INTEGER | No | Wrong codes in a row. Default: `0`. |
+| `locked_until` | TIMESTAMPTZ | Yes | After five wrong codes: until when none is accepted. |
+
+RLS: enabled and forced, with the usual policy: only the user's own row.
 
 ## Table: `embeddings`
 

@@ -190,6 +190,9 @@ mcp-awareness-user set-password alice
 # List active users
 mcp-awareness-user list
 
+# Remove someone's codes for approving on the site, if they lost them (make sure it's them)
+mcp-awareness-user reset-codes alice
+
 # Export user data as JSON (GDPR)
 mcp-awareness-user export alice -o alice-data.json
 
@@ -202,6 +205,7 @@ mcp-awareness-user delete alice --confirm
 | `add <user_id>` | `--email`, `--display-name`, `--phone` (E.164), `--timezone` (IANA, default: UTC) |
 | `set-password <user_id>` | _(interactive prompt)_ |
 | `list` | _(none)_ |
+| `reset-codes <user_id>` | _(none)_ |
 | `export <user_id>` | `-o` / `--output` (default: stdout) |
 | `delete <user_id>` | `--confirm` (required safety flag) |
 
@@ -222,7 +226,7 @@ Other OIDC-compliant providers (Auth0, Cloudflare Access, Keycloak, AWS Cognito)
 
 ## The site (being built)
 
-People will approve what can't be undone on a site of their own, not in a chat. So far the site can only sign them in, and its only page says who is signed in. Leave it off unless you're developing it.
+People will approve what can't be undone on a site of their own, not in a chat. So far the site can sign them in and set up their codes, and its only page says who is signed in. Leave it off unless you're developing it.
 
 It needs an address that nothing else uses, OAuth sign-in as set up above, and an application of its own at your provider. It must be a confidential one (with a client secret), and its redirect address is `https://my.example.com/site/callback`. In WorkOS, that's a first-party OAuth application under Connect.
 
@@ -238,6 +242,15 @@ AWARENESS_SITE_CLIENT_SECRET=...
 - **Tokens and agents' keys don't work on the site.** Only signing in there with a browser does. The browser gets a random cookie, never a token, and stays signed in for 7 days.
 - **You're the same user there as in your chat apps**: the site finds users as described under [Resolution order](#resolution-order). If you changed `AWARENESS_OAUTH_USER_CLAIM`, the provider has to put that claim in ID tokens too. The provider also has to use the same issuer, and the same user ID (`sub`), for both applications.
 - **Signing out** ends the site's sign-in, not the one at your provider.
+
+### Codes for approving
+
+People will approve with a six-digit code from an authenticator app, or one of ten backup codes. To let them set that up, also set `AWARENESS_SITE_CODES_KEY` to a secret of its own (`mcp-awareness-secret` makes one). Keep a copy outside the server and apart from the database's backups. If it's lost or changed, nobody's codes work until you put it back, or run `mcp-awareness-user reset-codes` for each user and they set up new ones.
+
+- **Setting up needs a sign-in from the last 10 minutes.** The site asks your provider to check again who it is (`prompt=login`, `max_age=0`), and goes by the time that the ID token gives (`auth_time`). If the provider leaves that out, the site can't tell: it logs that, and accepts the sign-in. Someone using a browser that's still signed in at the provider could then get around the check, so choose a provider that sends `auth_time`.
+- **Each code works once.** Five wrong ones in a row stop all codes for 15 minutes.
+- **The user is told** in their next briefing when codes are set up, when new backup codes are made, and after five wrong codes. That's a help, not a safeguard: it's an ordinary entry, so an agent can dismiss it.
+- **Someone lost their phone and their backup codes?** Make sure it's really them, then run `mcp-awareness-user reset-codes <user-id>`. It removes their codes and signs them out of the site.
 
 ## User provisioning
 
