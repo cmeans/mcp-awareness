@@ -227,7 +227,9 @@ async def get_knowledge(
     'claude.ai', 'conversation'). Useful when multiple platforms write entries.
     To see who really wrote an entry, read its created_by and updated_by: the agent
     or app that created it and last changed it, as the server knows it from the
-    sign-in. They're missing when the server doesn't know.
+    sign-in. basis 'server' means the server did it itself, such as firing an
+    intention. If one is missing, the server doesn't know; updated_by is also
+    missing when the entry was never changed (updated is null).
     created_after: ISO 8601 timestamp — filter by creation time (not last update).
     created_before: ISO 8601 timestamp — filter by creation time (not last update).
     Use created_after/created_before when you care about when knowledge was first
@@ -1859,6 +1861,7 @@ async def search(
     limit: at most 100. 'has_more' is usually true: it means lower-ranked candidates
     were left out, not that they're relevant. There is no offset, so to see more,
     raise limit or narrow the search with filters.
+    created_by and updated_by say who wrote an entry: see get_knowledge.
     Scores: 'similarity' only ranks results within one search. 'cosine_similarity'
     says how close the meaning is (1 = same); it's missing if the entry has no
     embedding or the reply is 'degraded'.
