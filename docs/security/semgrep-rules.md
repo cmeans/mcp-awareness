@@ -18,7 +18,7 @@ project-specific invariants the general packs can't know about.
 
 Every SQL statement that touches an owner-scoped awareness-data table
 (`entries`, `reads`, `actions`, `embeddings`, `tool_calls`, `agents`,
-`agent_keys`, `entry_events`) must include `owner_id` in
+`agent_keys`, `entry_events`, `approval_requests`) must include `owner_id` in
 its body. The `rls_store` + RLS policies defend at two layers at runtime;
 this rule enforces the SQL-filter layer at authoring time so a regression
 in either layer has a second defense.

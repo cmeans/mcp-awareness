@@ -2146,7 +2146,7 @@ async def request_approval(action: str) -> str:
             "too_many_requests",
             f"{approvals.MAX_WAITING} requests are already waiting for the user",
             retryable=False,
-            suggestion="Cancel requests that aren't needed with cancel_approval_request",
+            suggestion="Tell the user. You can cancel requests you made and no longer need",
         )
     return json.dumps(approvals.describe(row))
 
@@ -2181,6 +2181,7 @@ async def get_approval_requests(
 @_timed
 async def cancel_approval_request(request_id: str) -> str:
     """Withdraw a request made with request_approval that is still waiting for the user.
+    Only cancel a request you made, or one the user tells you to.
     Returns: the request as JSON."""
     row = _srv.store.decide_approval_request(_srv._owner_id(), request_id, "canceled")
     if row is None:

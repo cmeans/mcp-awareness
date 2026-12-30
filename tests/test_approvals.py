@@ -22,7 +22,9 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 from typing import Any
 
 import psycopg
@@ -39,8 +41,10 @@ DEV = caller.Caller("dev", "key")
 
 
 @pytest.fixture(autouse=True)
-def _use_store(store: PostgresStore, monkeypatch: pytest.MonkeyPatch) -> None:
+def _use_store(store: PostgresStore, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(server_mod, "store", store)
+    with caller.acting_as(None):  # tests that run the cleanup directly leave one set
+        yield
 
 
 def _ask(store: PostgresStore, owner: str = TEST_OWNER, action: str = "test") -> dict[str, Any]:
@@ -201,6 +205,23 @@ class TestAnswers:
         assert store.get_approval_requests(TEST_OWNER)[0]["state"] == "expired"
         assert store.decide_approval_request(TEST_OWNER, request["id"], "approved") is None
 
+    def test_expired_ones_make_room(
+        self, store: PostgresStore, pg_dsn: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(approvals, "MAX_WAITING", 1)
+        request = _ask(store)
+        assert store.create_approval_request(TEST_OWNER, "test") is None
+        _expire(pg_dsn, request["id"])
+        _ask(store)
+
+    def test_limits(self, store: PostgresStore) -> None:
+        request = _ask(store)
+        lifetime = request["expires"] - request["created"]
+        assert abs(lifetime - timedelta(hours=24)) < timedelta(minutes=1)
+        for _ in range(19):
+            _ask(store)
+        assert store.create_approval_request(TEST_OWNER, "test") is None
+
     def test_another_user(self, store: PostgresStore) -> None:
         request = _ask(store)
         assert store.get_approval_requests("someone-else", request["id"]) == []
@@ -217,7 +238,8 @@ def test_unclassified_is_destructive(store: PostgresStore) -> None:
     """An action that doesn't say, or that this server doesn't know, shows as destructive."""
     assert approvals.Action("t", "d", lambda cur, owner: None).destructive is True
     request = _ask(store, action="from-a-newer-server")
-    assert approvals.describe(request)["destructive"] is True
+    shown = approvals.describe(request)
+    assert (shown["title"], shown["destructive"]) == ("Unknown action", True)
     with pytest.raises(KeyError):
         store.decide_approval_request(TEST_OWNER, request["id"], "approved")
     assert store.get_approval_requests(TEST_OWNER)[0]["state"] == "waiting"

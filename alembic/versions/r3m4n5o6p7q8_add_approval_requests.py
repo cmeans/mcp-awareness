@@ -20,8 +20,8 @@ Revision ID: r3m4n5o6p7q8
 Revises: q2l3m4n5o6p7
 Create Date: 2026-12-30 00:00:00.000000
 
-Row-level security lets an owner read and add their rows, and change one only while it
-is waiting: an answer can't be changed afterwards. Deleting a user deletes their rows,
+Row-level security lets an owner read their rows, add waiting ones, and change one only
+while it is waiting: an answer can't be changed afterwards. Deleting a user deletes their rows,
 through the ``owner_delete`` policy.
 """
 
@@ -59,7 +59,10 @@ def upgrade() -> None:
     table = "approval_requests"
     op.execute(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
     op.execute(f"CREATE POLICY owner_isolation ON {table} FOR SELECT USING ({owner})")
-    op.execute(f"CREATE POLICY owner_insert ON {table} FOR INSERT WITH CHECK ({owner})")
+    op.execute(f"""
+        CREATE POLICY owner_insert ON {table} FOR INSERT
+            WITH CHECK ({owner} AND state = 'waiting')
+    """)
     op.execute(f"""
         CREATE POLICY owner_decide ON {table} FOR UPDATE
             USING ({owner} AND state = 'waiting') WITH CHECK ({owner})

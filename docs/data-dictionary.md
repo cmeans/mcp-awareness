@@ -385,7 +385,7 @@ What agents asked the user to approve, and the answers. Being built: nothing use
 | `approval_requests_pkey` | `id` | B-tree (unique) | Primary key |
 | `approval_requests_owner_id_number_key` | `owner_id, number` | B-tree (unique) | An owner's requests, newest first |
 
-RLS: enabled and forced. A user's rows can be read, added and deleted (for deleting a user), and changed only while `state` is `waiting`: an answer is final.
+RLS: enabled and forced. A user's rows can be read and deleted (for deleting a user), added only as `waiting`, and changed only while `state` is `waiting`: an answer is final.
 
 ## Table: `embeddings`
 

@@ -487,7 +487,16 @@ class TestApprovalRequestsMigration:
         )
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             as_owner("bob", insert)
+        # A row can't be added already approved, or handed to someone else.
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            as_owner(
+                "alice",
+                "INSERT INTO approval_requests (id, owner_id, number, action, expires, state) "
+                "VALUES ('r2', 'alice', 2, 'test', now() + interval '1 day', 'approved')",
+            )
         assert as_owner("alice", insert) == 1
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            as_owner("alice", "UPDATE approval_requests SET owner_id = 'bob'")
         decline = "UPDATE approval_requests SET state = 'declined'"
         assert as_owner("bob", "SELECT id FROM approval_requests") == 0
         assert as_owner("bob", decline) == 0
