@@ -9,8 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- The server side of the site, which is off by default, can set up an authenticator app and ten backup codes for a person, to approve requests with later. There's no page for it yet. It needs the new `AWARENESS_SITE_CODES_KEY`; `mcp-awareness-user reset-codes` helps someone who lost theirs. Run `mcp-awareness-migrate` when upgrading. ([#600](https://github.com/cmeans/mcp-awareness/pull/600))
 - `get_stats` also shows how many calls each agent or app made, so you can find out what is using the server. An agent shows up by name if it has its own named key. ([#PR3](https://github.com/cmeans/mcp-awareness/pull/PR3))
-- The server side of the site, which is off by default, can set up an authenticator app and ten backup codes for a person, to approve requests with later. There's no page for it yet. It needs the new `AWARENESS_SITE_CODES_KEY`; `mcp-awareness-user reset-codes` helps someone who lost theirs. Run `mcp-awareness-migrate` when upgrading. ([#PR](https://github.com/cmeans/mcp-awareness/pull/PR))
 
 ### Maintenance
 - The site, which is off by default, now has a simple front page that says who is signed in, instead of "Not Found". ([#597](https://github.com/cmeans/mcp-awareness/pull/597))
