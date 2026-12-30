@@ -159,6 +159,7 @@ def test_five_wrong_codes(codes: Codes) -> None:
     soon = until - timedelta(seconds=1)
     assert codes.check(row, backup[0], soon) == Refused("locked", until=until)
     assert codes.setup(row, "Pat", backup[0], soon) == Refused("locked", until=until)
+    assert codes.setup(row, "Pat", "", soon) == Refused("locked", until=until)
     assert codes.confirm(row, "123456", soon) == Refused("locked", until=until)
     assert codes.check(row, backup[0], until) is None
     # A right one starts the count again, and typing nothing isn't a guess.
