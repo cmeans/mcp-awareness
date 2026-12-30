@@ -419,6 +419,12 @@ class TestEntryWritersMigration:
                 _set_rls_ctx(cur, owner)
                 cur.execute("SELECT COUNT(*) FROM entry_events WHERE caller->>'id' = 'dev'")
                 assert cur.fetchone() == (expected,)
+        # Only the owner can delete them, as `mcp-awareness-user delete` does.
+        for owner, deleted in (("bob", 0), ("alice", 3)):
+            with psycopg.connect(dsn) as conn, conn.cursor() as cur:
+                _set_rls_ctx(cur, owner)
+                cur.execute("DELETE FROM entry_events")
+                assert cur.rowcount == deleted
 
         command.downgrade(_alembic_config_for(dsn), self._PREVIOUS)
         with psycopg.connect(dsn) as conn, conn.cursor() as cur:

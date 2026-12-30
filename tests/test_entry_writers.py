@@ -30,7 +30,7 @@ import pytest
 
 import mcp_awareness.server as server_mod
 from mcp_awareness import caller
-from mcp_awareness.agent_keys import new_key
+from mcp_awareness.agent_keys import key_hash, new_key
 from mcp_awareness.caller import SERVER, Caller, acting_as
 from mcp_awareness.collator import generate_briefing
 from mcp_awareness.middleware import AuthMiddleware
@@ -328,6 +328,67 @@ class TestSignIn:
 
         token = jwt.encode({"sub": OWNER}, _SECRET, algorithm="HS256")
         assert await _seen_by_the_app(monkeypatch, token) is None
+
+    @pytest.mark.anyio
+    async def test_each_request_in_a_session_counts_as_its_own_caller(
+        self, store: PostgresStore, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """From the sign-in, through the MCP library, to the entry.
+
+        The library must run a tool in its request's context, not in that of the
+        request that opened the session.
+        """
+        import httpx2
+        import jwt
+
+        keys = {name: new_key()[1] for name in ("dev", "qa")}
+        agents = {key_hash(key): name for name, key in keys.items()}
+        monkeypatch.setattr(store, "get_key_owner", lambda hashed: (OWNER, agents[hashed]))
+        monkeypatch.setattr(server_mod, "store", store)
+        monkeypatch.setattr(server_mod, "STATELESS_HTTP", False)
+        monkeypatch.setattr(server_mod, "HOST", "0.0.0.0")
+        app = AuthMiddleware(server_mod._streamable_http_app(), _SECRET)
+        headers = {
+            "Accept": "application/json, text/event-stream",
+            "MCP-Protocol-Version": "2025-11-25",
+        }
+
+        async def post(token: str, method: str, params: dict[str, Any]) -> Any:
+            reply = await client.post(
+                "/mcp",
+                json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
+                headers={**headers, "Authorization": f"Bearer {token}"},
+            )
+            assert reply.status_code == 200, reply.text
+            return reply
+
+        unnamed = jwt.encode({"sub": OWNER}, _SECRET, algorithm="HS256")
+        async with (
+            server_mod.mcp.session_manager.run(),
+            httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app=app), base_url="http://test"
+            ) as client,
+        ):
+            opened = await post(
+                keys["dev"],
+                "initialize",
+                {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {},
+                    "clientInfo": {"name": "test", "version": "0"},
+                },
+            )
+            headers["mcp-session-id"] = opened.headers["mcp-session-id"]
+            for source, token in (("dev", keys["dev"]), ("qa", keys["qa"]), ("unnamed", unnamed)):
+                arguments = {"source": source, "tags": ["t"], "description": "d"}
+                await post(token, "tools/call", {"name": "remember", "arguments": arguments})
+
+        entries = store.get_knowledge(OWNER, tags=["t"])
+        assert {e.source: e.created_by for e in entries} == {
+            "dev": _DEV,
+            "qa": _QA,
+            "unnamed": None,
+        }
 
 
 def test_starting_a_second_server_changes_nothing(store: PostgresStore, pg_dsn: str) -> None:

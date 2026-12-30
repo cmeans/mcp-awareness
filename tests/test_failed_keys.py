@@ -312,6 +312,13 @@ def test_memory_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
         failed.worked(f"h{n}")
     assert list(failed._failures) == ["10.0.0.2", "10.0.0.3", "10.0.0.4"]
     assert list(failed._working) == ["h2", "h3", "h4"]
+    # What's still in use stays; the one idle longest goes.
+    failed.failed("10.0.0.2", "h")
+    failed.failed("10.0.0.5", "h")
+    failed.worked("h2")
+    failed.worked("h5")
+    assert list(failed._failures) == ["10.0.0.4", "10.0.0.2", "10.0.0.5"]
+    assert list(failed._working) == ["h4", "h2", "h5"]
 
 
 @pytest.mark.anyio
