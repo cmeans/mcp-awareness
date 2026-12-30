@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - On the same site, people can see what agents asked them to approve, approve it with a code, or decline it. ([#PR2](https://github.com/cmeans/mcp-awareness/pull/PR2))
-- On the site, which is off by default and has no page yet, people can set up an authenticator app and ten backup codes, for approving requests later. It needs the new `AWARENESS_SITE_CODES_KEY`; `mcp-awareness-user reset-codes` helps someone who lost theirs. Run `mcp-awareness-migrate` when upgrading. ([#PR](https://github.com/cmeans/mcp-awareness/pull/PR))
+- The server side of the site, which is off by default, can set up an authenticator app and ten backup codes for a person, to approve requests with later. There's no page for it yet. It needs the new `AWARENESS_SITE_CODES_KEY`; `mcp-awareness-user reset-codes` helps someone who lost theirs. Run `mcp-awareness-migrate` when upgrading. ([#PR](https://github.com/cmeans/mcp-awareness/pull/PR))
 
 ### Maintenance
 - The site, which is off by default, now has a simple front page that says who is signed in, instead of "Not Found". ([#597](https://github.com/cmeans/mcp-awareness/pull/597))
