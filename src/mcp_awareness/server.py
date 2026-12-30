@@ -126,6 +126,9 @@ OAUTH_PROXY_IP_HEADERS = [
     if h.strip()
 ]
 
+# Approval requests: being built, so off unless turned on
+APPROVALS = os.environ.get("AWARENESS_APPROVALS", "false").lower() == "true"
+
 # Embedding provider — optional, configured via env vars
 EMBEDDING_PROVIDER = os.environ.get("AWARENESS_EMBEDDING_PROVIDER", "")
 EMBEDDING_MODEL = os.environ.get("AWARENESS_EMBEDDING_MODEL", "granite-embedding:278m")
@@ -1326,11 +1329,13 @@ from .tools import (  # noqa: E402, F401
     acted_on,
     add_context,
     backfill_embeddings,
+    cancel_approval_request,
     create_record,
     delete_entry,
     get_actions,
     get_activity,
     get_alerts,
+    get_approval_requests,
     get_briefing,
     get_deleted,
     get_intentions,
@@ -1348,6 +1353,7 @@ from .tools import (  # noqa: E402, F401
     remind,
     report_alert,
     report_status,
+    request_approval,
     restore_entry,
     search,
     semantic_search,

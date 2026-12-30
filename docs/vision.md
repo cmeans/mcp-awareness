@@ -97,7 +97,7 @@ Each step requires trust boundaries — ownership, audit history, edit/view perm
 
 ## Current state
 
-Awareness today is a working personal context service with 29 tools, 5 built-in prompts, custom prompt support, ambient alerting with suppression and pattern matching, semantic search via pgvector + Ollama, intentions with time-based triggers, read/action tracking, entry relationships, and a one-line demo install. It runs on PostgreSQL 17 with auto-healing connections and background embedding generation.
+Awareness today is a working personal context service with 32 tools, 5 built-in prompts, custom prompt support, ambient alerting with suppression and pattern matching, semantic search via pgvector + Ollama, intentions with time-based triggers, read/action tracking, entry relationships, and a one-line demo install. It runs on PostgreSQL 17 with auto-healing connections and background embedding generation.
 
 What's described above is the direction — some of it is months away, some further. The architecture is designed to support it: the Store protocol, the collator, the edge provider model, the embedding pipeline, and the evaluation framework are all built with this progression in mind.
 

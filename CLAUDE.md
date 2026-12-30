@@ -93,12 +93,13 @@ src/mcp_awareness/
 ├── embeddings.py      # Embedding provider abstraction (Ollama, Null), text composition, hashing
 ├── collator.py        # Briefing generation: applies suppressions + patterns, composes summary/mention
 ├── server.py          # MCPServer (mcp SDK 2.x) wiring — initialization, owner context (contextvars), custom prompt sync
-├── tools.py           # MCP tool handlers (30 tools: CRUD, search, lifecycle, analytics)
+├── tools.py           # MCP tool handlers (32 tools: CRUD, search, lifecycle, analytics)
 ├── resources.py       # MCP resource handlers (briefing, status, knowledge, alerts, intentions, activity)
 ├── prompts.py         # MCP prompt handlers (briefing, catchup, diagnostics, knowledge-audit, onboarding)
 ├── middleware.py      # ASGI middleware: SecretPath, Health, WellKnown, AuthMiddleware (JWT + OAuth)
 ├── agent_keys.py      # Named key format: making, recognizing and hashing keys
 ├── caller.py          # Who is making the request, for recording who changed an entry
+├── approvals.py       # What the user can be asked to approve; no tool may approve
 ├── failed_keys.py     # Slows down an address that keeps sending named keys that don't work
 ├── oauth.py           # OAuth 2.1 resource server — JWKS-based token validation for external providers
 ├── cli.py             # CLI entry points: mcp-awareness-user, -agent, -token, -secret

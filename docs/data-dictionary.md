@@ -363,6 +363,30 @@ A caller with an unnamed token, or on a server without sign-in, isn't known.
 
 RLS: enabled and forced. A user's rows can be read, added and deleted (for deleting a user), never changed.
 
+## Table: `approval_requests`
+
+What agents asked the user to approve, and the answers. Being built: nothing uses it unless `AWARENESS_APPROVALS=true`, and the only action is a harmless test. Rows are kept until the user is deleted. `mcp-awareness-user export` and `delete` include a user's rows.
+
+| Column | Type | Nullable | Description |
+|--------|------|----------|-------------|
+| `id` | TEXT | No | Primary key. |
+| `owner_id` | TEXT | No | Owner. Used for query scoping and RLS. |
+| `number` | INTEGER | No | The owner's 1st, 2nd, 3rd request, and so on: what people see. Unique per owner. |
+| `action` | TEXT | No | What was asked for. The wording shown comes from the server's code, not from the agent. |
+| `state` | TEXT | No | `waiting`, `approved`, `declined` or `canceled`. A waiting request past `expires` is shown as `expired`. |
+| `created` | TIMESTAMPTZ | No | When it was made. Default: `now()`. |
+| `expires` | TIMESTAMPTZ | No | When it can no longer be approved: 24 hours after it was made. |
+| `requested_by` | JSONB | Yes | Who asked, as `{"id", "basis"}`; see [`entry_events`](#table-entry_events). `NULL` if not known. |
+| `decided` | TIMESTAMPTZ | Yes | When it was approved, declined or canceled. |
+| `decided_by` | JSONB | Yes | Who answered, in the same form. |
+
+| Index | Columns | Type | Purpose |
+|-------|---------|------|---------|
+| `approval_requests_pkey` | `id` | B-tree (unique) | Primary key |
+| `approval_requests_owner_id_number_key` | `owner_id, number` | B-tree (unique) | An owner's requests, newest first |
+
+RLS: enabled and forced. A user's rows can be read and deleted (for deleting a user), added only as `waiting`, and changed only while `state` is `waiting`: an answer is final.
+
 ## Table: `embeddings`
 
 Stores vector embeddings for semantic search. One embedding per entry per model.

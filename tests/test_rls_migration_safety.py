@@ -453,3 +453,80 @@ class TestEntryWritersMigration:
                 ]
 
         assert shape(migration_test_dsn) == shape(pg_dsn)
+
+
+class TestApprovalRequestsMigration:
+    """The approval_requests migration."""
+
+    _REVISION = "r3m4n5o6p7q8"
+    _PREVIOUS = "q2l3m4n5o6p7"
+
+    def test_upgrade_and_downgrade(self, migration_test_dsn: str) -> None:
+        dsn = migration_test_dsn
+        _upgrade_to(dsn, self._REVISION)
+        with psycopg.connect(dsn, autocommit=True) as conn, conn.cursor() as cur:
+            _provision_rls_role(conn)
+            cur.execute(
+                f"GRANT SELECT, INSERT, UPDATE, DELETE ON approval_requests TO {RLS_TEST_ROLE}"
+            )
+            cur.execute(
+                "SELECT relrowsecurity, relforcerowsecurity FROM pg_class "
+                "WHERE relname = 'approval_requests'"
+            )
+            assert cur.fetchone() == (True, True)
+
+        def as_owner(owner: str, query: str) -> int:
+            with psycopg.connect(dsn) as conn, conn.cursor() as cur:
+                _set_rls_ctx(cur, owner)
+                cur.execute(query)
+                return cur.rowcount
+
+        insert = (
+            "INSERT INTO approval_requests (id, owner_id, number, action, expires) "
+            "VALUES ('r1', 'alice', 1, 'test', now() + interval '1 day')"
+        )
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            as_owner("bob", insert)
+        # A row can't be added already approved, or handed to someone else.
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            as_owner(
+                "alice",
+                "INSERT INTO approval_requests (id, owner_id, number, action, expires, state) "
+                "VALUES ('r2', 'alice', 2, 'test', now() + interval '1 day', 'approved')",
+            )
+        assert as_owner("alice", insert) == 1
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            as_owner("alice", "UPDATE approval_requests SET owner_id = 'bob'")
+        decline = "UPDATE approval_requests SET state = 'declined'"
+        assert as_owner("bob", "SELECT id FROM approval_requests") == 0
+        assert as_owner("bob", decline) == 0
+        assert as_owner("alice", decline) == 1
+        # An answer can't be changed.
+        assert as_owner("alice", "UPDATE approval_requests SET state = 'approved'") == 0
+        assert as_owner("bob", "DELETE FROM approval_requests") == 0
+        assert as_owner("alice", "DELETE FROM approval_requests") == 1
+
+        command.downgrade(_alembic_config_for(dsn), self._PREVIOUS)
+        with psycopg.connect(dsn) as conn, conn.cursor() as cur:
+            cur.execute("SELECT to_regclass('public.approval_requests')")
+            assert cur.fetchone() == (None,)
+
+    def test_same_as_a_new_database(self, migration_test_dsn: str, pg_dsn: str) -> None:
+        """create_tables.sql and the migration make the same table."""
+        _upgrade_to(migration_test_dsn, self._REVISION)
+        PostgresStore(pg_dsn)
+
+        def shape(dsn: str) -> list[object]:
+            with psycopg.connect(dsn) as conn:
+                return [
+                    conn.execute(query).fetchall()
+                    for query in (
+                        "SELECT column_name, data_type, is_nullable, column_default"
+                        " FROM information_schema.columns"
+                        " WHERE table_name = 'approval_requests' ORDER BY ordinal_position",
+                        "SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint"
+                        " WHERE conrelid = 'approval_requests'::regclass ORDER BY 1",
+                    )
+                ]
+
+        assert shape(migration_test_dsn) == shape(pg_dsn)

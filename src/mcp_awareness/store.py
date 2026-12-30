@@ -23,7 +23,7 @@ The PostgresStore implementation lives in postgres_store.py.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, NamedTuple, Protocol, runtime_checkable
+from typing import Any, Literal, NamedTuple, Protocol, runtime_checkable
 
 from .schema import Entry, EntryType
 
@@ -467,8 +467,28 @@ class Store(Protocol):
         """
         ...
 
+    def create_approval_request(self, owner_id: str, action: str) -> dict[str, Any] | None:
+        """Ask the user to approve an action. None if too many requests are waiting."""
+        ...
+
+    def get_approval_requests(
+        self, owner_id: str, request_id: str | None = None, limit: int = 10, offset: int = 0
+    ) -> list[dict[str, Any]]:
+        """An owner's approval requests, newest first; only one if request_id is given."""
+        ...
+
+    def decide_approval_request(
+        self, owner_id: str, request_id: str, state: Literal["approved", "declined", "canceled"]
+    ) -> dict[str, Any] | None:
+        """Answer a request, and if approved, do what it asks for in the same transaction.
+
+        None if it isn't waiting any more, or doesn't exist. Only the user may approve
+        or decline: never call this with those from a tool.
+        """
+        ...
+
     def clear(self, owner_id: str) -> None:
-        """Delete all entries, reads, actions, embeddings, and tool calls for an owner."""
+        """Delete all of an owner's entries and everything recorded about them."""
         ...
 
     def ping(self, timeout: float) -> None:

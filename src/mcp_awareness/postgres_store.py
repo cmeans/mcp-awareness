@@ -34,14 +34,14 @@ import time
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import psycopg
 from psycopg import sql as psql
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
-from . import caller
+from . import approvals, caller
 from .language import SIMPLE
 from .schema import Entry, EntryType, ensure_dt, ensure_dt_optional, make_id, now_utc, to_iso
 from .store import SearchHit, SearchResults
@@ -1813,6 +1813,59 @@ class PostgresStore:
             cur.execute(_load_sql("ping"))
             cur.fetchone()
 
+    # ------------------------------------------------------------------
+    # Approval requests
+    # ------------------------------------------------------------------
+
+    def create_approval_request(self, owner_id: str, action: str) -> dict[str, Any] | None:
+        """Ask the user to approve an action. None if too many requests are waiting."""
+        lock = int(hashlib.sha256(f"approval:{owner_id}".encode()).hexdigest(), 16) % 2**63
+        with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+            self._set_rls_context(cur, owner_id)
+            cur.execute("SELECT pg_advisory_xact_lock(%s)", (lock,))
+            cur.execute(
+                _load_sql("insert_approval_request"),
+                (
+                    make_id(),
+                    owner_id,
+                    owner_id,
+                    action,
+                    now_utc() + approvals.REQUEST_LIFETIME,
+                    owner_id,
+                    approvals.MAX_WAITING,
+                ),
+            )
+            return cur.fetchone()
+
+    def get_approval_requests(
+        self, owner_id: str, request_id: str | None = None, limit: int = 10, offset: int = 0
+    ) -> list[dict[str, Any]]:
+        """An owner's approval requests, newest first; only one if request_id is given."""
+        with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+            self._set_rls_context(cur, owner_id)
+            cur.execute(
+                _load_sql("get_approval_requests"),
+                (owner_id, request_id, request_id, limit, offset),
+            )
+            return cur.fetchall()
+
+    def decide_approval_request(
+        self, owner_id: str, request_id: str, state: Literal["approved", "declined", "canceled"]
+    ) -> dict[str, Any] | None:
+        """Answer a request, and if approved, do what it asks for in the same transaction.
+
+        None if it isn't waiting any more, or doesn't exist. Only the user may approve
+        or decline: never call this with those from a tool.
+        """
+        with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+            self._set_rls_context(cur, owner_id)
+            cur.execute(_load_sql("decide_approval_request"), (state, owner_id, request_id))
+            row = cur.fetchone()
+            if row is not None and state == "approved":
+                # An unknown action or a failure raises, which undoes the approval too.
+                approvals.ACTIONS[row["action"]].run(cur, owner_id)
+            return row
+
     def clear(self, owner_id: str) -> None:
         with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             self._set_rls_context(cur, owner_id)
@@ -1822,3 +1875,4 @@ class PostgresStore:
             cur.execute(_load_sql("clear_embeddings"), (owner_id,))
             cur.execute(_load_sql("clear_entries"), (owner_id,))
             cur.execute(_load_sql("clear_entry_events"), (owner_id,))
+            cur.execute(_load_sql("clear_approval_requests"), (owner_id,))

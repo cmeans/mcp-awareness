@@ -40,6 +40,7 @@ from collections.abc import Callable
 from datetime import timedelta
 from typing import Any, NamedTuple, NoReturn, TypeVar
 
+from . import approvals
 from . import server as _srv
 from .collator import PATTERN_CONDITIONS, WEEKDAYS, generate_briefing, valid_hour_range
 from .embeddings import EmbeddingProvider, has_usable_length
@@ -2116,3 +2117,80 @@ async def get_related(
         return json.dumps([e.to_list_dict() for e in related], indent=2)
     _srv._log_reads(related, "get_related")
     return json.dumps([e.to_dict() for e in related], indent=2)
+
+
+# ---------------------------------------------------------------------------
+# Approval requests, only with AWARENESS_APPROVALS=true. There is deliberately no
+# tool to approve or decline one: that is the user's, on a page agents can't use.
+# ---------------------------------------------------------------------------
+
+
+def _approval_tool(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Offer the tool to clients only if approvals are turned on."""
+    return _srv.mcp.tool()(fn) if _srv.APPROVALS else fn
+
+
+@_approval_tool
+@_timed
+async def request_approval(action: str) -> str:
+    """Ask the user to approve something only they can allow.
+    action: what to ask for. Only 'test' exists so far; approving it changes nothing.
+    Nothing happens unless the user approves. You can't approve it, and neither can
+    another agent. The request expires after 24 hours: use get_approval_requests
+    to see the answer.
+    Returns: the request as JSON, with its id, number, state and expiry."""
+    _validate_enum(action, "action", set(approvals.ACTIONS))
+    row = _srv.store.create_approval_request(_srv._owner_id(), action)
+    if row is None:
+        _error_response(
+            "too_many_requests",
+            f"{approvals.MAX_WAITING} requests are already waiting for the user",
+            retryable=False,
+            suggestion="Tell the user. You can cancel requests you made and no longer need",
+        )
+    return json.dumps(approvals.describe(row))
+
+
+@_approval_tool
+@_timed
+async def get_approval_requests(
+    request_id: str | None = None, limit: int | None = None, offset: int | None = None
+) -> str:
+    """See what was asked of the user with request_approval, newest first, and the answers.
+    request_id: only this request.
+    state is waiting, approved, declined, canceled or expired.
+    This tool always returns structured JSON."""
+    pv = _validate_pagination(limit, offset)
+    if isinstance(pv, str):
+        _error_response(
+            "invalid_parameter",
+            pv,
+            retryable=False,
+            param="limit" if "limit" in pv else "offset",
+            value=limit if "limit" in pv else offset,
+        )
+    limit, offset = pv
+    assert limit is not None  # _validate_pagination guarantees a default
+    rows = _srv.store.get_approval_requests(
+        _srv._owner_id(), request_id, limit=limit + 1, offset=offset or 0
+    )
+    return json.dumps(_paginate([approvals.describe(r) for r in rows], limit, offset), indent=2)
+
+
+@_approval_tool
+@_timed
+async def cancel_approval_request(request_id: str) -> str:
+    """Withdraw a request made with request_approval that is still waiting for the user.
+    Only cancel a request you made, or one the user tells you to.
+    Returns: the request as JSON."""
+    row = _srv.store.decide_approval_request(_srv._owner_id(), request_id, "canceled")
+    if row is None:
+        _error_response(
+            "not_waiting",
+            f"No waiting request with id {request_id!r}",
+            retryable=False,
+            param="request_id",
+            value=request_id,
+            suggestion="get_approval_requests shows each request's state",
+        )
+    return json.dumps(approvals.describe(row))
