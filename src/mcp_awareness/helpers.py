@@ -279,19 +279,33 @@ def _suggest(value: str, valid_values: set[str] | list[str]) -> str | None:
     return best
 
 
-# Sent as \uXXXX even so. Some clients take the first three for the end of a line, and lone
-# surrogates can't be sent at all. The rest are invisible or change the direction of the text,
-# which can hide something from a reader. U+200C and U+200D aren't here: ordinary text uses them.
+# Sent as \uXXXX even so. Some clients end a line at U+0085, U+2028 or U+2029, and lone
+# surrogates can't be sent at all. The rest are control characters, or invisible, or change the
+# direction of the text, so they could hide something from a reader. Left as they are, because
+# ordinary text and emoji need them: U+200C, U+200D and U+FE00 to U+FE0F.
 _ESCAPED = re.compile(
-    "[\x85\u2028\u2029\ud800-\udfff"
-    "\u200b\u2060\ufeff\u202a-\u202e\u2066-\u2069\U000e0000-\U000e007f]"
+    "[\x7f-\x9f\xad\u061c\u180e\u200b\u200e\u200f\u2028-\u202e\u2060-\u206f\u3164\ufeff"
+    "\ufff9-\ufffb\ud800-\udfff\U000e0000-\U000e0fff]"
 )
+_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
+def _escape(found: re.Match[str]) -> str:
+    return json.dumps(found[0])[1:-1]
+
+
+def json_text(value: Any) -> str:
+    """*value* as JSON to store as an entry's content, with letters a search can find.
+
+    Lone surrogates stay escaped: Postgres can't store them.
+    """
+    return _SURROGATE.sub(_escape, json.dumps(value, ensure_ascii=False))
 
 
 def to_reply(value: Any) -> str:
     """*value* as JSON for an agent: no spacing, and letters as they are (#610)."""
     text = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
-    return _ESCAPED.sub(lambda found: json.dumps(found[0])[1:-1], text)
+    return _ESCAPED.sub(_escape, text)
 
 
 def _error_response(

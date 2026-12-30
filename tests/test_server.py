@@ -6874,6 +6874,7 @@ class TestReplySize:
         }
         await server_mod.delete_entry(entry_id=first["id"])
         found["get_deleted"] = await server_mod.get_deleted()
+        assert "old one" in await server_mod.get_deleted(include_history="true")
         await server_mod.restore_entry(entry_id=first["id"])
         for name, reply in found.items():
             expected = asked["id"] if name == "get_intentions" else first["id"]
@@ -6899,23 +6900,30 @@ class TestReplySize:
     def test_one_way_to_make_a_reply(self) -> None:
         for name in ("tools", "resources"):
             code = (Path(server_mod.__file__).parent / f"{name}.py").read_text()
-            assert "return json.dumps(" not in code and "indent=" not in code
+            assert "json.dumps" not in code and "indent=" not in code
 
     @pytest.mark.parametrize(
         "char",
-        [
-            "\x85",
-            "\u2028",
-            "\u2029",
-            "\ud800",
-            "\u200b",
-            "\u202e",
-            "\u2066",
-            "\ufeff",
-            "\U000e0041",
-        ],
+        "\x7f\x85\x9b\x9f\xad\u061c\u180e\u200b\u200e\u200f\u2028\u2029\u202a\u202e\u2060\u2066"
+        "\u2069\u206f\u3164\ufeff\ufff9\ufffb\ud800\udfff\U000e0001\U000e0041\U000e0100\U000e01ef",
     )
     def test_characters_that_stay_escaped(self, char: str) -> None:
         reply = to_reply({"text": f"a{char}b"})
         assert reply.isascii() and "\\u" in reply
         assert json.loads(reply) == {"text": f"a{char}b"}
+
+    def test_characters_ordinary_text_needs(self) -> None:
+        assert to_reply("نمی‌خواهم 👩‍💻 ❤️") == '"نمی‌خواهم 👩‍💻 ❤️"'
+
+    @pytest.mark.anyio
+    async def test_json_content_can_be_searched(self) -> None:
+        """A client's JSON content arrives parsed, and was stored as \\uXXXX."""
+        kept = {"city": "東京", "broken": "\ud800"}
+        made = await server_mod.remember(source="s", tags=["t"], description="a", content=kept)
+        entry_id = json.loads(made)["id"]
+        for city in ("東京", "大阪"):
+            kept["city"] = city
+            await server_mod.update_entry(entry_id=entry_id, content=kept)
+            entry = server_mod.store.get_entry_by_id(server_mod._owner_id(), entry_id)
+            assert entry is not None and city in entry.data["content"]
+            assert json.loads(entry.data["content"]) == kept

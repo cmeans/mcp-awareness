@@ -56,6 +56,7 @@ from .helpers import (
     _validate_enum,
     _validate_pagination,
     _validate_timestamp,
+    json_text,
     to_reply,
 )
 from .language import (
@@ -632,7 +633,7 @@ async def remember(
         # Pydantic may deserialize JSON strings into dicts/lists before our
         # str type hint is checked. Serialize back to ensure content is always a string.
         if not isinstance(content, str):
-            content = json.dumps(content)
+            content = json_text(content)
         data["content"] = content
         data["content_type"] = content_type
     text_for_detect = compose_detection_text("note", data)
@@ -1088,7 +1089,7 @@ async def update_entry(
     if content is not None and "content" not in updates:
         # Non-record types (note/pattern/context) persist
         # content as a string; stringify non-string payloads for consistency.
-        updates["content"] = content if isinstance(content, str) else json.dumps(content)
+        updates["content"] = content if isinstance(content, str) else json_text(content)
     try:
         result = _srv.store.update_entry(_srv._owner_id(), entry_id, updates, _checked_version)
     except SchemaVersionChangedError as e:
@@ -1419,13 +1420,14 @@ async def get_deleted(
     mode: str | None = None,
     limit: int | None = None,
     offset: int | None = None,
+    include_history: str | None = None,
 ) -> str:
     """List all entries in the trash (soft-deleted, recoverable).
     Returns entries with their IDs so they can be restored via restore_entry.
     Trashed entries auto-purge after 30 days.
     since: ISO 8601 timestamp — only return entries deleted after this time.
-    mode: omit for full entries, 'list' for metadata only. Full entries come without
-    their change history: to see it, restore the entry, then use get_knowledge.
+    mode: omit for full entries, 'list' for metadata only.
+    include_history: 'true' to include each entry's change history in full entries.
     Use limit/offset for pagination."""
     pv = _validate_pagination(limit, offset)
     if isinstance(pv, str):
@@ -1445,7 +1447,8 @@ async def get_deleted(
     if mode == "list":
         page = _paginate([e.to_list_dict() for e in entries], limit, offset)
     else:
-        page = _paginate([e.to_dict() for e in entries], limit, offset)
+        history = include_history == "true"
+        page = _paginate([e.to_dict(history=history) for e in entries], limit, offset)
     return to_reply(page)
 
 
