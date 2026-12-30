@@ -250,6 +250,7 @@ See the [Auth Setup Guide](docs/auth-setup.md) for complete configuration instru
 | `AWARENESS_SITE_URL` | _(empty)_ | The address of the site where the user will approve requests, for example `https://my.example.com`. It needs an address of its own. Empty: no site. So far it can only sign people in: see the [Auth Setup Guide](docs/auth-setup.md#the-site-being-built). |
 | `AWARENESS_SITE_CLIENT_ID` | _(required for the site)_ | The site's client ID at your sign-in provider |
 | `AWARENESS_SITE_CLIENT_SECRET` | _(required for the site)_ | Its client secret |
+| `AWARENESS_SITE_CODES_KEY` | _(empty)_ | Encrypts what people's authenticator codes are made from. At least 32 characters: make one with `mcp-awareness-secret`, and keep a copy outside the server. If it's lost or changed, everyone has to set up their codes again. Empty: no codes. |
 
 #### Session persistence (optional)
 

@@ -1,7 +1,8 @@
 /* name: create_tables */
 /* mode: templated */
 /* DDL for all tables: users, entries, reads, actions, embeddings, tool_calls, agents,
-   agent_keys, entry_events, approval_requests, site_sessions.
+   agent_keys, entry_events, approval_requests, site_sessions,
+   one_time_codes.
    Creates tables, indexes (B-tree, GIN, HNSW), and the pgvector extension.
    {{default_owner}} — escaped default owner ID for column DEFAULT values
    {{embedding_dimensions}} — vector dimension for the embeddings VECTOR column
@@ -264,5 +265,18 @@ CREATE TABLE IF NOT EXISTS site_sessions (
     created    TIMESTAMPTZ NOT NULL DEFAULT now(),
     expires    TIMESTAMPTZ NOT NULL
 );
+ALTER TABLE site_sessions ADD COLUMN IF NOT EXISTS authenticated TIMESTAMPTZ;
 CREATE INDEX IF NOT EXISTS idx_site_sessions_owner
     ON site_sessions(owner_id);
+
+/* The codes a user approves requests with. The secrets are encrypted. */
+CREATE TABLE IF NOT EXISTS one_time_codes (
+    owner_id        TEXT PRIMARY KEY,
+    secret          TEXT,
+    last_step       BIGINT NOT NULL DEFAULT 0,
+    backup_codes    JSONB NOT NULL DEFAULT '[]',
+    pending_secret  TEXT,
+    pending_expires TIMESTAMPTZ,
+    wrong_tries     INTEGER NOT NULL DEFAULT 0,
+    locked_until    TIMESTAMPTZ
+);

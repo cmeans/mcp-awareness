@@ -295,7 +295,7 @@ async def test_a_sign_in_that_took_too_long(
     assert "too late" in caplog.text
 
 
-@pytest.mark.parametrize("cookie", ["x", "a.b.c.d", ".".join(["A" * 43] * 3)])
+@pytest.mark.parametrize("cookie", ["x", "a.b.c.d.0", ".".join(["A" * 43] * 4)])
 async def test_a_sign_in_cookie_that_isnt_ours(
     browser: httpx2.AsyncClient, caplog: pytest.LogCaptureFixture, cookie: str
 ) -> None:

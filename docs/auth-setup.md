@@ -239,6 +239,15 @@ AWARENESS_SITE_CLIENT_SECRET=...
 - **You're the same user there as in your chat apps**: the site finds users as described under [Resolution order](#resolution-order). If you changed `AWARENESS_OAUTH_USER_CLAIM`, the provider has to put that claim in ID tokens too. The provider also has to use the same issuer, and the same user ID (`sub`), for both applications.
 - **Signing out** ends the site's sign-in, not the one at your provider.
 
+### Codes for approving
+
+People will approve with a six-digit code from an authenticator app, or one of ten backup codes. To let them set that up, also set `AWARENESS_SITE_CODES_KEY` to a secret of its own (`mcp-awareness-secret` makes one). Keep a copy outside the server and apart from the database's backups: without it, everyone has to set up their codes again.
+
+- **Setting up needs a sign-in from the last 10 minutes.** The site asks your provider to check again who it is (`prompt=login`). If the provider doesn't say when it last checked (`auth_time` in the ID token), the server trusts that it did, and logs that.
+- **Each code works once.** Five wrong ones in a row stop all codes for 15 minutes.
+- **The user is told** in their next briefing when codes are set up, when new backup codes are made, and after five wrong codes.
+- **Someone lost their phone and their backup codes?** Make sure it's really them, then run `mcp-awareness-user reset-codes <user-id>`. It removes their codes and signs them out of the site.
+
 ## User provisioning
 
 ### Pre-provision via CLI (recommended for early access)

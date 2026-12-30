@@ -22,10 +22,13 @@ The PostgresStore implementation lives in postgres_store.py.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime
-from typing import Any, Literal, NamedTuple, Protocol, runtime_checkable
+from typing import Any, Literal, NamedTuple, Protocol, TypeVar, runtime_checkable
 
 from .schema import Entry, EntryType
+
+T = TypeVar("T")
 
 # How long soft-deleted entries remain recoverable before auto-purge
 TRASH_RETENTION_DAYS = 30
@@ -487,16 +490,32 @@ class Store(Protocol):
         """
         ...
 
-    def create_site_session(self, owner_id: str, token_hash: str, expires: datetime) -> None:
-        """Sign a browser in, and delete the owner's sessions that have ended."""
+    def create_site_session(
+        self, owner_id: str, token_hash: str, expires: datetime, authenticated: datetime | None
+    ) -> None:
+        """Sign a browser in, and delete the owner's sessions that have ended.
+
+        *authenticated*: when the provider checked who it is, or None if that's not known.
+        """
         ...
 
     def get_site_session(self, token_hash: str) -> dict[str, Any] | None:
-        """Who is signed in with a cookie (owner_id, display_name, email), or None."""
+        """Who is signed in with a cookie, or None.
+
+        owner_id, display_name, email and authenticated (see create_site_session).
+        """
         ...
 
     def delete_site_session(self, token_hash: str) -> None:
         """Sign a browser out."""
+        ...
+
+    def get_codes_state(self, owner_id: str) -> dict[str, Any]:
+        """codes_set_up, and approvals_locked_until (or None)."""
+        ...
+
+    def change_codes(self, owner_id: str, work: Callable[[dict[str, Any]], T]) -> T:
+        """Run *work* on a user's codes with the row locked, and save what it changed."""
         ...
 
     def clear(self, owner_id: str) -> None:

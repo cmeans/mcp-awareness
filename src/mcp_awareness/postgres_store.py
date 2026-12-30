@@ -32,9 +32,10 @@ import os
 import threading
 import time
 from collections import defaultdict
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar
 
 import psycopg
 from psycopg import sql as psql
@@ -62,6 +63,8 @@ _DEFAULT_OWNER = os.environ.get("AWARENESS_DEFAULT_OWNER", "system")
 TOOL_CALL_RETENTION_DAYS = 90
 
 logger = logging.getLogger(__name__)
+
+T = TypeVar("T")
 
 _SQL_DIR = Path(__file__).parent / "sql"
 _sql_cache: dict[str, str] = {}
@@ -1866,15 +1869,19 @@ class PostgresStore:
                 approvals.ACTIONS[row["action"]].run(cur, owner_id)
             return row
 
-    def create_site_session(self, owner_id: str, token_hash: str, expires: datetime) -> None:
+    def create_site_session(
+        self, owner_id: str, token_hash: str, expires: datetime, authenticated: datetime | None
+    ) -> None:
         """Sign a browser in, and delete the owner's sessions that have ended."""
         with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             self._set_rls_context(cur, owner_id)
             cur.execute(_load_sql("delete_expired_site_sessions"), (owner_id,))
-            cur.execute(_load_sql("insert_site_session"), (token_hash, owner_id, expires))
+            cur.execute(
+                _load_sql("insert_site_session"), (token_hash, owner_id, expires, authenticated)
+            )
 
     def get_site_session(self, token_hash: str) -> dict[str, Any] | None:
-        """Who is signed in with a cookie (owner_id, display_name, email), or None."""
+        """Who is signed in with a cookie, or None."""
         with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             # The owner isn't known yet: this shows only the row with this hash.
             cur.execute("SELECT set_config('app.session_hash', %s, true)", (token_hash,))
@@ -1887,6 +1894,36 @@ class PostgresStore:
             cur.execute("SELECT set_config('app.session_hash', %s, true)", (token_hash,))
             cur.execute(_load_sql("delete_site_session"), (token_hash,))
 
+    def get_codes_state(self, owner_id: str) -> dict[str, Any]:
+        """codes_set_up, and approvals_locked_until (or None)."""
+        with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+            self._set_rls_context(cur, owner_id)
+            cur.execute(_load_sql("one_time_codes_state"), (owner_id,))
+            return cur.fetchone() or {"codes_set_up": False, "approvals_locked_until": None}
+
+    def change_codes(self, owner_id: str, work: Callable[[dict[str, Any]], T]) -> T:
+        """Run *work* on a user's codes with the row locked, and save what it changed."""
+        with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+            self._set_rls_context(cur, owner_id)
+            cur.execute(_load_sql("lock_one_time_codes"), (owner_id,))
+            row = cur.fetchone()
+            assert row is not None
+            result = work(row)
+            cur.execute(
+                _load_sql("update_one_time_codes"),
+                (
+                    row["secret"],
+                    row["last_step"],
+                    json.dumps(row["backup_codes"]),
+                    row["pending_secret"],
+                    row["pending_expires"],
+                    row["wrong_tries"],
+                    row["locked_until"],
+                    owner_id,
+                ),
+            )
+            return result
+
     def clear(self, owner_id: str) -> None:
         with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             self._set_rls_context(cur, owner_id)
@@ -1898,3 +1935,4 @@ class PostgresStore:
             cur.execute(_load_sql("clear_entry_events"), (owner_id,))
             cur.execute(_load_sql("clear_approval_requests"), (owner_id,))
             cur.execute(_load_sql("clear_site_sessions"), (owner_id,))
+            cur.execute(_load_sql("clear_one_time_codes"), (owner_id,))

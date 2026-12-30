@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import hashlib
 import hmac
 import json
@@ -35,7 +36,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple, TypeVar
 from urllib.error import HTTPError
 
@@ -44,11 +45,13 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from . import caller
+from .codes import LOCKED_FOR, MAX_WRONG, Codes, Refused
 from .failed_keys import address_group
 from .helpers import safe_url_for_log
 from .oauth import OAuthTokenValidator
 from .oauth_proxy import RateLimiter, resolve_client_ip
-from .schema import now_utc
+from .schema import Entry, EntryType, make_id, now_utc, to_iso
 
 logger = logging.getLogger(__name__)
 
@@ -59,9 +62,13 @@ SESSION_LIFETIME = timedelta(days=7)
 # How long someone has to finish signing in at the provider. A new user may have to wait
 # for an emailed code, and look for it among the spam.
 _SIGN_IN_SECONDS = 1800
+# Setting up codes takes a sign-in this recent, so an old one left open can't do it.
+_FRESH = timedelta(minutes=10)
 # ``__Host-`` makes browsers refuse these from any other address, subdomains included.
 SESSION_COOKIE = "__Host-awareness"
 SIGN_IN_COOKIE = "__Host-awareness-signin"
+
+_BODY_MAX_BYTES = 1000
 
 _PROVIDER_TIMEOUT = 10
 _PROVIDER_MAX_BYTES = 1024 * 1024
@@ -170,6 +177,7 @@ class SiteMiddleware:
         user_claim: str = "sub",
         jwks_uri: str = "",
         ip_headers: list[str] | None = None,
+        codes_key: str = "",
     ) -> None:
         self.app = app
         self._url = check_url(url)
@@ -195,6 +203,15 @@ class SiteMiddleware:
             "/site/signout": ("POST", self._sign_out),
             "/site/me": ("GET", self._me),
         }
+        self._codes: Codes | None = None
+        if codes_key:
+            # Authenticator apps show the address, so two servers' codes aren't mixed up.
+            self._codes = Codes(codes_key, f"Awareness ({self._host_name})")
+            self._routes |= {
+                "/site/codes/setup": ("POST", self._set_up_codes),
+                "/site/codes/confirm": ("POST", self._confirm_codes),
+                "/site/codes/backup": ("POST", self._new_backup_codes),
+            }
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or not self._is_site(scope):
@@ -269,6 +286,9 @@ class SiteMiddleware:
             "state": state,
             "nonce": nonce,
         }
+        fresh = "1" if request.query_params.get("fresh") == "1" else "0"
+        if fresh == "1":  # ask again who it is, even if already signed in there
+            query["prompt"] = "login"
         if provider.pkce:
             digest = hashlib.sha256(verifier.encode()).digest()
             query["code_challenge"] = base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
@@ -278,7 +298,7 @@ class SiteMiddleware:
             provider.authorization_endpoint + separator + urllib.parse.urlencode(query), 303
         )
         path = base64.urlsafe_b64encode(back_to.encode()).rstrip(b"=").decode()
-        cookie = ".".join((state, nonce, verifier, path))
+        cookie = ".".join((state, nonce, verifier, path, fresh))
         self._set_cookie(response, SIGN_IN_COOKIE, cookie, _SIGN_IN_SECONDS)
         return response
 
@@ -300,23 +320,23 @@ class SiteMiddleware:
                 400,
             )
         started = cookie.split(".")
-        if len(started) != 4 or not all(_TOKEN.fullmatch(part) for part in started[:3]):
+        if len(started) != 5 or not all(_TOKEN.fullmatch(part) for part in started[:3]):
             logger.info("Site: the sign-in cookie isn't one of ours")
             return _failed()
-        state, nonce, verifier, path = started
+        state, nonce, verifier, path, fresh = started
         # The answer has to belong to the sign-in that this browser started. If it doesn't,
         # that sign-in goes on: any link can bring a wrong answer here.
         if not hmac.compare_digest(request.query_params.get("state", "").encode(), state.encode()):
             error = request.query_params.get("error")
             logger.info("Site: an answer came back for another sign-in (error: %.100r)", error)
             return _failed()
-        response = await self._finish_sign_in(request, nonce, verifier, path)
+        response = await self._finish_sign_in(request, nonce, verifier, path, fresh == "1")
         # Each try counts once, whatever came of it.
         self._set_cookie(response, SIGN_IN_COOKIE, "", 0)
         return response
 
     async def _finish_sign_in(
-        self, request: Request, nonce: str, verifier: str, path: str
+        self, request: Request, nonce: str, verifier: str, path: str, fresh: bool
     ) -> Response:
         params = request.query_params
         code = params.get("code")
@@ -324,11 +344,16 @@ class SiteMiddleware:
             logger.info("Site: the provider didn't sign the user in: %.100r", params.get("error"))
             return _failed()
         try:
-            owner_id = await self._run(
+            found = await self._run(
                 self._provider_threads, self._who_is, code, params.get("iss"), nonce, verifier
             )
-            if owner_id is None:
+            if found is None:
                 return _failed()
+            owner_id, authenticated = found
+            if authenticated is None and fresh:
+                # It was asked to check again, and doesn't say if it did.
+                logger.info("Site: the provider doesn't say when it checked who the user is")
+                authenticated = now_utc()
             if not owner_id:
                 return _page(
                     "No user here", "You signed in, but this server has no user for you.", 403
@@ -338,6 +363,7 @@ class SiteMiddleware:
                 self._database_threads,
                 self._start_session,
                 owner_id,
+                authenticated,
                 token,
                 request.cookies.get(SESSION_COOKIE, ""),
             )
@@ -353,13 +379,20 @@ class SiteMiddleware:
         self._set_cookie(response, SESSION_COOKIE, token, int(SESSION_LIFETIME.total_seconds()))
         return response
 
-    def _start_session(self, owner_id: str, token: str, previous: str) -> None:
-        self._store.create_site_session(owner_id, _hash(token), now_utc() + SESSION_LIFETIME)
+    def _start_session(
+        self, owner_id: str, authenticated: datetime | None, token: str, previous: str
+    ) -> None:
+        self._store.create_site_session(
+            owner_id, _hash(token), now_utc() + SESSION_LIFETIME, authenticated
+        )
         if _TOKEN.fullmatch(previous):  # signing in again replaces this browser's session
             self._store.delete_site_session(_hash(previous))
 
-    def _who_is(self, code: str, iss: str | None, nonce: str, verifier: str) -> str | None:
-        """The user a sign-in belongs to; "" if there's none here, None if it isn't valid."""
+    def _who_is(
+        self, code: str, iss: str | None, nonce: str, verifier: str
+    ) -> tuple[str, datetime | None] | None:
+        """The user a sign-in belongs to ("" if there's none here), and when the provider
+        checked who it is, if it says. None if the sign-in isn't valid."""
         provider = self._find_provider()
         # RFC 9207: the answer names its provider, so another's can't be passed off as it.
         if (iss is None and provider.names_issuer) or (iss or self._issuer) != self._issuer:
@@ -388,7 +421,8 @@ class SiteMiddleware:
                 self._issuer,
                 "yes" if claims.get("email_verified") == "true" else "no",
             )
-        return owner_id or ""
+        checked = claims.get("auth_time")
+        return owner_id or "", datetime.fromtimestamp(int(checked), UTC) if checked else None
 
     def _redeem(self, provider: _Provider, code: str, verifier: str) -> tuple[str, str] | None:
         """Exchange the code for (ID token, access token); None if the provider refuses it."""
@@ -472,7 +506,17 @@ class SiteMiddleware:
             return _error(503, "unavailable", "Can't check who is signed in; try again shortly")
         if user is None:
             return _error(401, "signed_out", "Not signed in")
-        return JSONResponse({"name": user["display_name"] or user["email"] or user["owner_id"]})
+        shown: dict[str, Any] = {"name": _name(user)}
+        if self._codes:
+            try:
+                state = await self._run(
+                    self._database_threads, self._store.get_codes_state, user["owner_id"]
+                )
+            except _Unavailable:
+                return _error(503, "unavailable", "Can't check your codes; try again shortly")
+            until = state["approvals_locked_until"]
+            shown |= {**state, "approvals_locked_until": to_iso(until) if until else None}
+        return JSONResponse(shown)
 
     async def _sign_out(self, request: Request) -> Response:
         """End this browser's session here. The provider's own sign-in isn't touched."""
@@ -488,10 +532,118 @@ class SiteMiddleware:
         self._set_cookie(response, SESSION_COOKIE, "", 0)
         return response
 
+    # ------------------------------------------------------------------
+    # Codes
+    # ------------------------------------------------------------------
 
-def _error(status: int, code: str, message: str) -> Response:
+    async def _set_up_codes(self, request: Request) -> Response:
+        """Give the secret for an authenticator app. Nothing changes until it's confirmed."""
+        assert self._codes is not None
+        return await self._change_codes(request, self._codes.setup, fresh=True)
+
+    async def _confirm_codes(self, request: Request) -> Response:
+        assert self._codes is not None
+        return await self._change_codes(
+            request, self._codes.confirm, tell="The codes that approve requests were set up"
+        )
+
+    async def _new_backup_codes(self, request: Request) -> Response:
+        assert self._codes is not None
+        return await self._change_codes(
+            request,
+            self._codes.new_backup_codes,
+            tell="New backup codes for approving requests were made",
+        )
+
+    async def _change_codes(
+        self, request: Request, change: Callable[..., Any], fresh: bool = False, tell: str = ""
+    ) -> Response:
+        """Change the signed-in user's codes with *change*, and answer with what it returns."""
+        code = await _typed_code(request)
+        try:
+            user = await self._user(request)
+            if user is None:
+                return _error(401, "signed_out", "Not signed in")
+            now = now_utc()
+            checked = user["authenticated"]
+            if fresh and (checked is None or checked < now - _FRESH):
+                return _error(403, "fresh_sign_in_needed", "Please sign in again first")
+            typed = (_name(user), code) if fresh else (code,)
+            result = await self._run(
+                self._database_threads,
+                self._store.change_codes,
+                user["owner_id"],
+                lambda row: change(row, *typed, now),
+            )
+        except _Unavailable:
+            return _error(503, "unavailable", "Can't do that right now; try again shortly")
+        if isinstance(result, Refused):
+            just_locked = result.until == now + LOCKED_FOR
+            tell = f"Someone signed in as them typed {MAX_WRONG} wrong codes" if just_locked else ""
+        if tell:
+            # The answer can hold codes that are shown only once, so it's sent regardless.
+            with contextlib.suppress(_Unavailable):
+                await self._run(self._database_threads, self._tell, user["owner_id"], tell)
+        return _refusal(result) if isinstance(result, Refused) else JSONResponse(result)
+
+    def _tell(self, owner_id: str, what: str) -> None:
+        """Put a notice in the user's next briefing, in case it wasn't them."""
+        now = now_utc()
+        notice = Entry(
+            id=make_id(),
+            type=EntryType.INTENTION,
+            source="awareness-server",
+            tags=["security"],
+            created=now,
+            expires=None,
+            data={
+                "goal": f"Tell the user: {what} on {self._host_name} at"
+                f" {now:%Y-%m-%d %H:%M} UTC. If that wasn't them, they should tell whoever"
+                " runs this server at once.",
+                "state": "pending",
+                "deliver_at": to_iso(now),
+                "urgency": "high",
+                "learned_from": "awareness-server",
+            },
+        )
+        with caller.acting_as(caller.SERVER):
+            self._store.add(owner_id, notice)
+
+
+async def _typed_code(request: Request) -> str:
+    """The code in a JSON body; "" if there's none, or it isn't one."""
+    body = b""
+    async for part in request.stream():
+        body += part
+        if len(body) > _BODY_MAX_BYTES:
+            return ""
+    try:
+        data = json.loads(body)
+    except (ValueError, RecursionError):
+        return ""
+    code = data.get("code") if isinstance(data, dict) else None
+    return code if isinstance(code, str) else ""
+
+
+def _name(user: dict[str, Any]) -> str:
+    return str(user["display_name"] or user["email"] or user["owner_id"])
+
+
+def _refusal(refused: Refused) -> Response:
+    """The reply for a code that wasn't accepted."""
+    if refused.code == "locked":
+        assert refused.until is not None
+        return _error(
+            429, "locked", "Too many wrong codes. Please wait.", until=to_iso(refused.until)
+        )
+    if refused.code == "wrong_code":
+        return _error(403, "wrong_code", "That code didn't match.", tries_left=refused.tries_left)
+    return _error(409, "codes_not_set_up", "Codes aren't set up yet.")
+
+
+def _error(status: int, code: str, message: str, **more: Any) -> Response:
     return JSONResponse(
-        {"error": {"code": code, "message": message}},
+        {"error": {"code": code, "message": message, **more}},
         status_code=status,
         headers={"Retry-After": "5"} if status == 503 else None,
     )

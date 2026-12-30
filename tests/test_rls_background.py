@@ -111,6 +111,7 @@ _RLS_TABLES = (
     "entry_events",
     "approval_requests",
     "site_sessions",
+    "one_time_codes",
 )
 _RLS_SEQUENCES = (
     "reads_id_seq",

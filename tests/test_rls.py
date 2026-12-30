@@ -55,6 +55,7 @@ _RLS_TABLES = (
     "entry_events",
     "approval_requests",
     "site_sessions",
+    "one_time_codes",
 )
 _RLS_SEQUENCES = (
     "reads_id_seq",
@@ -159,6 +160,7 @@ def rls_store(pg_dsn: str, monkeypatch: pytest.MonkeyPatch) -> PostgresStore:
         cur.execute("DELETE FROM entry_events")
         cur.execute("DELETE FROM approval_requests")
         cur.execute("DELETE FROM site_sessions")
+        cur.execute("DELETE FROM one_time_codes")
 
 
 class TestRLSEntries:
@@ -1127,7 +1129,8 @@ class TestRLSAgentKeys:
         run(agent_main, "add", "dev", "--user", "alice")
         rls_store.upsert_preference("alice", "k", "global", [], {"value": "1"})
         assert rls_store.create_approval_request("alice", "test") is not None
-        rls_store.create_site_session("alice", "hash", now_utc() + timedelta(days=1))
+        rls_store.create_site_session("alice", "hash", now_utc() + timedelta(days=1), None)
+        rls_store.change_codes("alice", lambda row: row.update(secret="encrypted"))
         run(agent_main, "disable", "dev", "--user", "alice")
         assert "disabled" in run(agent_main, "list", "--user", "alice")
         run(agent_main, "enable", "dev", "--user", "alice")
@@ -1143,6 +1146,14 @@ class TestRLSAgentKeys:
         assert [r["state"] for r in exported["approval_requests"]] == ["waiting"]
         (session,) = exported["site_sessions"]
         assert session.keys() == {"created", "expires"}
+        assert exported["codes_set_up"] is True
+        assert "encrypted" not in json.dumps(exported)
+        assert "Removed" in run(user_main, "reset-codes", "alice")
+        assert json.loads(run(user_main, "export", "alice"))["codes_set_up"] is False
+        assert rls_store.get_site_session("hash") is None
+        with pytest.raises(SystemExit):
+            run(user_main, "reset-codes", "alice")
+        rls_store.change_codes("alice", lambda row: None)
         deleted = run(user_main, "delete", "alice", "--confirm")
         assert "1 tool calls, 1 agents, 1 named keys" in deleted
         with psycopg.connect(pg_dsn) as conn:
@@ -1151,3 +1162,4 @@ class TestRLSAgentKeys:
             left = conn.execute("SELECT COUNT(*) FROM approval_requests WHERE owner_id = 'alice'")
             assert left.fetchone() == (0,)
             assert conn.execute("SELECT COUNT(*) FROM site_sessions").fetchone() == (0,)
+            assert conn.execute("SELECT COUNT(*) FROM one_time_codes").fetchone() == (0,)

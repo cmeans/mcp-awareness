@@ -583,5 +583,8 @@ class OAuthTokenValidator:
                 result["email_verified"] = _email_verified(payload)
         if payload.get("name"):
             result["name"] = str(payload["name"])
+        # When the provider last checked who the user is (only some say).
+        if isinstance(payload.get("auth_time"), int):
+            result["auth_time"] = str(payload["auth_time"])
 
         return result
