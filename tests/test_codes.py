@@ -188,11 +188,11 @@ def test_a_new_phone(codes: Codes) -> None:
 
 def test_a_setup_that_took_too_long(codes: Codes) -> None:
     row = _row()
-    assert codes.confirm(row, "123456", NOW) == Refused("codes_not_set_up")
+    assert codes.confirm(row, "123456", NOW) == Refused("setup_ended")
     secret = codes.setup(row, "Pat", "", NOW)["secret"]
     assert codes.confirm(row, " - ", NOW) == Refused("wrong_code", tries_left=5)
     late = NOW + SETUP_LIFETIME
-    assert codes.confirm(row, _app_code(secret, late), late) == Refused("codes_not_set_up")
+    assert codes.confirm(row, _app_code(secret, late), late) == Refused("setup_ended")
 
 
 def test_the_key(codes: Codes) -> None:
@@ -204,7 +204,7 @@ def test_the_key(codes: Codes) -> None:
     other, unreadable = Codes("x" * 32, "Awareness"), Refused("codes_unreadable")
     for code in (*backup, "123456", ""):
         assert other.check(row, code, NOW) == unreadable
-        assert other.setup(row, "Pat", code, NOW) == unreadable
+        assert other.setup(row, "Pat", code or "1", NOW) == unreadable
     assert (row["wrong_tries"], row["pending_secret"]) == (0, None)
     codes.setup(row, "Pat", backup[0], NOW)
     assert other.confirm(row, "123456", NOW) == unreadable
@@ -266,7 +266,11 @@ async def test_setting_up(
     assert "were set up on my.example.com" in notice
 
     # Again, for a new phone: that takes a code.
-    assert (await _post(browser, "setup")).json()["error"]["tries_left"] == 5
+    reply = await _post(browser, "setup", " ")
+    assert (reply.status_code, reply.json()["error"]["code"]) == (409, "code_needed")
+    reply = await _post(browser, "confirm", "123456")
+    assert (reply.status_code, reply.json()["error"]["code"]) == (409, "setup_ended")
+    assert (await _post(browser, "setup", "nope")).json()["error"]["tries_left"] == 4
     assert (await _post(browser, "setup", backup[0])).status_code == 200
     assert len((await _post(browser, "backup", backup[1])).json()["backup_codes"]) == 10
     assert len(_notices(store)) == 2

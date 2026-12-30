@@ -839,6 +839,10 @@ def _refusal(refused: Refused) -> Response:
         return _not_found()
     if refused.code == "action_failed":
         return _error(500, "action_failed", "That didn't work. Nothing was changed.")
+    if refused.code == "code_needed":
+        return _error(409, "code_needed", "Codes are already set up, so this needs one.")
+    if refused.code == "setup_ended":
+        return _error(409, "setup_ended", "There's no setup to confirm. Start again.")
     return _error(409, "codes_not_set_up", "Codes aren't set up yet.")
 
 
