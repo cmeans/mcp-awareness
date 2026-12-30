@@ -26,6 +26,7 @@ import asyncio
 import base64
 import hashlib
 import hmac
+import html
 import json
 import logging
 import re
@@ -120,12 +121,22 @@ def _hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-def _page(title: str, text: str, status: int, retry_after: int | None = None) -> HTMLResponse:
-    """A page for when signing in goes wrong. Fixed text only."""
+_SIGN_IN_LINK = '<a href="/site/signin">Sign in</a>'
+_SIGN_OUT_BUTTON = '<form method="post" action="/site/signout"><button>Sign out</button></form>'
+
+
+def _page(
+    title: str,
+    text: str,
+    status: int,
+    retry_after: int | None = None,
+    action: str = _SIGN_IN_LINK,
+) -> HTMLResponse:
+    """A plain page. *title* and *action* are fixed HTML; *text* is escaped."""
     return HTMLResponse(
         f'<!DOCTYPE html><html lang="en"><meta charset="utf-8">'
         f'<meta name="viewport" content="width=device-width"><title>{title}</title>'
-        f'<h1>{title}</h1><p>{text}</p><p><a href="/site/signin">Sign in</a></p></html>',
+        f"<h1>{title}</h1><p>{html.escape(text)}</p>{action}</html>",
         status_code=status,
         headers=None if retry_after is None else {"Retry-After": str(retry_after)},
     )
@@ -190,6 +201,7 @@ class SiteMiddleware:
         self._provider_threads = ThreadPoolExecutor(4, thread_name_prefix="site-provider")
         self._database_threads = ThreadPoolExecutor(4, thread_name_prefix="site-database")
         self._routes = {
+            "/": ("GET", self._front),
             "/site/signin": ("GET", self._sign_in),
             "/site/callback": ("GET", self._callback),
             "/site/signout": ("POST", self._sign_out),
@@ -465,6 +477,17 @@ class SiteMiddleware:
         )
         return user
 
+    async def _front(self, request: Request) -> Response:
+        """Stands in until the site has its real page."""
+        try:
+            user = await self._user(request)
+        except _Unavailable:
+            return _unavailable()
+        if user is None:
+            return _page("Awareness", "You're not signed in.", 200)
+        text = f"You're signed in as {_name(user)}. There's nothing to do here yet."
+        return _page("Awareness", text, 200, action=_SIGN_OUT_BUTTON)
+
     async def _me(self, request: Request) -> Response:
         try:
             user = await self._user(request)
@@ -472,7 +495,7 @@ class SiteMiddleware:
             return _error(503, "unavailable", "Can't check who is signed in; try again shortly")
         if user is None:
             return _error(401, "signed_out", "Not signed in")
-        return JSONResponse({"name": user["display_name"] or user["email"] or user["owner_id"]})
+        return JSONResponse({"name": _name(user)})
 
     async def _sign_out(self, request: Request) -> Response:
         """End this browser's session here. The provider's own sign-in isn't touched."""
@@ -487,6 +510,10 @@ class SiteMiddleware:
         response = RedirectResponse("/", 303)
         self._set_cookie(response, SESSION_COOKIE, "", 0)
         return response
+
+
+def _name(user: dict[str, Any]) -> str:
+    return str(user["display_name"] or user["email"] or user["owner_id"])
 
 
 def _error(status: int, code: str, message: str) -> Response:

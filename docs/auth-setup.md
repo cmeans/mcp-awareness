@@ -222,7 +222,7 @@ Other OIDC-compliant providers (Auth0, Cloudflare Access, Keycloak, AWS Cognito)
 
 ## The site (being built)
 
-People will approve what can't be undone on a site of their own, not in a chat. So far the site can only sign them in, and it has no page yet. Leave it off unless you're developing it.
+People will approve what can't be undone on a site of their own, not in a chat. So far the site can only sign them in, and its only page says who is signed in. Leave it off unless you're developing it.
 
 It needs an address that nothing else uses, OAuth sign-in as set up above, and an application of its own at your provider. It must be a confidential one (with a client secret), and its redirect address is `https://my.example.com/site/callback`. In WorkOS, that's a first-party OAuth application under Connect.
 
