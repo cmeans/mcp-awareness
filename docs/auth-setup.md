@@ -233,6 +233,8 @@ AWARENESS_SITE_CLIENT_SECRET=...
 ```
 
 - **The two addresses are separate.** The site's address answers only the site's own paths, and never the MCP endpoint. Your proxy has to pass on the original `Host` header.
+- **To try it on your own computer,** use `http://127.0.0.1:<port>`, not `http://localhost:<port>`: Docker Compose's health check asks `localhost`, gets the site instead, and marks the server unhealthy.
+- **People have 30 minutes to finish signing in**, enough for an emailed code. If a sign-in fails, the server's log says why.
 - **Tokens and agents' keys don't work on the site.** Only signing in there with a browser does. The browser gets a random cookie, never a token, and stays signed in for 7 days.
 - **You're the same user there as in your chat apps**: the site finds users as described under [Resolution order](#resolution-order). If you changed `AWARENESS_OAUTH_USER_CLAIM`, the provider has to put that claim in ID tokens too. The provider also has to use the same issuer, and the same user ID (`sub`), for both applications.
 - **Signing out** ends the site's sign-in, not the one at your provider.

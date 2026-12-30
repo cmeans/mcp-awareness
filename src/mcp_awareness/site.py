@@ -56,8 +56,9 @@ T = TypeVar("T")
 
 # How long a sign-in lasts. Signing in shows requests; approving one needs a code as well.
 SESSION_LIFETIME = timedelta(days=7)
-# How long someone has to finish signing in at the provider.
-_SIGN_IN_SECONDS = 600
+# How long someone has to finish signing in at the provider. A new user may have to wait
+# for an emailed code, and look for it among the spam.
+_SIGN_IN_SECONDS = 1800
 # ``__Host-`` makes browsers refuse these from any other address, subdomains included.
 SESSION_COOKIE = "__Host-awareness"
 SIGN_IN_COOKIE = "__Host-awareness-signin"
@@ -273,13 +274,23 @@ class SiteMiddleware:
         """The browser is back from the provider: find out who it is and sign it in."""
         if refused := self._too_many(request):
             return refused
-        started = request.cookies.get(SIGN_IN_COOKIE, "").split(".")
+        cookie = request.cookies.get(SIGN_IN_COOKIE, "")
+        if not cookie:
+            logger.info("Site: a sign-in came back too late, twice, or to another browser")
+            return _page(
+                "Please sign in again",
+                "That sign-in took too long, was already used, or began in another browser.",
+                400,
+            )
+        started = cookie.split(".")
         if len(started) != 4 or not all(_TOKEN.fullmatch(part) for part in started[:3]):
+            logger.info("Site: the sign-in cookie isn't one of ours")
             return _failed()
         state, nonce, verifier, path = started
         # The answer has to belong to the sign-in that this browser started. If it doesn't,
         # that sign-in goes on: any link can bring a wrong answer here.
         if not hmac.compare_digest(request.query_params.get("state", "").encode(), state.encode()):
+            logger.info("Site: an answer came back for another sign-in")
             return _failed()
         response = await self._finish_sign_in(request, nonce, verifier, path)
         # Each try counts once, whatever came of it.
@@ -350,7 +361,15 @@ class SiteMiddleware:
         if claims.pop("client_id", self._client_id) != self._client_id:
             logger.warning("Site: the ID token is for another application")
             return None
-        return self._resolve_user(claims, access_token) or ""
+        owner_id = self._resolve_user(claims, access_token)
+        if owner_id is None:
+            logger.warning(
+                "Site: no user here for %.200r from %s (its ID token has a verified email: %s)",
+                claims["owner_id"],
+                self._issuer,
+                "yes" if claims.get("email_verified") == "true" else "no",
+            )
+        return owner_id or ""
 
     def _redeem(self, provider: _Provider, code: str, verifier: str) -> tuple[str, str] | None:
         """Exchange the code for (ID token, access token); None if the provider refuses it."""

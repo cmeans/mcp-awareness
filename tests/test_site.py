@@ -184,6 +184,7 @@ async def test_sign_in_and_out(
     assert sent["client_id"] == CLIENT
     assert sent["redirect_uri"] == f"{SITE}/site/callback"
     assert sent["scope"] == "openid profile email"
+    assert sent["code_challenge_method"] == "S256"
 
     reply = await _finish(browser, provider, sent)
     assert (reply.status_code, reply.headers["location"]) == (303, "/requests?id=4")
@@ -270,9 +271,39 @@ async def test_a_stray_answer_changes_nothing(
     assert (await _finish(browser, provider, sent)).status_code == 303
 
 
-async def test_a_sign_in_takes_ten_minutes_at_most(browser: httpx2.AsyncClient) -> None:
-    (cookie,) = (await browser.get("/site/signin")).headers.get_list("set-cookie")
-    assert "max-age=600;" in cookie.lower()
+async def test_a_sign_in_takes_half_an_hour_at_most(
+    browser: httpx2.AsyncClient, provider: Provider, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level("INFO")
+    reply = await browser.get("/site/signin")
+    (cookie,) = reply.headers.get_list("set-cookie")
+    assert "max-age=1800;" in cookie.lower()
+    browser.cookies.clear()  # as the browser does after that
+    late = await browser.get("/site/callback?code=abc&state=x")
+    assert late.status_code == 400
+    assert "took too long" in late.text
+    assert 'href="/site/signin"' in late.text
+    assert "too late" in caplog.text
+
+
+@pytest.mark.parametrize("cookie", ["x", "a.b.c.d"])
+async def test_a_sign_in_cookie_that_isnt_ours(
+    browser: httpx2.AsyncClient, provider: Provider, cookie: str
+) -> None:
+    browser.cookies.set(site_mod.SIGN_IN_COOKIE, cookie)
+    assert (await browser.get("/site/callback?code=abc&state=a")).status_code == 400
+    assert provider.redeemed == {}
+
+
+async def test_a_made_up_cookie_is_nobody(
+    browser: httpx2.AsyncClient, provider: Provider, pg_dsn: str
+) -> None:
+    """Even where row-level security doesn't apply, as for these tests' superuser."""
+    await _finish(browser, provider, await _start(browser))
+    assert len(_sessions(pg_dsn)) == 1
+    browser.cookies.clear()
+    browser.cookies.set(site_mod.SESSION_COOKIE, "A" * 43)
+    assert (await browser.get("/site/me")).status_code == 401
 
 
 @pytest.mark.parametrize(("ahead", "status"), [(5, 303), (50, 303), (300, 400)])
@@ -301,6 +332,7 @@ async def test_another_browser_cant_finish_it(
     "claims",
     [
         {"nonce": "another sign-in's"},
+        {"nonce": None},
         {"aud": "another-app"},
         {"aud": [CLIENT, "another-app"], "azp": "another-app"},
         {"iss": "https://other.example.com"},
@@ -328,14 +360,26 @@ async def test_the_provider_refuses_the_code(
     assert SECRET not in caplog.text
 
 
+@pytest.mark.parametrize(("verified", "logged"), [(True, "yes"), (False, "no")])
 async def test_someone_without_a_user_is_refused(
-    browser: httpx2.AsyncClient, provider: Provider, pg_dsn: str
+    browser: httpx2.AsyncClient,
+    provider: Provider,
+    pg_dsn: str,
+    caplog: pytest.LogCaptureFixture,
+    verified: bool,
+    logged: str,
 ) -> None:
     sent = await _start(browser)
-    stranger = provider.id_token(sent["nonce"], sub="user_2", email="sam@example.com")
+    stranger = provider.id_token(
+        sent["nonce"], sub="user_2", email="sam@example.com", email_verified=verified
+    )
     provider.token_reply = {"id_token": stranger, "access_token": "opaque"}
     assert (await _finish(browser, provider, sent)).status_code == 403
     assert _sessions(pg_dsn) == []
+    # The log says why, without the email itself.
+    assert f"'user_2' from {provider.issuer}" in caplog.text
+    assert f"verified email: {logged}" in caplog.text
+    assert "sam@example.com" not in caplog.text
 
 
 async def test_the_provider_is_down(browser: httpx2.AsyncClient, provider: Provider) -> None:
@@ -356,9 +400,13 @@ async def test_signing_keys_cant_be_fetched(
     assert (await _finish(browser, provider, await _start(browser))).status_code == 503
 
 
+@pytest.mark.parametrize("plain", ["authorization_endpoint", "token_endpoint"])
 async def test_the_secret_never_goes_over_plain_http(
-    browser: httpx2.AsyncClient, provider: Provider, monkeypatch: pytest.MonkeyPatch
+    browser: httpx2.AsyncClient, provider: Provider, monkeypatch: pytest.MonkeyPatch, plain: str
 ) -> None:
+    for endpoint in ("authorization_endpoint", "token_endpoint"):
+        provider.config[endpoint] = "https://auth.example.com/x"
+    provider.config[plain] = "http://auth.example.com/x"
     app = browser._transport.app  # type: ignore[attr-defined]
     app._issuer = "https://auth.example.com"
     monkeypatch.setattr(site_mod, "_fetch_json", lambda _: provider.config)
