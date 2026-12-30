@@ -41,6 +41,7 @@ from mcp_awareness.postgres_store import PostgresStore
 from .test_cli import _ensure_users_table
 
 _SECRET = "test-secret-for-named-keys-0123456789"
+_SCOPE = {"type": "http", "client": ("192.0.2.1", 1)}
 
 
 @pytest.fixture
@@ -92,7 +93,7 @@ def _signed(**claims: Any) -> str:
     )
 
 
-async def _request(token: str, path: str = "/mcp") -> tuple[int, dict[str, Any], dict[str, Any]]:
+async def _request(token: str, path: str = "/m/mcp") -> tuple[int, dict[str, Any], dict[str, Any]]:
     """Send one request; returns status, the JSON reply and what the app saw."""
     seen: dict[str, Any] = {}
     sent: list[dict[str, Any]] = []
@@ -460,7 +461,7 @@ class TestLookupLimit:
     async def test_a_burst_leaves_room_for_others(self, slow: Any, store: PostgresStore) -> None:
         """Different keys, all hanging: most connections stay free."""
         app = AuthMiddleware(lambda *_: None, _SECRET)
-        burst = [asyncio.create_task(app._key_owner(new_key()[1])) for _ in range(12)]
+        burst = [asyncio.create_task(app._key_owner(new_key()[1], _SCOPE)) for _ in range(12)]
         await asyncio.sleep(0.1)
         assert slow.running == middleware._MAX_KEY_LOOKUPS <= store._pool.max_size // 2
         slow.release.set()
@@ -476,7 +477,10 @@ class TestLookupLimit:
         app = AuthMiddleware(lambda *_: None, _SECRET)
         token = new_key()[1]
         for _ in range(4):
-            assert await asyncio.gather(*(app._token_valid(token) for _ in range(3))) == [False] * 3
+            assert (
+                await asyncio.gather(*(app._token_valid(token, _SCOPE) for _ in range(3)))
+                == [False] * 3
+            )
         assert slow.most == middleware._MAX_KEY_LOOKUPS
         slow.release.set()
 
@@ -487,7 +491,7 @@ class TestLookupLimit:
         """Whether for a turn or for the database's answer."""
         monkeypatch.setattr(middleware, "_KEY_LOOKUP_TIMEOUT", 0.05)
         app = AuthMiddleware(lambda *_: None, _SECRET)
-        burst = (app._key_owner(new_key()[1]) for _ in range(5))
+        burst = (app._key_owner(new_key()[1], _SCOPE) for _ in range(5))
         refused = await asyncio.wait_for(asyncio.gather(*burst, return_exceptions=True), 1)
         assert [type(r) for r in refused] == [middleware._KeyLookupFailed] * 5
         assert slow.most == middleware._MAX_KEY_LOOKUPS
@@ -495,7 +499,7 @@ class TestLookupLimit:
         assert len(warnings) == 1  # Not one for each refused request.
         slow.release.set()
         monkeypatch.setattr(middleware, "_KEY_LOOKUP_TIMEOUT", 5)
-        assert await app._key_owner(new_key()[1]) == "alice"
+        assert await app._key_owner(new_key()[1], _SCOPE) == "alice"
 
     @pytest.mark.anyio
     async def test_a_flood_of_failures_does_not_fill_the_log(
@@ -512,7 +516,7 @@ class TestLookupLimit:
         app = AuthMiddleware(lambda *_: None, _SECRET)
         for _ in range(5):
             with pytest.raises(middleware._KeyLookupFailed):
-                await app._key_owner(new_key()[1])
+                await app._key_owner(new_key()[1], _SCOPE)
         assert caplog.text.count("RuntimeError: db down") == 1
 
     @pytest.mark.anyio
@@ -530,7 +534,7 @@ class TestLookupLimit:
         reported: list[Any] = []
         asyncio.get_running_loop().set_exception_handler(lambda _, ctx: reported.append(ctx))
         app = AuthMiddleware(lambda *_: None, _SECRET)
-        assert await app._token_valid(new_key()[1]) is False
+        assert await app._token_valid(new_key()[1], _SCOPE) is False
         await asyncio.sleep(0.3)
         gc.collect()
         assert reported == []

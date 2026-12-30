@@ -834,7 +834,8 @@ class TestAuthMiddleware:
             ("/favicon.ico", 200),
             ("/icons/awareness-64.svg", 200),
             ("/.well-known/oauth-protected-resource", 200),
-            ("/mcp", 401),
+            ("/secret/mcp", 401),
+            ("/mcp", 404),
         ],
     )
     async def test_undecodable_authorization_header(self, path: str, expected: int) -> None:
@@ -932,25 +933,27 @@ class TestAuthMiddleware:
 
     @pytest.mark.anyio
     @pytest.mark.parametrize(
-        ("mount", "path"),
+        ("mount", "path", "expected"),
         [
-            ("/secret", "/secret/health/"),
-            ("/secret", "/secret/healthz"),
-            ("/secret", "/secret/health/../mcp"),
-            ("/secret", "//secret/health"),
-            ("/secret", "/secret/HEALTH"),
-            ("/secret", "/secret/livez/"),
-            ("", "/health/"),
-            ("", "/livez/x"),
-            ("", "/healthz"),
+            ("/secret", "/secret/health/", 401),
+            ("/secret", "/secret/healthz", 401),
+            ("/secret", "/secret/health/../mcp", 401),
+            ("/secret", "//secret/health", 404),
+            ("/secret", "/secret/HEALTH", 401),
+            ("/secret", "/secret/livez/", 401),
+            ("", "/health/", 401),
+            ("", "/livez/x", 401),
+            ("", "/healthz", 401),
         ],
     )
-    async def test_only_exact_health_paths_skip_auth(self, mount: str, path: str) -> None:
+    async def test_only_exact_health_paths_skip_auth(
+        self, mount: str, path: str, expected: int
+    ) -> None:
         """The public paths match exactly: no prefix, suffix, case or slash variants."""
         app = AuthMiddleware(_dummy_app, _JWT_SECRET, mount_path=mount)
         scope = {"type": "http", "path": path, "method": "GET", "headers": []}
         status, _body = await _collect_response(app, scope)
-        assert status == 401
+        assert status == expected
 
     @pytest.mark.anyio
     async def test_prefixed_health_paths_need_auth_without_mount_path(self) -> None:

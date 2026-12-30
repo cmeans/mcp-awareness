@@ -24,13 +24,16 @@ import pathlib
 import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
+from functools import partial
 from typing import Any
 
 from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from .agent_keys import KEY_PREFIX, is_well_formed, key_hash
+from .failed_keys import FailedKeys, address_group
 from .health import HEALTH_TIMEOUT
+from .oauth_proxy import resolve_client_ip
 
 logger = logging.getLogger(__name__)
 
@@ -240,6 +243,14 @@ class _KeyLookupFailed(Exception):
     """The database couldn't say whether a named key is still active."""
 
 
+class _TooManyFailedKeys(Exception):
+    """The caller's address sent too many keys that don't work."""
+
+    def __init__(self, wait: int) -> None:
+        super().__init__()
+        self.wait = wait
+
+
 class _UnknownUser(Exception):
     """The token is valid, but belongs to no user of this server."""
 
@@ -305,12 +316,15 @@ class AuthMiddleware:
         max_concurrent_per_owner: int = 3,
         mount_path: str = "",
         require_verified_email: bool = True,
+        ip_headers: list[str] | None = None,
     ) -> None:
         self.app = app
+        self._ip_headers = ip_headers
         self.require_verified_email = require_verified_email
         # Health and liveness are public: at the root, and under the secret path when
         # one is set (SecretPathMiddleware runs inside this one and serves them there).
         prefix = mount_path.rstrip("/")
+        self._prefix = prefix
         self._public_paths = {"/favicon.ico", HEALTH_PATH, LIVENESS_PATH}
         # /<mount>/health answers without a token, but a token it accepts shows more
         # (the server's _public_health_check). Root /health shows the same either way.
@@ -329,6 +343,8 @@ class AuthMiddleware:
         # Key lookups come before the limit above, so they have a limit of their own.
         self._key_lookups = asyncio.Semaphore(_MAX_KEY_LOOKUPS)
         self._key_lookup_failure_logged_at: float | None = None
+        self._failed_keys = FailedKeys()
+        self._failed_keys_logged_at: float | None = None
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -346,7 +362,7 @@ class AuthMiddleware:
         # /health is public, but a token it accepts marks the request, so the reply
         # can include what only signed-in callers see. Never refused for the token.
         if path in self._health_paths:
-            if has_bearer and await self._token_valid(token):
+            if has_bearer and await self._token_valid(token, scope):
                 scope = dict(scope)
                 scope["state"] = {**scope.get("state", {}), _AUTHENTICATED: True}
             await self.app(scope, receive, send)
@@ -361,13 +377,18 @@ class AuthMiddleware:
             await self.app(scope, receive, send)
             return
 
+        # Outside the secret path there is nothing to sign in to: don't check the token.
+        if self._prefix and not path.startswith(f"{self._prefix}/"):
+            await Response("Not Found", status_code=404)(scope, receive, send)
+            return
+
         if not has_bearer:
             resp = self._unauthorized("Missing or invalid Authorization header")
             await resp(scope, receive, send)
             return
 
         try:
-            owner_id, error = await self._authenticate(token)
+            owner_id, error = await self._authenticate(token, scope)
         except _SigningKeysUnavailable:
             # Our side can't check the token right now. A 401 would make the
             # client throw away a token that may well be valid (#420).
@@ -379,6 +400,14 @@ class AuthMiddleware:
             await resp(scope, receive, send)
             return
 
+        except _TooManyFailedKeys as exc:
+            resp = JSONResponse(
+                {"error": "Too many keys that don't work from this address; try again later"},
+                status_code=429,
+                headers={"Retry-After": str(exc.wait)},
+            )
+            await resp(scope, receive, send)
+            return
         except _KeyLookupFailed:
             resp = JSONResponse(
                 {"error": "Can't check the key right now; try again shortly"},
@@ -443,7 +472,7 @@ class AuthMiddleware:
                 else:
                     self._owner_inflight[owner_id] = new_count
 
-    async def _token_valid(self, token: str) -> bool:
+    async def _token_valid(self, token: str, scope: Scope) -> bool:
         """Whether a token is valid, for /<mount>/health, without looking up the user.
 
         Unlike _authenticate it never looks up the user or the provider's userinfo, so
@@ -454,7 +483,7 @@ class AuthMiddleware:
         """
         if token.startswith(KEY_PREFIX):
             try:
-                owner_id = await asyncio.wait_for(self._key_owner(token), HEALTH_TIMEOUT)
+                owner_id = await asyncio.wait_for(self._key_owner(token, scope), HEALTH_TIMEOUT)
             except Exception:
                 logger.debug("Key sent to /health not checked", exc_info=True)
                 return False
@@ -471,16 +500,17 @@ class AuthMiddleware:
             return False
         return True
 
-    async def _authenticate(self, token: str) -> tuple[str | None, str | None]:
+    async def _authenticate(self, token: str, scope: Scope) -> tuple[str | None, str | None]:
         """Validate a token: (owner_id, None) if accepted, else (None, error or None).
 
         Raises _SigningKeysUnavailable when the OAuth provider's keys can't be had,
         _UserLookupFailed when the user can't be looked up, _KeyLookupFailed when a
-        named key can't be, and _UnknownUser when the token is valid but belongs to no
+        named key can't be, _TooManyFailedKeys when the caller's address sent too many
+        that don't work, and _UnknownUser when the token is valid but belongs to no
         user here.
         """
         if token.startswith(KEY_PREFIX):
-            owner_id = await self._key_owner(token)
+            owner_id = await self._key_owner(token, scope)
             return (
                 owner_id,
                 None if owner_id else "Key revoked, expired or unknown, or its agent is disabled",
@@ -518,35 +548,72 @@ class AuthMiddleware:
         else:
             logger.warning("Named keys can't be checked: the lookup failed", exc_info=exc)
 
-    async def _key_owner(self, key: str) -> str | None:
+    def _check_failed_keys(self, group: str, hashed: str) -> None:
+        """Raise _TooManyFailedKeys if this address has to wait before trying this key."""
+        wait = self._failed_keys.wait(group, hashed)
+        if not wait:
+            return
+        now = time.monotonic()
+        last = self._failed_keys_logged_at
+        if last is None or now - last >= _KEYS_UNAVAILABLE_LOG_INTERVAL:
+            self._failed_keys_logged_at = now
+            logger.warning(
+                "Too many named keys that don't work from %s: refusing more for a while. "
+                "Others may be refused too; this is logged once a minute.",
+                group,
+            )
+        raise _TooManyFailedKeys(wait)
+
+    async def _key_owner(self, key: str, scope: Scope) -> str | None:
         """The user a named key belongs to, or None if the key isn't active.
 
-        Raises _KeyLookupFailed when the database can't say.
+        Raises _KeyLookupFailed when the database can't say, and _TooManyFailedKeys
+        when the caller's address has to wait.
         """
+        group = address_group(resolve_client_ip(scope, ip_headers=self._ip_headers))
+        hashed = key_hash(key)
+        self._check_failed_keys(group, hashed)
+        if not is_well_formed(key):
+            self._failed_keys.failed(group, hashed)
+            return None
+        return await self._look_up_key(group, hashed)
+
+    async def _look_up_key(self, group: str, hashed: str) -> str | None:
         from .server import store
 
-        if not is_well_formed(key):
-            return None
         try:
             async with asyncio.timeout(_KEY_LOOKUP_TIMEOUT):
                 await self._key_lookups.acquire()
+                try:
+                    # Again: others from this address may have failed while this waited.
+                    self._check_failed_keys(group, hashed)
+                except _TooManyFailedKeys:
+                    self._key_lookups.release()
+                    raise
                 # In a thread, so the database can't block the event loop. The slot is
                 # freed when the lookup ends, not when its request gives up: the thread
                 # runs on regardless.
-                lookup = asyncio.ensure_future(
-                    asyncio.to_thread(store.get_key_owner, key_hash(key))
-                )
-                lookup.add_done_callback(self._key_lookup_ended)
+                lookup = asyncio.ensure_future(asyncio.to_thread(store.get_key_owner, hashed))
+                lookup.add_done_callback(partial(self._key_lookup_ended, group, hashed))
                 owner_id: str | None = await asyncio.shield(lookup)
+        except _TooManyFailedKeys:
+            raise
         except Exception as exc:
             self._log_key_lookup_failed(exc)
             raise _KeyLookupFailed from exc
         return owner_id
 
-    def _key_lookup_ended(self, lookup: asyncio.Future[str | None]) -> None:
+    def _key_lookup_ended(
+        self, group: str, hashed: str, lookup: asyncio.Future[str | None]
+    ) -> None:
+        """Free the slot and count the result, even if nobody is waiting for it any more."""
         self._key_lookups.release()
-        if not lookup.cancelled():
-            lookup.exception()  # Seen, even if nobody is waiting for it any more.
+        if lookup.cancelled() or lookup.exception() is not None:
+            return
+        if lookup.result() is None:
+            self._failed_keys.failed(group, hashed)
+        else:
+            self._failed_keys.worked(hashed)
 
     def _try_self_signed(self, token: str) -> tuple[str | None, str | None]:
         """Validate a self-signed JWT (from mcp-awareness-token CLI).

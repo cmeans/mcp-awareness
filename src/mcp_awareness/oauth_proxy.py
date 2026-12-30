@@ -118,7 +118,7 @@ def resolve_client_ip(
     raw_headers = dict(scope.get("headers", []))
 
     for header_name in chain:
-        value = raw_headers.get(header_name.lower().encode(), b"").decode().strip()
+        value = raw_headers.get(header_name.lower().encode(), b"").decode("latin-1").strip()
         if value:
             return str(value)
 
@@ -552,7 +552,7 @@ class OAuthProxyMiddleware:
 
     def _check_ip_header_fallback(self, scope: Scope, resolved_ip: str) -> None:
         """Warn if IP resolution is falling back to ASGI client address."""
-        if self._ip_header_warned:
+        if self._ip_header_warned or self._ip_headers == []:  # empty: none expected
             return
 
         client: tuple[str, int] | None = scope.get("client")

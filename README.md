@@ -233,7 +233,7 @@ The server is running on port 8420. Point any MCP client at `http://localhost:84
 | `AWARENESS_OAUTH_REQUIRE_VERIFIED_EMAIL` | `true` | Match users by email only if the provider says the email is verified |
 | `AWARENESS_OAUTH_PROXY` | `false` | Enable OAuth proxy workaround for Claude Desktop/Claude.ai |
 | `AWARENESS_OAUTH_PROXY_BAN_DURATION` | `3600` | Auto-ban duration (seconds) for bogus OAuth requests |
-| `AWARENESS_OAUTH_PROXY_IP_HEADERS` | `CF-Connecting-IP,X-Real-IP` | Trusted IP header priority chain |
+| `AWARENESS_OAUTH_PROXY_IP_HEADERS` | `CF-Connecting-IP,X-Real-IP` | Headers that hold the caller's address, first match wins; used by the OAuth proxy and to limit named keys that don't work. Name only one your own proxy sets: see the [Auth Setup Guide](docs/auth-setup.md#mcp-awareness-token) |
 | `AWARENESS_OAUTH_PROXY_RATE_AUTHORIZE` | `60` | Max `/authorize` requests per minute per IP |
 | `AWARENESS_OAUTH_PROXY_RATE_TOKEN` | `60` | Max `/token` requests per minute per IP |
 | `AWARENESS_OAUTH_PROXY_RATE_REGISTER` | `30` | Max `/register` requests per minute per IP |

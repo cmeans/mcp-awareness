@@ -1140,6 +1140,7 @@ def _wrap_with_auth(app: Any) -> Any:
         resource_metadata_url=_build_resource_metadata_url(),
         max_concurrent_per_owner=MAX_CONCURRENT_PER_OWNER,
         mount_path=MOUNT_PATH,
+        ip_headers=OAUTH_PROXY_IP_HEADERS,
     )
 
 

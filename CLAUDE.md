@@ -98,6 +98,7 @@ src/mcp_awareness/
 ├── prompts.py         # MCP prompt handlers (briefing, catchup, diagnostics, knowledge-audit, onboarding)
 ├── middleware.py      # ASGI middleware: SecretPath, Health, WellKnown, AuthMiddleware (JWT + OAuth)
 ├── agent_keys.py      # Named key format: making, recognizing and hashing keys
+├── failed_keys.py     # Slows down an address that keeps sending named keys that don't work
 ├── oauth.py           # OAuth 2.1 resource server — JWKS-based token validation for external providers
 ├── cli.py             # CLI entry points: mcp-awareness-user, -agent, -token, -secret
 ├── migrate.py         # Alembic migration CLI (mcp-awareness-migrate entry point)
