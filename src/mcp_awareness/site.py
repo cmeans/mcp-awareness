@@ -265,11 +265,11 @@ class SiteMiddleware:
         self._database_threads = ThreadPoolExecutor(4, thread_name_prefix="site-database")
         try:
             self._page = _load_page(PAGE_FOLDER)
+            if not self._page:
+                logger.warning("Site: its page isn't installed (scripts/fetch-page.py gets it)")
         except OSError:  # agents don't need the page, so the server starts without it
             logger.warning("Site: can't read its page in %s", PAGE_FOLDER, exc_info=True)
             self._page = {}
-        if not self._page:
-            logger.warning("Site: its page isn't installed (scripts/fetch-page.py gets it)")
         self._routes = {
             "/": ("GET", self._front),
             "/site/signin": ("GET", self._sign_in),

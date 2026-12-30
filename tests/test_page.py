@@ -261,9 +261,11 @@ def test_no_page(
     assert "AWARENESS_SITE_CODES_KEY isn't set" in caplog.text
     # A page it can't read doesn't stop the server: agents don't need it.
     monkeypatch.setattr(site_mod, "_load_page", Mock(side_effect=PermissionError))
+    caplog.clear()
     with caplog.at_level(logging.WARNING):
         _app(provider, monkeypatch)
     assert "can't read its page" in caplog.text
+    assert "isn't installed" not in caplog.text  # fetching it again wouldn't help
 
 
 @pytest.mark.anyio

@@ -20,7 +20,7 @@ scripts/page.json says which release file, and its SHA-256. The Docker image and
 scripts/holodeck/install-locked.sh both use this. It needs only Python itself, and does
 nothing if that version is already in place, so a second run needs no network.
 
-Usage: fetch-page.py [folder]     (default: src/mcp_awareness/page)
+Usage: fetch-page.py
 """
 
 from __future__ import annotations
