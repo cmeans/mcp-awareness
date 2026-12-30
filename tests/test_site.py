@@ -127,6 +127,7 @@ def _app(provider: Provider, monkeypatch: pytest.MonkeyPatch) -> Any:
 def _settings(provider: Provider, monkeypatch: pytest.MonkeyPatch) -> None:
     for name, value in {
         "AUTH_REQUIRED": True,
+        "MOUNT_PATH": "",  # test_integration.py can leave one set
         "JWT_SECRET": JWT_SECRET,
         "OAUTH_ISSUER": provider.issuer,
         "OAUTH_JWKS_URI": "",
