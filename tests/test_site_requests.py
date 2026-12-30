@@ -17,7 +17,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 import httpx2
 import psycopg
@@ -32,7 +32,7 @@ from mcp_awareness.schema import now_utc
 from .conftest import TEST_OWNER
 from .test_approvals import _ask, _expire
 from .test_codes import KEY, _app_code, _notices, _post, _sign_in
-from .test_site import SITE, Provider
+from .test_site import SITE, Provider, _app
 from .test_site import browser as browser
 from .test_site import provider as provider
 
@@ -108,7 +108,11 @@ async def test_declining_takes_no_code(
 
 
 async def test_the_lists(
-    browser: httpx2.AsyncClient, provider: Provider, store: PostgresStore, pg_dsn: str
+    browser: httpx2.AsyncClient,
+    provider: Provider,
+    store: PostgresStore,
+    pg_dsn: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     await _sign_in(browser, provider)
     asked = [_ask(store) for _ in range(5)]
@@ -121,9 +125,17 @@ async def test_the_lists(
     for query in ("", "state=all", "state=waiting&limit=-1", "state=waiting&offset=x"):
         reply = await browser.get(f"/site/requests?{query}")
         assert (reply.status_code, reply.json()["error"]["code"]) == (400, "bad_request")
-    # An expired one can't be approved.
-    status, reply = await _answer(browser, asked[1]["id"], "decline")
-    assert (status, reply["error"]["request"]["state"]) == (409, "expired")
+    # An expired one can't be answered.
+    for answer in ("approve", "decline"):
+        status, reply = await _answer(browser, asked[1]["id"], answer, "123456")
+        assert (status, reply["error"]["request"]["state"]) == (409, "expired")
+    monkeypatch.setattr(approvals, "MAX_WAITING", 200)
+    for _ in range(105):
+        _ask(store)
+    numbers, more = await _list(browser, "state=waiting")
+    assert (len(numbers), more) == (10, True)
+    numbers, more = await _list(browser, "state=waiting&limit=999")
+    assert (len(numbers), more) == (100, True)
 
 
 async def test_five_wrong_codes(
@@ -143,6 +155,7 @@ async def test_the_action_fails(
     browser: httpx2.AsyncClient,
     backup: list[str],
     store: PostgresStore,
+    caplog: pytest.LogCaptureFixture,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def fail(cur: psycopg.Cursor[Any], owner: str) -> None:
@@ -156,7 +169,42 @@ async def test_the_action_fails(
     assert store.get_approval_requests(TEST_OWNER)[0]["state"] == "waiting"
     # The code was used all the same.
     assert (await _answer(browser, asked["id"], "approve", backup[0]))[0] == 403
+    assert "approved action 'test' failed" in caplog.text
     assert (await _answer(browser, asked["id"], "approve", backup[1]))[0] == 200
+
+
+async def test_the_connection_is_lost_during_the_action(
+    browser: httpx2.AsyncClient,
+    backup: list[str],
+    store: PostgresStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def cut(cur: psycopg.Cursor[Any], owner: str) -> None:
+        cur.execute("SELECT pg_terminate_backend(pg_backend_pid())")
+
+    asked = _ask(store)
+    with monkeypatch.context() as broken:
+        broken.setitem(approvals.ACTIONS, "test", approvals.Action("t", "d", cut))
+        status, reply = await _answer(browser, asked["id"], "approve", backup[0])
+    assert (status, reply["error"]["code"]) == (503, "unavailable")
+    # Everything is undone, so the same code still works.
+    assert (await _answer(browser, asked["id"], "approve", backup[0]))[0] == 200
+
+
+async def test_a_server_without_codes(
+    provider: Provider,
+    browser: httpx2.AsyncClient,
+    store: PostgresStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(server_mod, "SITE_CODES_KEY", "")
+    transport = httpx2.ASGITransport(app=_app(provider, monkeypatch))
+    asked = _ask(store)
+    async with httpx2.AsyncClient(transport=transport, base_url=SITE) as client:
+        await _sign_in(client, provider)
+        status, reply = await _answer(client, asked["id"], "approve", "123456")
+        assert (status, reply["error"]["code"]) == (409, "codes_not_set_up")
+        assert (await _answer(client, asked["id"], "decline"))[0] == 200
 
 
 async def test_canceled_at_the_same_moment(store: PostgresStore) -> None:
@@ -168,6 +216,18 @@ async def test_canceled_at_the_same_moment(store: PostgresStore) -> None:
     refused, row = store.approve_request(TEST_OWNER, asked["id"], cancel)
     assert refused is not None and row is not None
     assert (refused.code, row["state"]) == ("not_waiting", "canceled")
+
+    # Or deleted, with the user.
+    asked = _ask(store)
+
+    def delete(codes: dict[str, Any]) -> None:
+        with store._pool.connection() as conn:
+            conn.execute("DELETE FROM approval_requests WHERE id = %s", (asked["id"],))
+
+    refused, row = store.approve_request(TEST_OWNER, asked["id"], delete)
+    assert refused is not None and (refused.code, row) == ("not_found", None)
+    with pytest.raises(ValueError, match="takes a code"):
+        store.decide_approval_request(TEST_OWNER, asked["id"], cast(Any, "approved"))
 
 
 async def test_somebody_elses(

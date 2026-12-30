@@ -618,6 +618,11 @@ class TestOneTimeCodesMigration:
             store.change_codes("alice", lambda row: row.update(secret="s", backup_codes=["b"]))
             assert store.get_codes_state("alice")["codes_set_up"] is True
             assert store.get_codes_state("bob")["codes_set_up"] is False
+            asked = store.create_approval_request("alice", "test")
+            assert asked is not None
+            for owner, why in (("bob", "not_found"), ("alice", None)):
+                refused, _ = store.approve_request(owner, asked["id"], lambda codes: None)
+                assert (refused.code if refused else None) == why
             store.delete_site_session("h3")
             assert store.get_site_session("h3") is None
             assert store.get_site_session("h4") is not None
@@ -627,7 +632,7 @@ class TestOneTimeCodesMigration:
         _upgrade_to(dsn, self._REVISION)
         with psycopg.connect(dsn, autocommit=True) as conn, conn.cursor() as cur:
             _provision_rls_role(conn)
-            for table in ("site_sessions", "one_time_codes"):
+            for table in ("site_sessions", "one_time_codes", "approval_requests"):
                 cur.execute(f"GRANT SELECT, INSERT, UPDATE, DELETE ON {table} TO {RLS_TEST_ROLE}")
             cur.execute(
                 "SELECT relrowsecurity, relforcerowsecurity FROM pg_class "

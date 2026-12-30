@@ -1867,6 +1867,8 @@ class PostgresStore:
 
         Only the user may decline: never call this with that from a tool.
         """
+        if state not in ("declined", "canceled"):
+            raise ValueError("Approving takes a code: use approve_request")
         with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             self._set_rls_context(cur, owner_id)
             cur.execute(_load_sql("decide_approval_request"), (state, owner_id, request_id))
@@ -1906,11 +1908,14 @@ class PostgresStore:
                         approvals.ACTIONS[approved["action"]].run(cur, owner_id)
                         return None, approved
             except Exception:
+                if conn.closed:
+                    raise  # an outage, not the action: all is undone, the code's use too
                 logger.exception("The approved action %r failed", row["action"])
                 return Refused("action_failed"), row
-            # Canceled in this very moment.
+            # Canceled in this very moment, or deleted with the user.
             cur.execute(_load_sql("get_approval_requests"), look)
-            return Refused("not_waiting"), cur.fetchone()
+            row = cur.fetchone()
+            return Refused("not_waiting" if row else "not_found"), row
 
     def create_site_session(
         self, owner_id: str, token_hash: str, expires: datetime, authenticated: datetime | None

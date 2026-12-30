@@ -655,7 +655,9 @@ class SiteMiddleware:
         if state not in ("waiting", "answered") or not all(
             _NUMBER.fullmatch(number or "0") for number in (limit, offset)
         ):
-            return _error(400, "bad_request", "state is waiting or answered; see the API")
+            return _error(
+                400, "bad_request", "state must be waiting or answered; limit and offset, numbers"
+            )
         count = min(int(limit or 10), _MAX_LISTED)
         try:
             user = await self._user(request)
