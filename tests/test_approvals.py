@@ -32,6 +32,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from mcp_awareness import approvals, caller
 from mcp_awareness import server as server_mod
+from mcp_awareness.codes import Refused
 from mcp_awareness.postgres_store import PostgresStore
 
 from .conftest import TEST_OWNER
@@ -48,6 +49,12 @@ def _ask(store: PostgresStore, owner: str = TEST_OWNER, action: str = "test") ->
     row = store.create_approval_request(owner, action)
     assert row is not None
     return row
+
+
+def _approve(store: PostgresStore, owner: str, request_id: str) -> dict[str, Any] | None:
+    """Approve with a code that's right. None if it wasn't approved."""
+    refused, row = store.approve_request(owner, request_id, lambda codes: None)
+    return row if refused is None else None
 
 
 def _expire(dsn: str, request_id: str) -> None:
@@ -153,7 +160,7 @@ class TestAnswers:
         with ThreadPoolExecutor(8) as pool:
             answers = list(
                 pool.map(
-                    lambda _: store.decide_approval_request(TEST_OWNER, request["id"], "approved"),
+                    lambda _: _approve(store, TEST_OWNER, request["id"]),
                     range(8),
                 )
             )
@@ -178,8 +185,8 @@ class TestAnswers:
 
         monkeypatch.setitem(approvals.ACTIONS, "test", approvals.Action("t", "d", write_then_fail))
         request = _ask(store)
-        with pytest.raises(RuntimeError):
-            store.decide_approval_request(TEST_OWNER, request["id"], "approved")
+        refused, _ = store.approve_request(TEST_OWNER, request["id"], lambda codes: None)
+        assert refused == Refused("action_failed")
         assert store.get_approval_requests(TEST_OWNER)[0]["state"] == "waiting"
         with store._pool.connection() as conn:
             assert conn.execute("SELECT id FROM agents WHERE id = 'a'").fetchone() is None
@@ -200,7 +207,7 @@ class TestAnswers:
         request = _ask(store)
         _expire(pg_dsn, request["id"])
         assert store.get_approval_requests(TEST_OWNER)[0]["state"] == "expired"
-        assert store.decide_approval_request(TEST_OWNER, request["id"], "approved") is None
+        assert _approve(store, TEST_OWNER, request["id"]) is None
 
     def test_expired_ones_make_room(
         self, store: PostgresStore, pg_dsn: str, monkeypatch: pytest.MonkeyPatch
@@ -222,7 +229,7 @@ class TestAnswers:
     def test_another_user(self, store: PostgresStore) -> None:
         request = _ask(store)
         assert store.get_approval_requests("someone-else", request["id"]) == []
-        assert store.decide_approval_request("someone-else", request["id"], "approved") is None
+        assert _approve(store, "someone-else", request["id"]) is None
         assert store.get_approval_requests(TEST_OWNER)[0]["state"] == "waiting"
 
     def test_numbers_at_the_same_moment(self, store: PostgresStore) -> None:
@@ -237,6 +244,5 @@ def test_unclassified_is_destructive(store: PostgresStore) -> None:
     request = _ask(store, action="from-a-newer-server")
     shown = approvals.describe(request)
     assert (shown["title"], shown["destructive"]) == ("Unknown action", True)
-    with pytest.raises(KeyError):
-        store.decide_approval_request(TEST_OWNER, request["id"], "approved")
+    assert _approve(store, TEST_OWNER, request["id"]) is None
     assert store.get_approval_requests(TEST_OWNER)[0]["state"] == "waiting"

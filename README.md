@@ -246,8 +246,8 @@ See the [Auth Setup Guide](docs/auth-setup.md) for complete configuration instru
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `AWARENESS_APPROVALS` | `false` | When `true`, adds three tools with which an agent can ask the user to approve something: `request_approval`, `get_approval_requests` and `cancel_approval_request`. For development only: the page where the user approves doesn't exist yet, and the only action is a test that changes nothing. |
-| `AWARENESS_SITE_URL` | _(empty)_ | The address of the site where the user will approve requests, for example `https://my.example.com`. It needs an address of its own. Empty: no site. So far it can sign people in and set up their codes: see the [Auth Setup Guide](docs/auth-setup.md#the-site-being-built). |
+| `AWARENESS_APPROVALS` | `false` | When `true`, adds three tools with which an agent can ask the user to approve something: `request_approval`, `get_approval_requests` and `cancel_approval_request`. For development only: the page where the user approves is still being built, and the only action is a test that changes nothing. |
+| `AWARENESS_SITE_URL` | _(empty)_ | The address of the site where the user will approve requests, for example `https://my.example.com`. It needs an address of its own. Empty: no site. So far it can sign people in, set up their codes and take their answers, but there's no page for that yet: see the [Auth Setup Guide](docs/auth-setup.md#the-site-being-built). |
 | `AWARENESS_SITE_CLIENT_ID` | _(required for the site)_ | The site's client ID at your sign-in provider |
 | `AWARENESS_SITE_CLIENT_SECRET` | _(required for the site)_ | Its client secret |
 | `AWARENESS_SITE_CODES_KEY` | _(empty)_ | Encrypts what people's authenticator codes are made from. At least 32 characters: make one with `mcp-awareness-secret`, and keep a copy outside the server. If it's lost or changed, nobody's codes work until you put it back or reset them: see the [Auth Setup Guide](docs/auth-setup.md#codes-for-approving). Empty: no codes. |

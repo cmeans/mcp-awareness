@@ -26,6 +26,7 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import Any, Literal, NamedTuple, Protocol, TypeVar, runtime_checkable
 
+from .codes import Refused
 from .schema import Entry, EntryType
 
 T = TypeVar("T")
@@ -479,18 +480,34 @@ class Store(Protocol):
         ...
 
     def get_approval_requests(
-        self, owner_id: str, request_id: str | None = None, limit: int = 10, offset: int = 0
+        self,
+        owner_id: str,
+        request_id: str | None = None,
+        limit: int = 10,
+        offset: int = 0,
+        waiting: bool | None = None,
     ) -> list[dict[str, Any]]:
-        """An owner's approval requests, newest first; only one if request_id is given."""
+        """An owner's approval requests, newest first; only one if request_id is given,
+        and only those still waiting, or no longer waiting, if *waiting* is."""
         ...
 
     def decide_approval_request(
-        self, owner_id: str, request_id: str, state: Literal["approved", "declined", "canceled"]
+        self, owner_id: str, request_id: str, state: Literal["declined", "canceled"]
     ) -> dict[str, Any] | None:
-        """Answer a request, and if approved, do what it asks for in the same transaction.
+        """Decline or cancel a request. None if it isn't waiting any more, or doesn't exist.
 
-        None if it isn't waiting any more, or doesn't exist. Only the user may approve
-        or decline: never call this with those from a tool.
+        Only the user may decline: never call this with that from a tool.
+        """
+        ...
+
+    def approve_request(
+        self, owner_id: str, request_id: str, check: Callable[[dict[str, Any]], Refused | None]
+    ) -> tuple[Refused | None, dict[str, Any] | None]:
+        """Approve a request and do what it asks for, if *check* accepts the user's code.
+
+        *check* gets the user's codes, as in change_codes. Returns why it wasn't approved
+        (None if it was) and the request as it is now (None with a refused code). Never
+        call this from a tool: only the user may approve.
         """
         ...
 
