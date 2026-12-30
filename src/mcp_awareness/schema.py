@@ -124,7 +124,15 @@ class Entry:
         if self.updated_by is not None:
             d["updated_by"] = self.updated_by
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self, *, history: bool = False) -> dict[str, Any]:
+        """The whole entry, without its change history unless *history* is set.
+
+        The history holds every old version of the text, so it can be far bigger than
+        the entry itself (#598).
+        """
+        data = self.data
+        if not history and "changelog" in data:
+            data = {key: value for key, value in data.items() if key != "changelog"}
         d: dict[str, Any] = {
             "id": self.id,
             "type": self.type.value if isinstance(self.type, EntryType) else self.type,
@@ -133,7 +141,7 @@ class Entry:
             "created": to_iso(self.created),
             "updated": to_iso(self.updated) if self.updated else None,
             "expires": to_iso(self.expires) if self.expires else None,
-            "data": self.data,
+            "data": data,
         }
         if self.logical_key is not None:
             d["logical_key"] = self.logical_key

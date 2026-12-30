@@ -27,6 +27,7 @@ import time
 import urllib.error
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, ClassVar
 
@@ -42,7 +43,7 @@ from mcp_awareness import caller
 from mcp_awareness import server as server_mod
 from mcp_awareness import tools as tools_mod
 from mcp_awareness.embeddings import NullEmbedding, OllamaEmbedding
-from mcp_awareness.helpers import parse_min_similarity
+from mcp_awareness.helpers import parse_min_similarity, to_reply
 from mcp_awareness.language import SIMPLE
 from mcp_awareness.postgres_store import PostgresStore
 from mcp_awareness.schema import Entry, EntryType, make_id, now_utc, to_iso
@@ -6838,3 +6839,94 @@ class TestServerHealth:
         }  # fmt: skip
         assert status["inventory"]["index_check"]["error"] == "E"
         assert status["inventory"]["embeddings"]["error"] == "RuntimeError"
+
+
+class TestReplySize:
+    """What a reply leaves out, because an agent pays for every character of it."""
+
+    @pytest.mark.anyio
+    async def test_old_versions_only_when_asked_for(self) -> None:
+        """An often-updated note once made a search reply of 129,000 characters (#598)."""
+        first = json.loads(await server_mod.remember(source="s", tags=["t"], description="old one"))
+        await server_mod.update_entry(entry_id=first["id"], description="new one")
+        entry = server_mod.store.get_entry_by_id(server_mod._owner_id(), first["id"])
+        assert entry is not None and "changelog" in entry.data
+        assert "changelog" not in entry.to_dict()["data"]
+        assert "changelog" in entry.data  # only the copy lost it
+
+        asked = json.loads(await server_mod.remind(goal="water plants", source="s", tags=["t"]))
+        await server_mod.update_intention(entry_id=asked["id"], state="active", reason="now")
+        pointer = Entry(
+            id=make_id(),
+            type=EntryType.NOTE,
+            source="s",
+            tags=[],
+            created=now_utc(),
+            expires=None,
+            data={"description": "points at it", "related_ids": [first["id"]]},
+        )
+        server_mod.store.add(server_mod._owner_id(), pointer)
+        found = {
+            "get_related": await server_mod.get_related(entry_id=pointer.id),
+            "search": await server_mod.search(query="new one"),
+            "get_intentions": await server_mod.get_intentions(),
+            "get_knowledge": await server_mod.get_knowledge(tags=["t"]),
+        }
+        await server_mod.delete_entry(entry_id=first["id"])
+        found["get_deleted"] = await server_mod.get_deleted()
+        assert "old one" in await server_mod.get_deleted(include_history="true")
+        with pytest.raises(ToolError, match="include_history"):  # get_knowledge's third value
+            await server_mod.get_deleted(include_history="only")
+        await server_mod.restore_entry(entry_id=first["id"])
+        for name, reply in found.items():
+            expected = asked["id"] if name == "get_intentions" else first["id"]
+            assert expected in reply and "changelog" not in reply, name
+        history = await server_mod.get_knowledge(tags=["t"], include_history="true")
+        assert "old one" in history
+        # The way to an intention's history that the tools describe.
+        history = await server_mod.get_knowledge(entry_type="intention", include_history="true")
+        assert asked["id"] in history and "changelog" in history
+
+    @pytest.mark.anyio
+    async def test_no_spacing(self) -> None:
+        text = "Zoë — 東京, می‌خواهم"
+        made = await server_mod.remember(source="s", tags=["t"], description=text)
+        full = await server_mod.get_knowledge(tags=["t"])
+        for reply in (made, full, await server_mod.get_knowledge(tags=["t"], mode="list")):
+            assert "\n" not in reply and '": ' not in reply
+        assert text in full
+        with pytest.raises(ToolError) as refused:
+            await server_mod.get_status(source="Zoë")
+        assert "Zoë" in str(refused.value) and '": ' not in str(refused.value)
+
+    def test_one_way_to_make_a_reply(self) -> None:
+        for name in ("tools", "resources"):
+            code = (Path(server_mod.__file__).parent / f"{name}.py").read_text()
+            assert "json.dumps" not in code and "indent=" not in code
+
+    @pytest.mark.parametrize(
+        "char",
+        "\u115f\u1160\u17b4\uffa0\U0001bca0\U0001d173\U0001d17a"
+        "\x7f\x85\x9b\x9f\xad\u061c\u180e\u200b\u200e\u200f\u2028\u2029\u202a\u202e\u2060\u2066"
+        "\u2069\u206f\u3164\ufeff\ufff9\ufffb\ud800\udfff\U000e0001\U000e0041\U000e0100\U000e01ef",
+    )
+    def test_characters_that_stay_escaped(self, char: str) -> None:
+        reply = to_reply({"text": f"a{char}b"})
+        assert reply.isascii() and "\\u" in reply
+        assert json.loads(reply) == {"text": f"a{char}b"}
+
+    def test_characters_ordinary_text_needs(self) -> None:
+        assert to_reply("نمی‌خواهم 👩‍💻 ❤️") == '"نمی‌خواهم 👩‍💻 ❤️"'
+
+    @pytest.mark.anyio
+    async def test_json_content_can_be_searched(self) -> None:
+        """A client's JSON content arrives parsed, and was stored as \\uXXXX."""
+        kept = {"city": "東京", "broken": "\ud800"}
+        made = await server_mod.remember(source="s", tags=["t"], description="a", content=kept)
+        entry_id = json.loads(made)["id"]
+        for city in ("東京", "大阪"):
+            kept["city"] = city
+            await server_mod.update_entry(entry_id=entry_id, content=kept)
+            entry = server_mod.store.get_entry_by_id(server_mod._owner_id(), entry_id)
+            assert entry is not None and city in entry.data["content"]
+            assert json.loads(entry.data["content"]) == kept

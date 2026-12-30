@@ -26,11 +26,9 @@ test monkeypatching on ``server_mod`` is visible at call time.
 
 from __future__ import annotations
 
-import json
-
 from . import server as _srv
 from .collator import generate_briefing
-from .helpers import _timed
+from .helpers import _timed, to_reply
 
 # ---------------------------------------------------------------------------
 # Resources (for MCP clients that support resource reading)
@@ -48,7 +46,7 @@ async def briefing_resource() -> str:
     surfaces currently-fired intentions inline in the briefing. A follow-up
     `get_intentions(state='fired')` is redundant after this call.
     Drill into other resources only if briefing indicates issues or user asks."""
-    return json.dumps(generate_briefing(_srv.store, _srv._owner_id()), indent=2)
+    return to_reply(generate_briefing(_srv.store, _srv._owner_id()))
 
 
 @_srv.mcp.resource("awareness://alerts")
@@ -60,7 +58,7 @@ async def alerts_resource() -> str:
     One sentence for warnings, short paragraph for critical.
     Group by source if multiple systems have issues."""
     alerts = _srv.store.get_active_alerts(_srv._owner_id())
-    return json.dumps([a.to_dict() for a in alerts], indent=2)
+    return to_reply([a.to_dict() for a in alerts])
 
 
 @_srv.mcp.resource("awareness://alerts/{source}")
@@ -69,7 +67,7 @@ async def source_alerts_resource(source: str) -> str:
     """Active alerts from a specific source. Drill-down from briefing.
     Read this when the briefing references a drill_down for this source."""
     alerts = _srv.store.get_active_alerts(_srv._owner_id(), source)
-    return json.dumps([a.to_dict() for a in alerts], indent=2)
+    return to_reply([a.to_dict() for a in alerts])
 
 
 @_srv.mcp.resource("awareness://status/{source}")
@@ -80,9 +78,9 @@ async def source_status_resource(source: str) -> str:
     or when user asks about a specific system."""
     entry = _srv.store.get_latest_status(_srv._owner_id(), source)
     if entry:
-        return json.dumps(entry.to_dict(), indent=2)
+        return to_reply(entry.to_dict())
     # Resources return strings (not ToolError), so return structured JSON error
-    return json.dumps(
+    return to_reply(
         {
             "status": "error",
             "error": {
@@ -104,7 +102,7 @@ async def knowledge_resource() -> str:
     Drill-down resource — read when you need context about a system's
     normal behavior or operational patterns."""
     entries = _srv.store.get_knowledge(_srv._owner_id())
-    return json.dumps([e.to_dict() for e in entries], indent=2)
+    return to_reply([e.to_dict() for e in entries])
 
 
 @_srv.mcp.resource("awareness://suppressions")
@@ -114,4 +112,4 @@ async def suppressions_resource() -> str:
     Drill-down resource — the briefing already applies suppressions.
     Read this to show the user what's currently being suppressed."""
     entries = _srv.store.get_active_suppressions(_srv._owner_id())
-    return json.dumps([e.to_dict() for e in entries], indent=2)
+    return to_reply([e.to_dict() for e in entries])
