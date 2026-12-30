@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import functools
 import json
+import re
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -278,13 +279,19 @@ def _suggest(value: str, valid_values: set[str] | list[str]) -> str | None:
     return best
 
 
-# Not escaped by json.dumps, but some clients take them for the end of a line of the reply.
-_LINE_ENDS = {ord(char): f"\\u{ord(char):04x}" for char in "\x85\u2028\u2029"}
+# Sent as \uXXXX even so. Some clients take the first three for the end of a line, and lone
+# surrogates can't be sent at all. The rest are invisible or change the direction of the text,
+# which can hide something from a reader. U+200C and U+200D aren't here: ordinary text uses them.
+_ESCAPED = re.compile(
+    "[\x85\u2028\u2029\ud800-\udfff"
+    "\u200b\u2060\ufeff\u202a-\u202e\u2066-\u2069\U000e0000-\U000e007f]"
+)
 
 
 def to_reply(value: Any) -> str:
     """*value* as JSON for an agent: no spacing, and letters as they are (#610)."""
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":")).translate(_LINE_ENDS)
+    text = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    return _ESCAPED.sub(lambda found: json.dumps(found[0])[1:-1], text)
 
 
 def _error_response(
@@ -332,7 +339,7 @@ def _error_response(
     for k, v in extras.items():
         error[k] = v
 
-    raise ToolError(json.dumps({"status": "error", "error": error}))
+    raise ToolError(to_reply({"status": "error", "error": error}))
 
 
 ISO_8601_HELP = "https://en.wikipedia.org/wiki/ISO_8601"

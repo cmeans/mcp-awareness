@@ -404,7 +404,7 @@ async def report_status(
         data["inventory"] = inventory
     entry = _srv.store.upsert_status(_srv._owner_id(), source, tags, data)
     _srv._generate_embedding(entry)
-    return json.dumps({"status": "ok", "id": entry.id, "source": source})
+    return to_reply({"status": "ok", "id": entry.id, "source": source})
 
 
 @_srv.mcp.tool()
@@ -445,7 +445,7 @@ async def report_alert(
     entry = _srv.store.upsert_alert(_srv._owner_id(), source, tags, alert_id, data)
     _srv._generate_embedding(entry)
     action = "resolved" if resolved else "reported"
-    return json.dumps({"status": "ok", "id": entry.id, "action": action, "alert_id": alert_id})
+    return to_reply({"status": "ok", "id": entry.id, "action": action, "alert_id": alert_id})
 
 
 @_srv.mcp.tool()
@@ -526,7 +526,7 @@ async def learn_pattern(
     )
     if ignored:
         reply["ignored_conditions"] = ignored
-    return json.dumps(reply)
+    return to_reply(reply)
 
 
 # The tool that updates each type of entry by logical_key, for type_mismatch hints.
@@ -658,10 +658,10 @@ async def remember(
             _type_mismatch_error(e, source, logical_key)
         _srv._generate_embedding(result)
         action = "created" if created else "updated"
-        return json.dumps({"status": "ok", "id": result.id, "action": action})
+        return to_reply({"status": "ok", "id": result.id, "action": action})
     _srv.store.add(_srv._owner_id(), entry)
     _srv._generate_embedding(entry)
-    return json.dumps({"status": "ok", "id": entry.id})
+    return to_reply({"status": "ok", "id": entry.id})
 
 
 @_srv.mcp.tool()
@@ -772,7 +772,7 @@ async def register_schema(
         )
 
     _srv._generate_embedding(entry)
-    return json.dumps({"status": "ok", "id": entry.id, "logical_key": logical_key})
+    return to_reply({"status": "ok", "id": entry.id, "logical_key": logical_key})
 
 
 @_srv.mcp.tool()
@@ -915,7 +915,7 @@ async def create_record(
         _type_mismatch_error(e, source, logical_key)
     _srv._generate_embedding(saved)
     action = "created" if created else "updated"
-    return json.dumps({"status": "ok", "id": saved.id, "action": action})
+    return to_reply({"status": "ok", "id": saved.id, "action": action})
 
 
 def _finite_number(text: str) -> float:
@@ -951,7 +951,8 @@ async def update_entry(
     active); for a schema, register a new version.
     Only provided fields are updated — omit fields to leave them unchanged.
     Changes are tracked in a changelog array within the entry data.
-    Use get_knowledge(include_history='true') to see change history.
+    Use get_knowledge(include_history='true') to see change history (for an
+    intention or a record, also pass its entry_type).
     Returns JSON with status. If you receive an unstructured error, the failure
     is in the transport or platform layer, not in awareness."""
     updates: dict[str, Any] = {}
@@ -1108,7 +1109,7 @@ async def update_entry(
             value=entry_id,
         )
     _srv._generate_embedding(result)
-    return json.dumps(
+    return to_reply(
         {
             "status": "ok",
             "id": result.id,
@@ -1197,7 +1198,7 @@ async def suppress_alert(
         },
     )
     _srv.store.add(_srv._owner_id(), entry)
-    return json.dumps({"status": "ok", "id": entry.id, "expires": to_iso(expires)})
+    return to_reply({"status": "ok", "id": entry.id, "expires": to_iso(expires)})
 
 
 @_srv.mcp.tool()
@@ -1241,7 +1242,7 @@ async def add_context(
     )
     _srv.store.add(_srv._owner_id(), entry)
     _srv._generate_embedding(entry)
-    return json.dumps({"status": "ok", "id": entry.id, "expires": to_iso(expires)})
+    return to_reply({"status": "ok", "id": entry.id, "expires": to_iso(expires)})
 
 
 @_srv.mcp.tool()
@@ -1269,7 +1270,7 @@ async def set_preference(
         data={"key": key, "value": value, "scope": scope},
     )
     _srv._generate_embedding(entry)
-    return json.dumps({"status": "ok", "id": entry.id, "key": key, "scope": scope})
+    return to_reply({"status": "ok", "id": entry.id, "key": key, "scope": scope})
 
 
 @_srv.mcp.tool()
@@ -1315,7 +1316,7 @@ async def delete_entry(
                 )
         else:
             _srv.store.soft_delete_by_id(_srv._owner_id(), entry_id)
-        return json.dumps(
+        return to_reply(
             {
                 "status": "acknowledged",
                 "entry_id": entry_id,
@@ -1332,7 +1333,7 @@ async def delete_entry(
             all_entries = _srv.store.get_entries(_srv._owner_id(), tags=tags)
             tag_set = set(tags)
             matching = [e for e in all_entries if tag_set.issubset(set(e.tags))]
-            return json.dumps(
+            return to_reply(
                 {
                     "status": "dry_run",
                     "would_trash": len(matching),
@@ -1341,7 +1342,7 @@ async def delete_entry(
                 }
             )
         count = _srv.store.soft_delete_by_tags(_srv._owner_id(), tags)
-        return json.dumps(
+        return to_reply(
             {
                 "status": "ok",
                 "trashed": count,
@@ -1361,7 +1362,7 @@ async def delete_entry(
     # soft-deleted here, unlike the single-id path above. Tracked by issue #288.
     if not confirm:
         entries = _srv.store.get_entries(_srv._owner_id(), entry_type=et, source=source)
-        return json.dumps(
+        return to_reply(
             {
                 "status": "dry_run",
                 "would_trash": len(entries),
@@ -1371,7 +1372,7 @@ async def delete_entry(
             }
         )
     count = _srv.store.soft_delete_by_source(_srv._owner_id(), source, et)
-    return json.dumps(
+    return to_reply(
         {
             "status": "ok",
             "trashed": count,
@@ -1394,7 +1395,7 @@ async def restore_entry(
     Call get_deleted first to see what's in the trash."""
     if entry_id:
         restored = _srv.store.restore_by_id(_srv._owner_id(), entry_id)
-        return json.dumps(
+        return to_reply(
             {
                 "status": "ok" if restored else "not_found",
                 "restored": 1 if restored else 0,
@@ -1403,7 +1404,7 @@ async def restore_entry(
         )
     if tags:
         count = _srv.store.restore_by_tags(_srv._owner_id(), tags)
-        return json.dumps({"status": "ok", "restored": count, "tags": tags})
+        return to_reply({"status": "ok", "restored": count, "tags": tags})
     _error_response(
         "invalid_parameter",
         "Provide entry_id or tags",
@@ -1423,7 +1424,8 @@ async def get_deleted(
     Returns entries with their IDs so they can be restored via restore_entry.
     Trashed entries auto-purge after 30 days.
     since: ISO 8601 timestamp — only return entries deleted after this time.
-    mode: omit for full entries, 'list' for metadata only.
+    mode: omit for full entries, 'list' for metadata only. Full entries come without
+    their change history: to see it, restore the entry, then use get_knowledge.
     Use limit/offset for pagination."""
     pv = _validate_pagination(limit, offset)
     if isinstance(pv, str):
@@ -1489,8 +1491,8 @@ async def acted_on(
         tags=tags,
     )
     if result.get("status") == "error":
-        return json.dumps(result)
-    return json.dumps(
+        return to_reply(result)
+    return to_reply(
         {
             "status": "ok",
             "id": result["id"],
@@ -1679,7 +1681,8 @@ async def get_intentions(
     to filter by source/tags. Pending intentions without `deliver_at` are
     not auto-fired by `get_briefing` — surface them via state='pending'
     when you want to act on the open-ended backlog.
-    mode: omit for full entries, 'list' for metadata only.
+    mode: omit for full entries, 'list' for metadata only. For earlier states, use
+    get_knowledge(entry_type='intention', include_history='true').
     This tool always returns structured JSON."""
     if limit is None:
         limit = DEFAULT_QUERY_LIMIT
@@ -1724,7 +1727,7 @@ async def update_intention(
             param="entry_id",
             value=entry_id,
         )
-    return json.dumps({"status": "ok", "id": entry_id})
+    return to_reply({"status": "ok", "id": entry_id})
 
 
 # How long a search waits for its query to be embedded. Long enough for Ollama to
@@ -1862,7 +1865,8 @@ async def search(
     unsupported codes are ignored. 'simple' doesn't stem the query, so it's mainly
     for entries with no detected language.
     mode: omit for full entries, 'list' for metadata only + scores. Full entries come
-    without their change history: get_knowledge(include_history='true') has it.
+    without their change history: get_knowledge(include_history='true') has it (for
+    an intention or a record, also pass its entry_type).
     limit: at most 100. 'has_more' is usually true: it means lower-ranked candidates
     were left out, not that they're relevant. There is no offset, so to see more,
     raise limit or narrow the search with filters.
@@ -2033,7 +2037,7 @@ def _backfill(oid: str, limit: int) -> str:
     still_missing = _srv.store.get_entries_without_embeddings(
         oid, provider.model_name, limit=1 + len(missing_failed)
     )
-    return json.dumps(
+    return to_reply(
         {
             "status": "ok",
             "new_embeddings": len(missing) - len(missing_failed),
@@ -2090,7 +2094,9 @@ async def get_related(
     Use this to explore connections between decisions, context, patterns,
     and intentions. Convention: store related_ids as a list of entry IDs
     in the data field when using remember or learn_pattern.
-    mode: omit for full entries, 'list' for metadata only."""
+    mode: omit for full entries, 'list' for metadata only. Full entries come without
+    their change history: get_knowledge(include_history='true') has it (for an
+    intention or a record, also pass its entry_type)."""
     oid = _srv._owner_id()
     entry = _srv.store.get_entry_by_id(oid, entry_id)
     if entry is None:
@@ -2152,7 +2158,7 @@ async def request_approval(action: str) -> str:
             retryable=False,
             suggestion="Tell the user. You can cancel requests you made and no longer need",
         )
-    return json.dumps(approvals.describe(row))
+    return to_reply(approvals.describe(row))
 
 
 @_approval_tool
@@ -2197,4 +2203,4 @@ async def cancel_approval_request(request_id: str) -> str:
             value=request_id,
             suggestion="get_approval_requests shows each request's state",
         )
-    return json.dumps(approvals.describe(row))
+    return to_reply(approvals.describe(row))

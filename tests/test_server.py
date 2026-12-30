@@ -27,6 +27,7 @@ import time
 import urllib.error
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, ClassVar
 
@@ -42,7 +43,7 @@ from mcp_awareness import caller
 from mcp_awareness import server as server_mod
 from mcp_awareness import tools as tools_mod
 from mcp_awareness.embeddings import NullEmbedding, OllamaEmbedding
-from mcp_awareness.helpers import parse_min_similarity
+from mcp_awareness.helpers import parse_min_similarity, to_reply
 from mcp_awareness.language import SIMPLE
 from mcp_awareness.postgres_store import PostgresStore
 from mcp_awareness.schema import Entry, EntryType, make_id, now_utc, to_iso
@@ -6855,7 +6856,18 @@ class TestReplySize:
 
         asked = json.loads(await server_mod.remind(goal="water plants", source="s", tags=["t"]))
         await server_mod.update_intention(entry_id=asked["id"], state="active", reason="now")
+        pointer = Entry(
+            id=make_id(),
+            type=EntryType.NOTE,
+            source="s",
+            tags=[],
+            created=now_utc(),
+            expires=None,
+            data={"description": "points at it", "related_ids": [first["id"]]},
+        )
+        server_mod.store.add(server_mod._owner_id(), pointer)
         found = {
+            "get_related": await server_mod.get_related(entry_id=pointer.id),
             "search": await server_mod.search(query="new one"),
             "get_intentions": await server_mod.get_intentions(),
             "get_knowledge": await server_mod.get_knowledge(tags=["t"]),
@@ -6868,15 +6880,42 @@ class TestReplySize:
             assert expected in reply and "changelog" not in reply, name
         history = await server_mod.get_knowledge(tags=["t"], include_history="true")
         assert "old one" in history
+        # The way to an intention's history that the tools describe.
+        history = await server_mod.get_knowledge(entry_type="intention", include_history="true")
+        assert asked["id"] in history and "changelog" in history
 
     @pytest.mark.anyio
     async def test_no_spacing(self) -> None:
-        text = "Zoë — 東京\u2028next\x85line"
-        await server_mod.remember(source="s", tags=["t"], description=text)
-        for mode in (None, "list"):
-            reply = await server_mod.get_knowledge(tags=["t"], mode=mode)
+        text = "Zoë — 東京, می‌خواهم"
+        made = await server_mod.remember(source="s", tags=["t"], description=text)
+        full = await server_mod.get_knowledge(tags=["t"])
+        for reply in (made, full, await server_mod.get_knowledge(tags=["t"], mode="list")):
             assert "\n" not in reply and '": ' not in reply
-            assert "Zoë — 東京" in reply
-            # Clients that split a reply into lines would split it at these.
-            assert "\u2028" not in reply and "\x85" not in reply
-            assert text in json.dumps(json.loads(reply), ensure_ascii=False)
+        assert text in full
+        with pytest.raises(ToolError) as refused:
+            await server_mod.get_status(source="Zoë")
+        assert "Zoë" in str(refused.value) and '": ' not in str(refused.value)
+
+    def test_one_way_to_make_a_reply(self) -> None:
+        for name in ("tools", "resources"):
+            code = (Path(server_mod.__file__).parent / f"{name}.py").read_text()
+            assert "return json.dumps(" not in code and "indent=" not in code
+
+    @pytest.mark.parametrize(
+        "char",
+        [
+            "\x85",
+            "\u2028",
+            "\u2029",
+            "\ud800",
+            "\u200b",
+            "\u202e",
+            "\u2066",
+            "\ufeff",
+            "\U000e0041",
+        ],
+    )
+    def test_characters_that_stay_escaped(self, char: str) -> None:
+        reply = to_reply({"text": f"a{char}b"})
+        assert reply.isascii() and "\\u" in reply
+        assert json.loads(reply) == {"text": f"a{char}b"}

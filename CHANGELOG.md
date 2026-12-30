@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `mcp-awareness-key` keeps an agent's key in your computer's password store (macOS, Windows or Linux) and hands it to Claude Code when it connects, so no key is written in a settings file. Install it with `mcp-awareness-server[keys]`; see [the guide](https://github.com/cmeans/mcp-awareness/blob/main/docs/auth-setup.md#mcp-awareness-key). ([#602](https://github.com/cmeans/mcp-awareness/pull/602))
 
 ### Changed
-- Replies use fewer tokens. They have no extra spacing any more, which was about a fifth of each list. `search`, `get_intentions`, `get_related`, `get_deleted` and the resources leave out the old versions of each entry: `get_knowledge(include_history="true")` still has them. ([#614](https://github.com/cmeans/mcp-awareness/pull/614))
+- Replies use fewer tokens. They have no extra spacing any more, which was about a fifth of each list. `search`, `get_intentions`, `get_related` and `get_deleted` leave out the old versions of each entry: ask for them with `get_knowledge(include_history="true")`, plus `entry_type` for an intention or a record. For an entry in the trash, restore it first. ([#614](https://github.com/cmeans/mcp-awareness/pull/614))
 
 ### Maintenance
 - The site, which is off by default, now has a simple front page that says who is signed in, instead of "Not Found". ([#597](https://github.com/cmeans/mcp-awareness/pull/597))

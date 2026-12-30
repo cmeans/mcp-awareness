@@ -26,8 +26,6 @@ test monkeypatching on ``server_mod`` is visible at call time.
 
 from __future__ import annotations
 
-import json
-
 from . import server as _srv
 from .collator import generate_briefing
 from .helpers import _timed, to_reply
@@ -82,7 +80,7 @@ async def source_status_resource(source: str) -> str:
     if entry:
         return to_reply(entry.to_dict())
     # Resources return strings (not ToolError), so return structured JSON error
-    return json.dumps(
+    return to_reply(
         {
             "status": "error",
             "error": {
