@@ -8,12 +8,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-30
+
+### Highlights
+- **Each agent, script or service can have a key of its own.** You can revoke one key, or disable an agent and so all its keys, without affecting the others. OAuth sign-in and tokens you already have keep working.
+- **Awareness records which agent created and last changed each entry**, if it signs in with a named key or OAuth. An agent can't choose the name that's recorded.
+- **Two changes to the same entry at the same moment no longer undo each other.** If both change the same field, the later one wins and the earlier one is in the entry's changelog.
+- **Upgrading changes the database.** Read [the steps](https://github.com/cmeans/mcp-awareness/releases/tag/v0.20.0) first.
+
 ### Added
-- **Named keys that you can revoke.** Register each agent, script or service with `mcp-awareness-agent add <name> --user <id>`, then make its own random key with `mcp-awareness-token create --user <id> --agent <name>`. You can revoke one key, or disable an agent and so all its keys, from the next request on. OAuth sign-in and tokens you already have keep working. The server creates the tables at startup; run the migration to turn on row-level security for them (the Docker image does this when it starts). The [sign-in guide](https://github.com/cmeans/mcp-awareness/blob/main/docs/auth-setup.md#mcp-awareness-token) has the details. ([#577](https://github.com/cmeans/mcp-awareness/pull/577))
-- **Awareness records which agent created and last changed each entry.** Replies show it as `created_by` and `updated_by`. The name comes from the agent's key or its OAuth sign-in, so an agent can't choose it; `learned_from` is still whatever the agent says. Entries from before show nothing. When you upgrade, run `mcp-awareness-migrate`. ([#579](https://github.com/cmeans/mcp-awareness/pull/579))
+- **Named keys that you can revoke.** Register each agent, script or service with `mcp-awareness-agent add <name> --user <id>`, then make its own random key with `mcp-awareness-token create --user <id> --agent <name>`. You can revoke one key, or disable an agent and so all its keys, from the next request on. The user must exist (`mcp-awareness-user add <id>`), and keys are checked only with `AWARENESS_AUTH_REQUIRED=true`. OAuth sign-in and tokens you already have keep working. The server creates the tables at startup; run the migration to turn on row-level security for them (the Docker image does this when it starts). The [sign-in guide](https://github.com/cmeans/mcp-awareness/blob/main/docs/auth-setup.md#mcp-awareness-token) has the details. ([#577](https://github.com/cmeans/mcp-awareness/pull/577))
+- **Awareness records which agent created and last changed each entry.** Replies show it as `created_by` and `updated_by`. The name comes from the agent's key or its OAuth sign-in, so an agent can't choose it; `learned_from` is still whatever the agent says. Entries from before show nothing until they're changed, and nothing is recorded without sign-in or with an unnamed token. Agents that share one OAuth sign-in look the same. When you upgrade, run `mcp-awareness-migrate`. ([#579](https://github.com/cmeans/mcp-awareness/pull/579))
 
 ### Fixed
-- **Two changes to the same entry at the same moment are now both kept.** Before, `update_entry` or `update_intention` could undo the other change, `report_status` could leave two statuses for one source, and a briefing could set an intention back to `fired` just after it was completed. ([#576](https://github.com/cmeans/mcp-awareness/pull/576))
+- **Two changes to the same entry at the same moment no longer undo each other.** If both change the same field, the later one wins and the earlier one is in the entry's changelog. Before, `update_entry` or `update_intention` could undo the other change, `report_status` could leave two statuses for one source, and a briefing could set an intention back to `fired` just after it was completed. ([#576](https://github.com/cmeans/mcp-awareness/pull/576))
+- **`mcp-awareness-user delete` and `export` now include the user's entries when the database account isn't a superuser.** Before, `delete` removed the user but left their entries, and `export` left them out. If you deleted a user that way, check for entries left under their ID. (Docker Compose's own database account is a superuser, so it isn't affected.) ([#577](https://github.com/cmeans/mcp-awareness/pull/577))
 
 ### Security
 - **An address that keeps sending named keys that don't work is refused for a while**, except for keys that worked in the last day. If your server isn't behind Cloudflare, check that `AWARENESS_OAUTH_PROXY_IP_HEADERS` names the right header: see the [sign-in guide](https://github.com/cmeans/mcp-awareness/blob/main/docs/auth-setup.md#mcp-awareness-token). ([#578](https://github.com/cmeans/mcp-awareness/pull/578))
@@ -767,7 +776,8 @@ Initial implementation.
 - **Dockerfile** for container deployment
 - Design docs: core spec and collation layer
 
-[Unreleased]: https://github.com/cmeans/mcp-awareness/compare/v0.19.1...HEAD
+[Unreleased]: https://github.com/cmeans/mcp-awareness/compare/v0.20.0...HEAD
+[0.20.0]: https://github.com/cmeans/mcp-awareness/compare/v0.19.1...v0.20.0
 [0.19.1]: https://github.com/cmeans/mcp-awareness/compare/v0.19.0...v0.19.1
 [0.19.0]: https://github.com/cmeans/mcp-awareness/compare/v0.18.4...v0.19.0
 [0.18.4]: https://github.com/cmeans/mcp-awareness/compare/v0.18.3...v0.18.4
