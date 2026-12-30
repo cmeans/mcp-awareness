@@ -99,6 +99,7 @@ src/mcp_awareness/
 ├── middleware.py      # ASGI middleware: SecretPath, Health, WellKnown, AuthMiddleware (JWT + OAuth)
 ├── agent_keys.py      # Named key format: making, recognizing and hashing keys
 ├── caller.py          # Who is making the request, for recording who changed an entry
+├── approvals.py       # What the user can be asked to approve; no tool may approve
 ├── failed_keys.py     # Slows down an address that keeps sending named keys that don't work
 ├── oauth.py           # OAuth 2.1 resource server — JWKS-based token validation for external providers
 ├── cli.py             # CLI entry points: mcp-awareness-user, -agent, -token, -secret

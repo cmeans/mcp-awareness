@@ -102,6 +102,7 @@ _RLS_TABLES = (
     "agents",
     "agent_keys",
     "entry_events",
+    "approval_requests",
 )
 _RLS_SEQUENCES = (
     "reads_id_seq",

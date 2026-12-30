@@ -623,6 +623,18 @@ def _user_export(dsn: str, args: argparse.Namespace) -> None:
                     key[k] = v.isoformat()
         data["agent_keys"] = agent_keys
 
+        # What agents asked the user to approve, and the answers
+        cur.execute(
+            "SELECT * FROM approval_requests WHERE owner_id = %s ORDER BY number",
+            (args.user_id,),
+        )
+        approval_requests = cur.fetchall()
+        for request in approval_requests:
+            for k, v in request.items():
+                if isinstance(v, datetime):
+                    request[k] = v.isoformat()
+        data["approval_requests"] = approval_requests
+
     output = json.dumps(data, indent=2, default=str)
     if args.output == "-":
         print(output)
@@ -661,6 +673,7 @@ def _user_delete(dsn: str, args: argparse.Namespace) -> None:
         entries_deleted = cur.rowcount
         # After the entries: deleting those adds rows.
         cur.execute("DELETE FROM entry_events WHERE owner_id = %s", (args.user_id,))
+        cur.execute("DELETE FROM approval_requests WHERE owner_id = %s", (args.user_id,))
         cur.execute("DELETE FROM users WHERE id = %s", (args.user_id,))
         user_deleted = cur.rowcount
 

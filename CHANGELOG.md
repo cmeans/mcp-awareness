@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Maintenance
 - The CI checks for Semgrep and Gitleaks, both called `scan`, now have their own names, so each can be required for a merge. ([#580](https://github.com/cmeans/mcp-awareness/pull/580))
 - `get_knowledge`'s description and the docs now say who really wrote an entry (`created_by`, `updated_by`) and who the writer said it was (`learned_from`), and tests cover how both are recorded. ([#582](https://github.com/cmeans/mcp-awareness/pull/582))
+- The first part of approval requests, with which an agent will ask you to allow something that can't be undone. It's off, and there's nothing to approve yet except a test. ([#583](https://github.com/cmeans/mcp-awareness/pull/583))
 
 ## [0.19.1] - 2026-12-29
 

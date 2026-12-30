@@ -242,6 +242,12 @@ The server is running on port 8420. Point any MCP client at `http://localhost:84
 
 See the [Auth Setup Guide](docs/auth-setup.md) for complete configuration instructions.
 
+#### Approval requests (being built)
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `AWARENESS_APPROVALS` | `false` | When `true`, adds three tools with which an agent can ask the user to approve something: `request_approval`, `get_approval_requests` and `cancel_approval_request`. For development only: the page where the user approves doesn't exist yet, and the only action is a test that changes nothing. |
+
 #### Session persistence (optional)
 
 | Variable | Default | Description |

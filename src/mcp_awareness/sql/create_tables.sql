@@ -1,7 +1,7 @@
 /* name: create_tables */
 /* mode: templated */
 /* DDL for all tables: users, entries, reads, actions, embeddings, tool_calls, agents,
-   agent_keys, entry_events.
+   agent_keys, entry_events, approval_requests.
    Creates tables, indexes (B-tree, GIN, HNSW), and the pgvector extension.
    {{default_owner}} — escaped default owner ID for column DEFAULT values
    {{embedding_dimensions}} — vector dimension for the embeddings VECTOR column
@@ -240,3 +240,19 @@ CREATE TABLE IF NOT EXISTS entry_events (
 );
 CREATE INDEX IF NOT EXISTS idx_entry_events_entry
     ON entry_events(owner_id, entry_id, id);
+
+/* What agents asked the user to approve, and the answers. */
+CREATE TABLE IF NOT EXISTS approval_requests (
+    id           TEXT PRIMARY KEY,
+    owner_id     TEXT NOT NULL,
+    number       INTEGER NOT NULL,
+    action       TEXT NOT NULL,
+    state        TEXT NOT NULL DEFAULT 'waiting'
+        CHECK (state IN ('waiting', 'approved', 'declined', 'canceled')),
+    created      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    expires      TIMESTAMPTZ NOT NULL,
+    requested_by JSONB,
+    decided      TIMESTAMPTZ,
+    decided_by   JSONB,
+    UNIQUE (owner_id, number)
+);
