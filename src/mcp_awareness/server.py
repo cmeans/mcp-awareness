@@ -52,7 +52,7 @@ from mcp.types import (
     InputRequiredResult,
 )
 
-from . import __version__
+from . import __version__, caller
 from .caller import SERVER, acting_as
 from .embeddings import (
     EmbeddingProvider,
@@ -760,7 +760,7 @@ def _drop_queued_tool_calls() -> None:
 threading._register_atexit(_drop_queued_tool_calls)  # type: ignore[attr-defined]
 
 
-def _queue_tool_call(owner_id: str, tool: str, mode: str | None) -> None:
+def _queue_tool_call(owner_id: str, tool: str, mode: str | None, name: str | None) -> None:
     """Queue one tool-call row for the pool, or drop it if the queue is full."""
     global _tool_calls_queued
     with _tool_calls_lock:
@@ -769,7 +769,7 @@ def _queue_tool_call(owner_id: str, tool: str, mode: str | None) -> None:
             return
         _tool_calls_queued += 1
     try:
-        _tool_call_pool.submit(_write_tool_call, owner_id, tool, mode)
+        _tool_call_pool.submit(_write_tool_call, owner_id, tool, mode, name)
     except Exception:
         _tool_call_written()
         raise
@@ -781,10 +781,10 @@ def _tool_call_written() -> None:
         _tool_calls_queued -= 1
 
 
-def _write_tool_call(owner_id: str, tool: str, mode: str | None) -> None:
+def _write_tool_call(owner_id: str, tool: str, mode: str | None, name: str | None) -> None:
     """Save one tool-call row. Runs in the tool-call pool; never raises."""
     try:
-        store.log_tool_call(owner_id, tool, mode)
+        store.log_tool_call(owner_id, tool, mode, name)
     except Exception:
         logger.debug("Tool-call logging failed for %s", tool, exc_info=True)
     finally:
@@ -801,8 +801,8 @@ class _AwarenessMCP(MCPServer):
     """MCPServer that counts every tool call (#473) and keeps errors' detail.
 
     Each call to a registered tool queues one ``tool_calls`` row on a background
-    thread: the tool, the owner and, for tools with a ``mode`` parameter,
-    ``list`` or ``full``. Queuing it never fails or delays the call.
+    thread: the tool, the owner, the caller's name if it's known and, for tools
+    with a ``mode`` parameter, ``list`` or ``full``. Queuing it never fails or delays the call.
 
     For an unexpected exception in a tool, resource or prompt, mcp 2 tells the
     client only which one failed. Clients get the exception's message too, as
@@ -860,7 +860,8 @@ class _AwarenessMCP(MCPServer):
             mode: str | None = None
             if "mode" in tool.parameters.get("properties", {}):
                 mode = "list" if arguments.get("mode") == "list" else "full"
-            _queue_tool_call(_owner_id(), name, mode)
+            who = caller.current.get()
+            _queue_tool_call(_owner_id(), name, mode, who.id if who else None)
         except Exception:
             logger.debug("Tool-call logging failed for %s", name, exc_info=True)
 

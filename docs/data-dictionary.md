@@ -266,7 +266,7 @@ Agent-reported records of concrete actions taken because of an entry. Permanent 
 
 ## Table: `tool_calls`
 
-One row per MCP tool call, for every tool. `get_stats` reads it as per-tool counts (`tool_calls` section). Written on a background thread — logging failures never fail or delay the call. Rows older than 90 days are deleted by the background cleanup, for every owner (no `auto_cleanup` opt-in needed).
+One row per MCP tool call, for every tool. `get_stats` reads it as counts per tool and per caller (`tool_calls` section). Written on a background thread — logging failures never fail or delay the call. Rows older than 90 days are deleted by the background cleanup, for every owner (no `auto_cleanup` opt-in needed).
 
 | Column | Type | Nullable | Description |
 |--------|------|----------|-------------|
@@ -275,7 +275,7 @@ One row per MCP tool call, for every tool. `get_stats` reads it as per-tool coun
 | `tool` | TEXT | No | Tool name (e.g., `"get_knowledge"`). |
 | `mode` | TEXT | Yes | `"list"` or `"full"` for tools with a `mode` parameter (a call without `mode='list'` is `"full"`); `NULL` for tools without one. |
 | `timestamp` | TIMESTAMPTZ | No | When the call was made. Default: `now()`. |
-| `platform` | TEXT | Yes | Which platform made the call. Not filled in yet (`NULL`), like `reads.platform`. |
+| `platform` | TEXT | Yes | Who made the call: the registered agent whose key was used, or the app that signed the user in. The name comes from the sign-in, as in `entries.created_by`. `NULL`: not known (an unnamed token, no sign-in, or a call from before this was recorded). `reads.platform` isn't filled in. |
 
 ### Indexes
 

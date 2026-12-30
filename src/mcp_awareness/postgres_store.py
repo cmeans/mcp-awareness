@@ -246,6 +246,7 @@ class PostgresStore:
         )
         self._cleanup_thread.start()
 
+    @caller.acting_as(caller.SERVER)
     def _do_cleanup(self) -> None:
         """Delete expired entries for owners who opted in to auto-cleanup.
 
@@ -253,7 +254,6 @@ class PostgresStore:
         RLS-safe — each DELETE is scoped by owner_id, no row_security
         bypass needed.  Owners who haven't opted in keep all their data.
         """
-        caller.current.set(caller.SERVER)  # this runs in a thread of its own
         try:
             now = datetime.now(UTC)
             with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
@@ -1151,6 +1151,16 @@ class PostgresStore:
                 }
                 for row in cur.fetchall()
             }
+
+    def get_caller_counts(self, owner_id: str, since: datetime) -> list[dict[str, Any]]:
+        """Count an owner's tool calls since a time, per caller, most first.
+
+        ``caller`` is None for calls whose caller isn't known.
+        """
+        with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+            self._set_rls_context(cur, owner_id)
+            cur.execute(_load_sql("get_caller_counts"), (owner_id, since))
+            return cur.fetchall()
 
     def log_action(
         self,

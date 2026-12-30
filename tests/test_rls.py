@@ -1095,6 +1095,8 @@ class TestRLSToolCalls:
             "get_stats": {"list": 0, "full": 0, "other": 1}
         }
         assert rls_store.get_tool_call_counts("carol", since) == {}
+        assert rls_store.get_caller_counts("alice", since) == [{"caller": None, "calls": 2}]
+        assert rls_store.get_caller_counts("carol", since) == []
 
 
 class TestRLSAgentKeys:
