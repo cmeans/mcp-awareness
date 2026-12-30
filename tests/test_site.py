@@ -221,6 +221,43 @@ async def test_sign_in_and_out(
     assert (await browser.get("/site/me")).status_code == 401
 
 
+async def test_the_front_page(
+    browser: httpx2.AsyncClient,
+    provider: Provider,
+    pg_dsn: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    out = await browser.get("/")
+    assert (out.status_code, "You&#x27;re not signed in" in out.text) == (200, True)
+    assert 'href="/site/signin"' in out.text
+    with psycopg.connect(pg_dsn) as conn:
+        conn.execute("UPDATE users SET display_name = '<b>Pat</b>' WHERE id = %s", (TEST_OWNER,))
+    await _finish(browser, provider, await _start(browser))
+    page = await browser.get("/")
+    assert page.status_code == 200
+    assert "signed in as &lt;b&gt;Pat&lt;/b&gt;." in page.text
+    button = '<form method="post" action="/site/signout"><button>Sign out</button></form>'
+    assert button in page.text
+    assert "/site/signin" not in page.text
+    assert page.headers["cache-control"] == "no-store"
+    with psycopg.connect(pg_dsn) as conn:
+        conn.execute("UPDATE users SET display_name = NULL WHERE id = %s", (TEST_OWNER,))
+    assert "signed in as pat@example.com." in (await browser.get("/")).text
+    assert (await browser.head("/")).status_code == 200
+    assert (await browser.head("/site/callback")).status_code == 405
+
+    def fail(*_: Any) -> None:
+        raise psycopg.OperationalError("down")
+
+    monkeypatch.setattr(server_mod.store, "get_site_session", fail)
+    down = await browser.get("/")
+    assert (down.status_code, "reload this page" in down.text) == (503, True)
+    assert "/site/signin" not in down.text
+    monkeypatch.setattr(server_mod.store, "delete_site_session", fail)
+    still = await browser.post("/site/signout", headers={"Origin": SITE})
+    assert (still.status_code, button in still.text) == (503, True)
+
+
 async def test_only_a_browser_sign_in_counts(
     browser: httpx2.AsyncClient, provider: Provider
 ) -> None:
