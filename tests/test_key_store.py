@@ -155,6 +155,12 @@ def test_an_ipv6_address(tool: Tool, memory: Memory) -> None:
 def test_checking_the_store(tool: Tool, memory: Memory, monkeypatch: pytest.MonkeyPatch) -> None:
     assert tool("check", "--server", SERVER)[0] == 0
     assert memory.kept == {}
+    # An agent may have the command's name: its key stays.
+    assert tool("save", "--agent", "check", "--server", SERVER, typed=KEY)[0] == 0
+    kept = dict(memory.kept)
+    assert tool("check", "--server", SERVER)[0] == 0
+    assert kept and memory.kept == kept
+    memory.kept.clear()
     monkeypatch.setattr(memory, "set_password", lambda *args: None)
     code, _, err = tool("check", "--server", SERVER)
     assert code == 1 and "doesn't keep" in err
