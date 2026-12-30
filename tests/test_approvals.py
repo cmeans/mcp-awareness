@@ -22,7 +22,6 @@ import json
 import os
 import subprocess
 import sys
-from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from typing import Any
@@ -41,10 +40,8 @@ DEV = caller.Caller("dev", "key")
 
 
 @pytest.fixture(autouse=True)
-def _use_store(store: PostgresStore, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+def _use_store(store: PostgresStore, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(server_mod, "store", store)
-    with caller.acting_as(None):  # tests that run the cleanup directly leave one set
-        yield
 
 
 def _ask(store: PostgresStore, owner: str = TEST_OWNER, action: str = "test") -> dict[str, Any]:

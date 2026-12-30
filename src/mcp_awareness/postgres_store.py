@@ -244,6 +244,7 @@ class PostgresStore:
         )
         self._cleanup_thread.start()
 
+    @caller.acting_as(caller.SERVER)
     def _do_cleanup(self) -> None:
         """Delete expired entries for owners who opted in to auto-cleanup.
 
@@ -251,7 +252,6 @@ class PostgresStore:
         RLS-safe — each DELETE is scoped by owner_id, no row_security
         bypass needed.  Owners who haven't opted in keep all their data.
         """
-        caller.current.set(caller.SERVER)  # this runs in a thread of its own
         try:
             now = datetime.now(UTC)
             with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
