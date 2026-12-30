@@ -174,6 +174,16 @@ class TestOAuthTokenValidator:
         with pytest.raises(jwt.ExpiredSignatureError):
             validator.validate(token)
 
+    def test_leeway_is_only_for_sign_ins(self) -> None:
+        """The site allows a minute's difference in clocks; agents' tokens get none."""
+        validator = self._make_validator()
+        self._mock_jwk_client(validator)
+        just_expired = datetime.now(UTC) - timedelta(seconds=30)
+        token = _make_token(claims={"exp": just_expired, "nonce": "n"})
+        assert validator.validate(token, nonce="n")["owner_id"] == TEST_OWNER
+        with pytest.raises(jwt.ExpiredSignatureError):
+            validator.validate(token)
+
     def test_future_iat_raises(self) -> None:
         validator = self._make_validator()
         self._mock_jwk_client(validator)

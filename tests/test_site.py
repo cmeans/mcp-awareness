@@ -20,6 +20,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 import threading
 import time
 import urllib.parse
@@ -33,6 +34,7 @@ import httpx2
 import jwt
 import psycopg
 import pytest
+import uvicorn
 from cryptography.hazmat.primitives.asymmetric import rsa
 from starlette.responses import PlainTextResponse
 
@@ -79,6 +81,7 @@ class Provider:
             "exp": now_utc() + timedelta(minutes=5),
             **claims,
         }
+        payload = {name: value for name, value in payload.items() if value is not None}
         return jwt.encode(payload, KEY, algorithm="RS256", headers={"kid": "k"})
 
 
@@ -184,6 +187,7 @@ async def test_sign_in_and_out(
     assert sent["client_id"] == CLIENT
     assert sent["redirect_uri"] == f"{SITE}/site/callback"
     assert sent["scope"] == "openid profile email"
+    assert sent["code_challenge_method"] == "S256"
 
     reply = await _finish(browser, provider, sent)
     assert (reply.status_code, reply.headers["location"]) == (303, "/requests?id=4")
@@ -261,18 +265,85 @@ async def test_a_wrong_answer_signs_nobody_in(
 
 @pytest.mark.parametrize("state", ["wrong", None, "é"])
 async def test_a_stray_answer_changes_nothing(
-    browser: httpx2.AsyncClient, provider: Provider, state: str | None
+    browser: httpx2.AsyncClient,
+    provider: Provider,
+    caplog: pytest.LogCaptureFixture,
+    state: str | None,
 ) -> None:
     """Any link can lead to the callback, so it can't end a sign-in that's under way."""
+    caplog.set_level("INFO")
     sent = await _start(browser)
-    assert (await _finish(browser, provider, sent, state=state)).status_code == 400
+    stray = await _finish(browser, provider, sent, state=state, error="server_error")
+    assert stray.status_code == 400
+    assert "for another sign-in (error: 'server_error')" in caplog.text
     assert provider.redeemed == {}
     assert (await _finish(browser, provider, sent)).status_code == 303
 
 
-async def test_a_sign_in_takes_ten_minutes_at_most(browser: httpx2.AsyncClient) -> None:
-    (cookie,) = (await browser.get("/site/signin")).headers.get_list("set-cookie")
-    assert "max-age=600;" in cookie.lower()
+async def test_a_sign_in_that_took_too_long(
+    browser: httpx2.AsyncClient, provider: Provider, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level("INFO")
+    reply = await browser.get("/site/signin")
+    (cookie,) = reply.headers.get_list("set-cookie")
+    assert "max-age=1800;" in cookie.lower()
+    browser.cookies.clear()  # as the browser does after that
+    late = await browser.get("/site/callback?code=abc&state=x")
+    assert late.status_code == 400
+    assert "taken too long" in late.text
+    assert 'href="/site/signin"' in late.text
+    assert "too late" in caplog.text
+
+
+@pytest.mark.parametrize("cookie", ["x", "a.b.c.d", ".".join(["A" * 43] * 3)])
+async def test_a_sign_in_cookie_that_isnt_ours(
+    browser: httpx2.AsyncClient, caplog: pytest.LogCaptureFixture, cookie: str
+) -> None:
+    caplog.set_level("INFO")
+    browser.cookies.set(site_mod.SIGN_IN_COOKIE, cookie)
+    assert (await browser.get("/site/callback?code=abc&state=a")).status_code == 400
+    assert "isn't one of ours" in caplog.text
+
+
+async def test_reloading_after_signing_in(
+    browser: httpx2.AsyncClient, provider: Provider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent = await _start(browser)
+    await _finish(browser, provider, sent)
+    again = await _finish(browser, provider, sent)
+    assert (again.status_code, again.headers["location"]) == (303, "/")
+    assert (await browser.get("/site/me")).status_code == 200
+
+    def fail(*_: Any) -> None:
+        raise psycopg.OperationalError("down")
+
+    monkeypatch.setattr(server_mod.store, "get_site_session", fail)
+    assert (await _finish(browser, provider, sent)).status_code == 503
+
+
+async def test_the_code_stays_out_of_the_access_log(
+    browser: httpx2.AsyncClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    uvicorn.Config(PlainTextResponse("x"))  # sets logging up again, as at startup
+    log = logging.getLogger("uvicorn.access")
+    log.addHandler(caplog.handler)
+    for path in ("/site/callback?code=abc&state=x", "/site/signin?return=/a"):
+        log.info('%s - "%s %s HTTP/%s" %d', "127.0.0.1:1", "GET", path, "1.1", 303)
+    log.removeHandler(caplog.handler)
+    assert '"GET /site/callback HTTP/1.1" 303' in caplog.text
+    assert "abc" not in caplog.text
+    assert "/site/signin?return=/a" in caplog.text
+
+
+async def test_a_made_up_cookie_is_nobody(
+    browser: httpx2.AsyncClient, provider: Provider, pg_dsn: str
+) -> None:
+    """Even where row-level security doesn't apply, as for these tests' superuser."""
+    await _finish(browser, provider, await _start(browser))
+    assert len(_sessions(pg_dsn)) == 1
+    browser.cookies.clear()
+    browser.cookies.set(site_mod.SESSION_COOKIE, "A" * 43)
+    assert (await browser.get("/site/me")).status_code == 401
 
 
 @pytest.mark.parametrize(("ahead", "status"), [(5, 303), (50, 303), (300, 400)])
@@ -301,6 +372,7 @@ async def test_another_browser_cant_finish_it(
     "claims",
     [
         {"nonce": "another sign-in's"},
+        {"nonce": None},
         {"aud": "another-app"},
         {"aud": [CLIENT, "another-app"], "azp": "another-app"},
         {"iss": "https://other.example.com"},
@@ -328,14 +400,26 @@ async def test_the_provider_refuses_the_code(
     assert SECRET not in caplog.text
 
 
+@pytest.mark.parametrize(("verified", "logged"), [(True, "yes"), (False, "no")])
 async def test_someone_without_a_user_is_refused(
-    browser: httpx2.AsyncClient, provider: Provider, pg_dsn: str
+    browser: httpx2.AsyncClient,
+    provider: Provider,
+    pg_dsn: str,
+    caplog: pytest.LogCaptureFixture,
+    verified: bool,
+    logged: str,
 ) -> None:
     sent = await _start(browser)
-    stranger = provider.id_token(sent["nonce"], sub="user_2", email="sam@example.com")
+    stranger = provider.id_token(
+        sent["nonce"], sub="user_2", email="sam@example.com", email_verified=verified
+    )
     provider.token_reply = {"id_token": stranger, "access_token": "opaque"}
     assert (await _finish(browser, provider, sent)).status_code == 403
     assert _sessions(pg_dsn) == []
+    # The log says why, without the email itself.
+    assert f"'user_2' from {provider.issuer}" in caplog.text
+    assert f"(verified email in the ID token: {logged})" in caplog.text
+    assert "sam@example.com" not in caplog.text
 
 
 async def test_the_provider_is_down(browser: httpx2.AsyncClient, provider: Provider) -> None:
@@ -356,9 +440,13 @@ async def test_signing_keys_cant_be_fetched(
     assert (await _finish(browser, provider, await _start(browser))).status_code == 503
 
 
+@pytest.mark.parametrize("plain", ["authorization_endpoint", "token_endpoint"])
 async def test_the_secret_never_goes_over_plain_http(
-    browser: httpx2.AsyncClient, provider: Provider, monkeypatch: pytest.MonkeyPatch
+    browser: httpx2.AsyncClient, provider: Provider, monkeypatch: pytest.MonkeyPatch, plain: str
 ) -> None:
+    for endpoint in ("authorization_endpoint", "token_endpoint"):
+        provider.config[endpoint] = "https://auth.example.com/x"
+    provider.config[plain] = "http://auth.example.com/x"
     app = browser._transport.app  # type: ignore[attr-defined]
     app._issuer = "https://auth.example.com"
     monkeypatch.setattr(site_mod, "_fetch_json", lambda _: provider.config)
