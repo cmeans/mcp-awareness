@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import functools
 import json
+import re
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -278,6 +279,37 @@ def _suggest(value: str, valid_values: set[str] | list[str]) -> str | None:
     return best
 
 
+# Sent as \uXXXX even so. Some clients end a line at U+0085, U+2028 or U+2029, and lone
+# surrogates can't be sent at all. The rest are control characters, or invisible, or change the
+# direction of the text, so they could hide something from a reader. Left as they are, because
+# ordinary text and emoji can need them: U+034F, U+180B to U+180D, U+180F, U+200C, U+200D and
+# U+FE00 to U+FE0F.
+_ESCAPED = re.compile(
+    "[\x7f-\x9f\xad\u061c\u115f\u1160\u17b4\u17b5\u180e\u200b\u200e\u200f\u2028-\u202e"
+    "\u2060-\u206f\u3164\ufeff\uffa0\ufff9-\ufffb\ud800-\udfff"
+    "\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0000-\U000e0fff]"
+)
+_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
+def _escape(found: re.Match[str]) -> str:
+    return json.dumps(found[0])[1:-1]
+
+
+def json_text(value: Any) -> str:
+    """*value* as JSON to store as an entry's content, with letters a search can find.
+
+    Lone surrogates stay escaped: Postgres can't store them.
+    """
+    return _SURROGATE.sub(_escape, json.dumps(value, ensure_ascii=False))
+
+
+def to_reply(value: Any) -> str:
+    """*value* as JSON for an agent: no spacing, and letters as they are (#610)."""
+    text = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    return _ESCAPED.sub(_escape, text)
+
+
 def _error_response(
     code: str,
     message: str,
@@ -323,7 +355,7 @@ def _error_response(
     for k, v in extras.items():
         error[k] = v
 
-    raise ToolError(json.dumps({"status": "error", "error": error}))
+    raise ToolError(to_reply({"status": "error", "error": error}))
 
 
 ISO_8601_HELP = "https://en.wikipedia.org/wiki/ISO_8601"

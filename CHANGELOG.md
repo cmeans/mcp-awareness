@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The server side of the site can also list what agents asked a person to approve, and take their answer: approve, with a code, or decline. ([#608](https://github.com/cmeans/mcp-awareness/pull/608))
 - `mcp-awareness-key` keeps an agent's key in your computer's password store (macOS, Windows or Linux) and hands it to Claude Code when it connects, so no key is written in a settings file. Install it with `mcp-awareness-server[keys]`; see [the guide](https://github.com/cmeans/mcp-awareness/blob/main/docs/auth-setup.md#mcp-awareness-key). ([#602](https://github.com/cmeans/mcp-awareness/pull/602))
 
+### Changed
+- Replies use fewer tokens. They no longer have extra spacing, which was almost a quarter of each list, and accents and other alphabets are sent as they are. `search`, `get_intentions`, `get_related` and `get_deleted` leave out the old versions of each entry. To see them, use `get_knowledge(include_history="true")`, plus `entry_type` for an intention or a record, or `get_deleted(include_history="true")` for the trash. ([#615](https://github.com/cmeans/mcp-awareness/pull/615))
+- JSON saved as an entry's `content` keeps accents and other alphabets as they are, so a search finds them. Entries saved before keep the old form until their content is saved again. ([#615](https://github.com/cmeans/mcp-awareness/pull/615))
+
 ### Maintenance
 - The site, which is off by default, now has a simple front page that says who is signed in, instead of "Not Found". ([#597](https://github.com/cmeans/mcp-awareness/pull/597))
 - The site's sign-in, which is off by default, now gives people 30 minutes instead of 10, says so when that has passed, logs why a sign-in failed, and keeps the provider's one-time code out of the log. ([#595](https://github.com/cmeans/mcp-awareness/pull/595))
