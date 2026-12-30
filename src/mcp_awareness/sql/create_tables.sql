@@ -58,7 +58,8 @@ CREATE TABLE IF NOT EXISTS entries (
 DO $do$
 BEGIN
     IF EXISTS (
-        SELECT 1 FROM pg_trigger
+        /* reads the catalog, no entries */
+        SELECT 1 /* semgrep:allow awareness-sql-missing-owner-id */ FROM pg_trigger
         WHERE tgrelid = 'entries'::regclass AND tgname = 'entries_record_event'
     ) THEN
         RETURN;
@@ -115,10 +116,14 @@ BEGIN
     $fn$;
 
     CREATE TRIGGER entries_record_writer
-        BEFORE INSERT OR UPDATE ON entries
+        BEFORE INSERT OR UPDATE
+        /* defines a trigger; semgrep:allow awareness-sql-missing-owner-id */
+        ON entries
         FOR EACH ROW EXECUTE FUNCTION record_entry_writer();
     CREATE TRIGGER entries_record_event
-        AFTER INSERT OR UPDATE OR DELETE ON entries
+        AFTER INSERT OR UPDATE OR DELETE
+        /* defines a trigger; semgrep:allow awareness-sql-missing-owner-id */
+        ON entries
         FOR EACH ROW EXECUTE FUNCTION record_entry_event();
 END
 $do$;
