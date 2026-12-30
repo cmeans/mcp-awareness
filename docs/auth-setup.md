@@ -214,7 +214,7 @@ On Windows, where the shells treat quotes differently, put it into `%USERPROFILE
 }
 ```
 
-If you run several agents, set a variable such as `AGENT_ID` when you start each one, and use `--agent $AGENT_ID` there. With no key stored for an agent, Claude Code connects without one, and the server refuses it or asks you to sign in.
+If you run several agents, set a variable such as `AGENT_ID` when you start each one, and use `--agent $AGENT_ID` there. That works on macOS and Linux; on Windows it's untested, so write the name out. With no key stored for an agent, Claude Code connects without one, and the server refuses it or asks you to sign in.
 
 Any program that runs as you can read the password store. Separate keys tell agents apart, and let you revoke one; they don't keep one agent from using another's.
 

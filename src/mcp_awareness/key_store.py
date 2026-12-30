@@ -157,7 +157,8 @@ def _remove(args: argparse.Namespace) -> None:
 
 def _check(args: argparse.Namespace) -> None:
     """See if the store keeps things, with a made-up one, before making a real key."""
-    account = f"check@{_origin(args.server)}"
+    # No agent's name has a space, so this can't be where an agent's key is.
+    account = f"a check@{_origin(args.server)}"
 
     def works() -> bool:
         import keyring
