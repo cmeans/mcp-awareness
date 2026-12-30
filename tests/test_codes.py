@@ -121,10 +121,13 @@ def test_a_clock_thats_slightly_off(codes: Codes, seconds: int, right: bool) -> 
 def test_a_code_works_once(codes: Codes) -> None:
     row = _row()
     secret, _ = _set_up(codes, row)
-    # The one that confirmed the setup is used up, and so are those before it.
-    for at in (NOW, NOW - timedelta(seconds=30)):
-        refused = codes.check(row, _app_code(secret, at), NOW)
-        assert refused is not None and refused.code == "wrong_code"
+    # The one that confirmed the setup is used up, but typing it again is no wrong guess.
+    for _ in range(6):
+        assert codes.check(row, _app_code(secret, NOW), NOW) == Refused("code_used")
+    assert row["wrong_tries"] == 0
+    # Those before it are used up too.
+    refused = codes.check(row, _app_code(secret, NOW - timedelta(seconds=30)), NOW)
+    assert refused is not None and refused.code == "wrong_code"
     later = NOW + timedelta(seconds=30)
     code = _app_code(secret, later)
     assert codes.check(row, f" {code[:3]} {code[3:]} ", later) is None
