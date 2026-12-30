@@ -874,7 +874,7 @@ def _not_found() -> Response:
 
 def _not_waiting(row: dict[str, Any]) -> Response:
     return _error(
-        409, "not_waiting", "That request isn't waiting any more.", request=approvals.describe(row)
+        409, "not_waiting", "That request is no longer waiting.", request=approvals.describe(row)
     )
 
 
@@ -897,7 +897,7 @@ def _refusal(refused: Refused) -> Response:
         return _error(
             409,
             "codes_unreadable",
-            "This server can't read your codes any more. Whoever runs it has to reset them.",
+            "This server can no longer read your codes. Whoever runs it has to reset them.",
         )
     if refused.code == "not_found":
         return _not_found()
