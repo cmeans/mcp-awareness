@@ -38,6 +38,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.tools import Tool
 from psycopg import sql as psql
 
+from mcp_awareness import caller
 from mcp_awareness import server as server_mod
 from mcp_awareness import tools as tools_mod
 from mcp_awareness.embeddings import NullEmbedding, OllamaEmbedding
@@ -1919,9 +1920,9 @@ class TestGetStatsTool:
     async def test_get_stats_counts_tool_calls(self) -> None:
         """tool_calls counts the last 30 days by default, list and full separately (#473)."""
         _store().log_tool_call(TEST_OWNER, "get_knowledge", "list")
-        _store().log_tool_call(TEST_OWNER, "get_knowledge", "full")
-        _store().log_tool_call(TEST_OWNER, "get_stats", None)
-        _store().log_tool_call("stats-other-owner", "get_tags", None)
+        _store().log_tool_call(TEST_OWNER, "get_knowledge", "full", "poller")
+        _store().log_tool_call(TEST_OWNER, "get_stats", None, "poller")
+        _store().log_tool_call("stats-other-owner", "get_tags", None, "someone else's")
         try:
             data = json.loads(await server_mod.get_stats())
         finally:
@@ -1932,6 +1933,10 @@ class TestGetStatsTool:
             "get_knowledge": {"list": 1, "full": 1, "other": 0},
             "get_stats": {"list": 0, "full": 0, "other": 1},
         }
+        assert data["tool_calls"]["callers"] == [
+            {"caller": "poller", "calls": 2},
+            {"caller": None, "calls": 1},
+        ]
 
     @pytest.mark.anyio
     async def test_get_stats_since(self) -> None:
@@ -1939,7 +1944,7 @@ class TestGetStatsTool:
         _store().log_tool_call(TEST_OWNER, "get_stats", None)
         later = to_iso(now_utc() + timedelta(minutes=1))
         data = json.loads(await server_mod.get_stats(since=later))
-        assert data["tool_calls"] == {"since": later, "tools": {}}
+        assert data["tool_calls"] == {"since": later, "tools": {}, "callers": []}
 
     @pytest.mark.anyio
     async def test_get_stats_rejects_bad_since(self) -> None:
@@ -2185,6 +2190,19 @@ class TestToolCallLogging:
             assert self._counts() == {}
         finally:
             _store().clear("tool-call-alice")
+
+    @pytest.mark.anyio
+    async def test_the_callers_name_is_recorded(self) -> None:
+        m = self._server()
+        with caller.acting_as(caller.Caller("poller", "key")):
+            await m.call_tool("plain", {})
+            await m.call_tool("listing", {})
+        await m.call_tool("plain", {})
+        self._counts()  # waits until the calls are written
+        assert _store().get_caller_counts(TEST_OWNER, now_utc() - timedelta(days=1)) == [
+            {"caller": "poller", "calls": 2},
+            {"caller": None, "calls": 1},
+        ]
 
     @pytest.mark.anyio
     async def test_unknown_tool_is_not_recorded(self) -> None:

@@ -1150,6 +1150,16 @@ class PostgresStore:
                 for row in cur.fetchall()
             }
 
+    def get_caller_counts(self, owner_id: str, since: datetime) -> list[dict[str, Any]]:
+        """Count an owner's tool calls since a time, per caller, most first.
+
+        ``caller`` is None for calls whose caller isn't known.
+        """
+        with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+            self._set_rls_context(cur, owner_id)
+            cur.execute(_load_sql("get_caller_counts"), (owner_id, since))
+            return cur.fetchall()
+
     def log_action(
         self,
         owner_id: str,
