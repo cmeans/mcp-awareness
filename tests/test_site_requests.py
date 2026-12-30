@@ -96,6 +96,18 @@ async def test_approving(
     assert (await _answer(browser, _ask(store)["id"], "approve", backup[1]))[0] == 200
 
 
+async def test_a_code_still_on_the_phone(
+    browser: httpx2.AsyncClient, provider: Provider, store: PostgresStore
+) -> None:
+    await _sign_in(browser, provider)
+    code = _app_code((await _post(browser, "setup")).json()["secret"], now_utc())
+    assert (await _post(browser, "confirm", code)).status_code == 200
+    status, reply = await _answer(browser, _ask(store)["id"], "approve", code)
+    assert (status, reply["error"]["code"]) == (403, "code_used")
+    assert "Wait for the next one" in reply["error"]["message"]
+    assert store.get_approval_requests(TEST_OWNER)[0]["state"] == "waiting"
+
+
 async def test_declining_takes_no_code(
     browser: httpx2.AsyncClient, provider: Provider, store: PostgresStore
 ) -> None:
