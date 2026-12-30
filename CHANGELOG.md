@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - JSON saved as an entry's `content` keeps accents and other alphabets as they are, so a search finds them. Entries saved before keep the old form until their content is saved again. ([#615](https://github.com/cmeans/mcp-awareness/pull/615))
 
 ### Maintenance
+- A script for releases, `scripts/compare-tools.py`, says whether the tools changed, so the notes ask people to refresh their connector only when they need to. ([#619](https://github.com/cmeans/mcp-awareness/pull/619))
 - The site, which is off by default, now has a simple front page that says who is signed in, instead of "Not Found". ([#597](https://github.com/cmeans/mcp-awareness/pull/597))
 - The site's sign-in, which is off by default, now gives people 30 minutes instead of 10, says so when that has passed, logs why a sign-in failed, and keeps the provider's one-time code out of the log. ([#595](https://github.com/cmeans/mcp-awareness/pull/595))
 
