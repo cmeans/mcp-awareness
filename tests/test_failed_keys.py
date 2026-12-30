@@ -54,15 +54,15 @@ class _Store:
     """Knows some keys; counts lookups."""
 
     def __init__(self) -> None:
-        self.owners: dict[str, str] = {}
+        self.owners: dict[str, tuple[str, str]] = {}
         self.lookups = 0
 
     def add(self, owner: str = "alice") -> str:
         key = new_key()[1]
-        self.owners[key_hash(key)] = owner
+        self.owners[key_hash(key)] = (owner, "dev")
         return key
 
-    def get_key_owner(self, hashed: str) -> str | None:
+    def get_key_owner(self, hashed: str) -> tuple[str, str] | None:
         self.lookups += 1
         return self.owners.get(hashed)
 
@@ -212,7 +212,7 @@ class TestLimit:
         app = AuthMiddleware(_ok, _SECRET, mount_path="/m")
         looked_up = store.get_key_owner
 
-        def slow(hashed: str) -> str | None:
+        def slow(hashed: str) -> tuple[str, str] | None:
             time.sleep(0.05)
             return looked_up(hashed)
 

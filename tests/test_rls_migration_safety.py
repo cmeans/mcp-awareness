@@ -88,6 +88,10 @@ def _provision_rls_role(conn: psycopg.Connection) -> None:
         for seq in _RLS_SEQUENCES:
             if seq not in skip:
                 cur.execute(f"GRANT USAGE, SELECT ON SEQUENCE {seq} TO {RLS_TEST_ROLE}")
+        # From q2l3m4n5o6p7 on, changing an entry adds a row here.
+        cur.execute("SELECT to_regclass('public.entry_events') IS NOT NULL")
+        if cur.fetchone() == (True,):
+            cur.execute(f"GRANT SELECT, INSERT, UPDATE, DELETE ON entry_events TO {RLS_TEST_ROLE}")
 
 
 def _has_tool_calls(cur: psycopg.Cursor[Any]) -> bool:
@@ -364,7 +368,7 @@ class TestAgentKeysMigration:
             store._pool = pool
             assert store.get_key_owner("unknown") is None
             # Last, so that a setting left behind would show this row below.
-            assert store.get_key_owner("hash1") == "alice"
+            assert store.get_key_owner("hash1") == ("alice", "dev")
             with pool.connection() as conn:
                 assert conn.execute("SELECT COUNT(*) FROM agent_keys").fetchone() == (0,)
             with pool.connection() as conn:
@@ -374,3 +378,72 @@ class TestAgentKeysMigration:
         with psycopg.connect(dsn) as conn:
             used = conn.execute("SELECT id FROM agent_keys WHERE last_used IS NOT NULL").fetchall()
         assert used == [("k1",)]
+
+
+class TestEntryWritersMigration:
+    """The migration that records who changed entries (#421)."""
+
+    _REVISION = "q2l3m4n5o6p7"
+    _PREVIOUS = "p1k2l3m4n5o6"
+    _INSERT = (
+        "INSERT INTO entries (id, owner_id, type, source, created) "
+        "VALUES (%s, 'alice', 'note', 's', now())"
+    )
+
+    def test_upgrade_and_downgrade(self, migration_test_dsn: str) -> None:
+        dsn = migration_test_dsn
+        _upgrade_to(dsn, self._PREVIOUS)
+        with psycopg.connect(dsn) as conn, conn.cursor() as cur:
+            cur.execute(self._INSERT, ("old",))
+        _upgrade_to(dsn, self._REVISION)
+        with psycopg.connect(dsn, autocommit=True) as conn, conn.cursor() as cur:
+            _provision_rls_role(conn)
+            cur.execute(
+                "SELECT relrowsecurity, relforcerowsecurity FROM pg_class "
+                "WHERE relname = 'entry_events'"
+            )
+            assert cur.fetchone() == (True, True)
+
+        with psycopg.connect(dsn) as conn, conn.cursor() as cur:
+            _set_rls_ctx(cur, "alice")
+            cur.execute("""SELECT set_config('app.caller', '{"id": "dev"}', true)""")
+            cur.execute(self._INSERT, ("new",))
+            cur.execute("UPDATE entries SET source = 'x', updated = now()")
+            cur.execute("SELECT id, created_by->>'id', updated_by->>'id' FROM entries ORDER BY id")
+            assert cur.fetchall() == [("new", "dev", "dev"), ("old", None, "dev")]
+            # Rows can be added and read, not changed.
+            cur.execute("UPDATE entry_events SET caller = NULL")
+            assert cur.rowcount == 0
+        for owner, expected in (("alice", 3), ("bob", 0)):
+            with psycopg.connect(dsn) as conn, conn.cursor() as cur:
+                _set_rls_ctx(cur, owner)
+                cur.execute("SELECT COUNT(*) FROM entry_events WHERE caller->>'id' = 'dev'")
+                assert cur.fetchone() == (expected,)
+
+        command.downgrade(_alembic_config_for(dsn), self._PREVIOUS)
+        with psycopg.connect(dsn) as conn, conn.cursor() as cur:
+            cur.execute("SELECT to_regclass('public.entry_events')")
+            assert cur.fetchone() == (None,)
+            cur.execute(self._INSERT, ("after",))  # no trigger left behind
+
+    def test_same_as_a_new_database(self, migration_test_dsn: str, pg_dsn: str) -> None:
+        """create_tables.sql and the migration make the same columns, triggers and functions."""
+        _upgrade_to(migration_test_dsn, self._REVISION)
+        PostgresStore(pg_dsn)
+
+        def shape(dsn: str) -> list[object]:
+            with psycopg.connect(dsn) as conn:
+                return [
+                    conn.execute(query).fetchall()
+                    for query in (
+                        "SELECT column_name, data_type, is_nullable FROM information_schema.columns"
+                        " WHERE table_name = 'entry_events' OR column_name IN"
+                        " ('created_by', 'updated_by') ORDER BY table_name, column_name",
+                        "SELECT tgname, pg_get_triggerdef(oid) FROM pg_trigger"
+                        " WHERE tgname LIKE 'entries_record%' ORDER BY 1",
+                        "SELECT proname, regexp_replace(prosrc, '\\s+', ' ', 'g') FROM pg_proc"
+                        " WHERE proname LIKE 'record_entry%' ORDER BY 1",
+                    )
+                ]
+
+        assert shape(migration_test_dsn) == shape(pg_dsn)

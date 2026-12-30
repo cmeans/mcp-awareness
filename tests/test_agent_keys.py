@@ -442,14 +442,14 @@ class TestLookupLimit:
             most = 0
             lock = threading.Lock()
 
-            def lookup(self, key_hash: str) -> str:
+            def lookup(self, key_hash: str) -> tuple[str, str]:
                 with self.lock:
                     self.running += 1
                     self.most = max(self.most, self.running)
                 self.release.wait(10)
                 with self.lock:
                     self.running -= 1
-                return "alice"
+                return "alice", "dev"
 
         slow = Slow()
         slow.release = threading.Event()
@@ -551,7 +551,7 @@ class TestLastUsed:
         self, cli: Any, store: PostgresStore, pg_dsn: str
     ) -> None:
         key = key_hash(cli("create", "--user", "alice", "--agent", "dev")[0])
-        assert store.get_key_owner(key) == "alice"
+        assert store.get_key_owner(key) == ("alice", "dev")
         first = self._used(pg_dsn)
         assert first is not None
         store.get_key_owner(key)
@@ -571,4 +571,4 @@ class TestLastUsed:
         monkeypatch.setattr(
             ps, "_load_sql", lambda n: "SELECT 1/0" if n == "touch_agent_key" else real(n)
         )
-        assert store.get_key_owner(key) == "alice"
+        assert store.get_key_owner(key) == ("alice", "dev")

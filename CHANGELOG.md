@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **Named keys that you can revoke.** Register each agent, script or service with `mcp-awareness-agent add <name> --user <id>`, then make its own random key with `mcp-awareness-token create --user <id> --agent <name>`. You can revoke one key, or disable an agent and so all its keys, from the next request on. OAuth sign-in and tokens you already have keep working. The server creates the tables at startup; run the migration to turn on row-level security for them (the Docker image does this when it starts). The [sign-in guide](https://github.com/cmeans/mcp-awareness/blob/main/docs/auth-setup.md#mcp-awareness-token) has the details. ([#577](https://github.com/cmeans/mcp-awareness/pull/577))
+- **Awareness records which agent created and last changed each entry.** Replies show it as `created_by` and `updated_by`. The name comes from the agent's key or its OAuth sign-in, so an agent can't choose it; `learned_from` is still whatever the agent says. Entries from before show nothing. When you upgrade, run `mcp-awareness-migrate`. ([#579](https://github.com/cmeans/mcp-awareness/pull/579))
 
 ### Fixed
 - **Two changes to the same entry at the same moment are now both kept.** Before, `update_entry` or `update_intention` could undo the other change, `report_status` could leave two statuses for one source, and a briefing could set an intention back to `fired` just after it was completed. ([#576](https://github.com/cmeans/mcp-awareness/pull/576))

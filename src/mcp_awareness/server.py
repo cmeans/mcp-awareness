@@ -52,6 +52,7 @@ from mcp.types import (
 )
 
 from . import __version__
+from .caller import SERVER, acting_as
 from .embeddings import (
     EmbeddingProvider,
     compose_embedding_text,
@@ -467,6 +468,7 @@ def _seeded(snapshot: dict[str, Any]) -> dict[str, Any]:
     return snapshot
 
 
+@acting_as(SERVER)
 def _write_health(components: tuple[str, ...], snapshot: dict[str, Any]) -> None:
     """Raise or resolve components' alerts, then write the status. Runs in _health_pool.
 

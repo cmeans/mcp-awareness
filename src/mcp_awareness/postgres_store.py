@@ -41,6 +41,7 @@ from psycopg import sql as psql
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
+from . import caller
 from .language import SIMPLE
 from .schema import Entry, EntryType, ensure_dt, ensure_dt_optional, make_id, now_utc, to_iso
 from .store import SearchHit, SearchResults
@@ -166,8 +167,15 @@ class PostgresStore:
         support parameterized values (the identifier gets interpolated as-is).
         ``set_config(name, value, is_local)`` with ``true`` is equivalent to
         ``SET LOCAL``.
+
+        Also sets who is making the request, for the triggers that record who changed
+        an entry.
         """
-        cur.execute("SELECT set_config('app.current_user', %s, true)", (owner_id,))
+        who = caller.current.get()
+        cur.execute(
+            "SELECT set_config('app.current_user', %s, true), set_config('app.caller', %s, true)",
+            (owner_id, who.to_json() if who else ""),
+        )
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -193,6 +201,8 @@ class PostgresStore:
             data=data,
             logical_key=row.get("logical_key"),
             language=row.get("language", SIMPLE),
+            created_by=row.get("created_by"),
+            updated_by=row.get("updated_by"),
         )
 
     def _insert_entry(self, cur: psycopg.Cursor[Any], owner_id: str, entry: Entry) -> None:
@@ -238,6 +248,7 @@ class PostgresStore:
         RLS-safe — each DELETE is scoped by owner_id, no row_security
         bypass needed.  Owners who haven't opted in keep all their data.
         """
+        caller.current.set(caller.SERVER)  # this runs in a thread of its own
         try:
             now = datetime.now(UTC)
             with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
@@ -1070,8 +1081,8 @@ class PostgresStore:
         except Exception:
             logger.debug("log_read failed", exc_info=True)
 
-    def get_key_owner(self, key_hash: str) -> str | None:
-        """The user a named key belongs to, or None if the key isn't active.
+    def get_key_owner(self, key_hash: str) -> tuple[str, str] | None:
+        """The user a named key belongs to and its agent's name, or None if the key isn't active.
 
         That is, if it's unknown, revoked or expired, or its agent is disabled. Raises
         if the database can't say. Also records when the key was last used, at most
@@ -1088,7 +1099,8 @@ class PostgresStore:
                 owner_id = str(row["owner_id"])
                 self._set_rls_context(cur, owner_id)
                 cur.execute(_load_sql("agent_enabled"), (row["agent_id"], owner_id))
-                if cur.fetchone() is None:
+                agent = cur.fetchone()
+                if agent is None:
                     return None
             if row["stale"]:
                 try:
@@ -1097,7 +1109,7 @@ class PostgresStore:
                         cur.execute(_load_sql("touch_agent_key"), (row["id"], owner_id))
                 except Exception:
                     logger.debug("Recording a key's use failed", exc_info=True)
-            return owner_id
+            return owner_id, str(agent["name"])
 
     def log_tool_call(
         self,
@@ -1809,3 +1821,4 @@ class PostgresStore:
             cur.execute(_load_sql("clear_actions"), (owner_id,))
             cur.execute(_load_sql("clear_embeddings"), (owner_id,))
             cur.execute(_load_sql("clear_entries"), (owner_id,))
+            cur.execute(_load_sql("clear_entry_events"), (owner_id,))

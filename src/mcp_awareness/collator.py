@@ -28,6 +28,7 @@ import string
 from datetime import UTC, datetime
 from typing import Any
 
+from . import caller
 from .schema import Entry, severity_rank, to_iso
 from .store import Store
 
@@ -397,14 +398,15 @@ def generate_briefing(store: Store, owner_id: str) -> dict[str, Any]:
 
     # Auto-fire path: pending intentions whose deliver_at has passed transition to "fired"
     auto_fired = store.get_fired_intentions(owner_id)
-    for intention in auto_fired:
-        store.update_intention_state(
-            owner_id,
-            intention.id,
-            "fired",
-            reason="Delivered via briefing",
-            from_state="pending",
-        )
+    with caller.acting_as(caller.SERVER):  # not a change by whoever asked for the briefing
+        for intention in auto_fired:
+            store.update_intention_state(
+                owner_id,
+                intention.id,
+                "fired",
+                reason="Delivered via briefing",
+                from_state="pending",
+            )
 
     # Surface all intentions in "fired" state — includes auto-fired this call AND
     # handoffs manually transitioned to "fired" by other agents/sessions. These

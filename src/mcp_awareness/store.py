@@ -267,7 +267,7 @@ class Store(Protocol):
         """Record that entries were read. Fire-and-forget — failures are silent."""
         ...
 
-    def get_key_owner(self, key_hash: str) -> str | None:
+    def get_key_owner(self, key_hash: str) -> tuple[str, str] | None:
         """The user a named key belongs to, or None if the key isn't active."""
         ...
 

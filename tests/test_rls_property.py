@@ -93,7 +93,16 @@ from mcp_awareness.postgres_store import PostgresStore
 from mcp_awareness.schema import Entry, EntryType, make_id, now_utc
 
 RLS_TEST_ROLE = "rls_test_role"
-_RLS_TABLES = ("entries", "reads", "actions", "embeddings", "tool_calls", "agents", "agent_keys")
+_RLS_TABLES = (
+    "entries",
+    "reads",
+    "actions",
+    "embeddings",
+    "tool_calls",
+    "agents",
+    "agent_keys",
+    "entry_events",
+)
 _RLS_SEQUENCES = (
     "reads_id_seq",
     "actions_id_seq",

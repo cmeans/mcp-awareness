@@ -43,7 +43,16 @@ from mcp_awareness.postgres_store import PostgresStore
 from mcp_awareness.schema import EntryType, make_id, now_utc
 
 RLS_TEST_ROLE = "rls_test_role"
-_RLS_TABLES = ("entries", "reads", "actions", "embeddings", "tool_calls", "agents", "agent_keys")
+_RLS_TABLES = (
+    "entries",
+    "reads",
+    "actions",
+    "embeddings",
+    "tool_calls",
+    "agents",
+    "agent_keys",
+    "entry_events",
+)
 _RLS_SEQUENCES = (
     "reads_id_seq",
     "actions_id_seq",
@@ -144,6 +153,7 @@ def rls_store(pg_dsn: str, monkeypatch: pytest.MonkeyPatch) -> PostgresStore:
         cur.execute("DELETE FROM tool_calls")
         cur.execute("DELETE FROM agent_keys")
         cur.execute("DELETE FROM agents")
+        cur.execute("DELETE FROM entry_events")
 
 
 class TestRLSEntries:
@@ -1110,6 +1120,7 @@ class TestRLSAgentKeys:
             return capsys.readouterr().out
 
         run(agent_main, "add", "dev", "--user", "alice")
+        rls_store.upsert_preference("alice", "k", "global", [], {"value": "1"})
         run(agent_main, "disable", "dev", "--user", "alice")
         assert "disabled" in run(agent_main, "list", "--user", "alice")
         run(agent_main, "enable", "dev", "--user", "alice")
@@ -1121,5 +1132,9 @@ class TestRLSAgentKeys:
         assert "revoked" in run(token_main, "list", "--user", "alice")
         exported = json.loads(run(user_main, "export", "alice"))
         assert (len(exported["agent_keys"]), len(exported["tool_calls"])) == (1, 1)
+        assert [e["op"] for e in exported["entry_events"]] == ["create"]
         deleted = run(user_main, "delete", "alice", "--confirm")
         assert "1 tool calls, 1 agents, 1 named keys" in deleted
+        with psycopg.connect(pg_dsn) as conn:
+            left = conn.execute("SELECT COUNT(*) FROM entry_events WHERE owner_id = 'alice'")
+            assert left.fetchone() == (0,)

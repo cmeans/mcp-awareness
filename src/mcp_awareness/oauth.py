@@ -564,6 +564,9 @@ class OAuthTokenValidator:
             result["oauth_subject"] = str(payload["sub"])
         if "iss" in payload:
             result["oauth_issuer"] = str(payload["iss"])
+        # The app that signed the user in; some providers call it azp.
+        if client := payload.get("client_id") or payload.get("azp"):
+            result["client_id"] = str(client)
         if payload.get("email"):
             result["email"] = str(payload["email"])
             if "email_verified" in payload:

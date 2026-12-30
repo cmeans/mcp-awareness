@@ -55,6 +55,8 @@ The UNIQUE constraint is on `canonical_email`, not `email`. Users see and use th
 | `tags` | JSONB | No | Array of strings (e.g., `["infra", "nas", "docker"]`). Used for filtering, suppression matching, and knowledge retrieval. Default: `[]`. |
 | `data` | JSONB | No | Object with type-specific fields. Structure depends on `type` — see below. Default: `{}`. |
 | `logical_key` | TEXT | Yes | Optional key for upsert deduplication. Unique within a source, across types: an upsert onto an entry of another type is rejected with `type_mismatch`. |
+| `created_by` | JSONB | Yes | Who created the entry, as `{"id", "basis"}`; see [`entry_events`](#table-entry_events). Set by a trigger, never by the caller. `NULL` if not known, as for every entry from before this column. |
+| `updated_by` | JSONB | Yes | Who changed it last, in the same form. Changes whenever `updated` does. `NULL` if it was never changed, or that caller isn't known. Deleting and restoring don't count. |
 
 ### Indexes
 
@@ -330,6 +332,36 @@ One row per named key made with `mcp-awareness-token create`. Only a hash of the
 | `idx_agent_keys_owner_agent` | `owner_id, agent_id` | B-tree | Listing a user's keys |
 
 RLS: enabled and forced, with `owner_isolation` and `owner_insert` policies on `owner_id`, like `tool_calls`. A third policy, `key_lookup`, lets a request read the one row whose `key_hash` it presents (`app.key_hash`), because the server must find a key before it knows whose it is.
+
+## Table: `entry_events`
+
+One row per change to an entry: who did what, and when. Triggers on `entries` add them in the same transaction. Statuses have none, because each report replaces the last one; a status's `created_by` says who sent it. Old values aren't here: they stay in the entry's `changelog`. Rows are kept until the user is deleted, even after the entry is purged. `mcp-awareness-user export` and `delete` include a user's rows.
+
+| Column | Type | Nullable | Description |
+|--------|------|----------|-------------|
+| `id` | BIGINT | No | Primary key, in order of change. |
+| `owner_id` | TEXT | No | Owner of the entry. Used for query scoping and RLS. |
+| `entry_id` | TEXT | No | The entry. Not a foreign key: the row stays when the entry is purged. |
+| `timestamp` | TIMESTAMPTZ | No | When it changed. Default: `now()`. |
+| `op` | TEXT | No | `create`, `update`, `delete` (moved to the trash), `restore` or `purge` (removed for good). |
+| `caller` | JSONB | Yes | Who did it, as `{"id", "basis"}`; `NULL` if not known. |
+
+`basis` says how the server knows the name in `id`:
+
+| `basis` | `id` is |
+|---------|---------|
+| `key` | The registered agent whose named key was used |
+| `oauth-client` | The app that signed the user in, as the OAuth provider names it. Agents that share one sign-in look the same |
+| `server` | `mcp-awareness`: the server did it by itself, such as firing an intention that is due |
+
+A caller with an unnamed token, or on a server without sign-in, isn't known.
+
+| Index | Columns | Type | Purpose |
+|-------|---------|------|---------|
+| `entry_events_pkey` | `id` | B-tree (unique) | Primary key |
+| `idx_entry_events_entry` | `owner_id, entry_id, id` | B-tree | An entry's history |
+
+RLS: enabled and forced. A user's rows can be read, added and deleted (for deleting a user), never changed.
 
 ## Table: `embeddings`
 

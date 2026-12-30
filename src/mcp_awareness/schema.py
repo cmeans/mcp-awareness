@@ -113,6 +113,16 @@ class Entry:
     data: dict[str, Any] = field(default_factory=dict)
     logical_key: str | None = None
     language: str = SIMPLE
+    # Who created it and who changed it last, as {"id", "basis"}: see caller.py.
+    # Set by the database, so ignored when writing. None if not known.
+    created_by: dict[str, str] | None = None
+    updated_by: dict[str, str] | None = None
+
+    def _add_writers(self, d: dict[str, Any]) -> None:
+        if self.created_by is not None:
+            d["created_by"] = self.created_by
+        if self.updated_by is not None:
+            d["updated_by"] = self.updated_by
 
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {
@@ -129,6 +139,7 @@ class Entry:
             d["logical_key"] = self.logical_key
         if self.language != SIMPLE:
             d["language"] = self.language
+        self._add_writers(d)
         return d
 
     def to_list_dict(self) -> dict[str, Any]:
@@ -176,6 +187,7 @@ class Entry:
             d["schema_version"] = self.data.get("schema_version")
         if self.logical_key is not None:
             d["logical_key"] = self.logical_key
+        self._add_writers(d)
         return d
 
     @classmethod
