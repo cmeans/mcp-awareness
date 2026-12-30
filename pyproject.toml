@@ -26,10 +26,14 @@ mcp-awareness-user = "mcp_awareness.cli:user_main"
 mcp-awareness-agent = "mcp_awareness.cli:agent_main"
 mcp-awareness-token = "mcp_awareness.cli:token_main"
 mcp-awareness-secret = "mcp_awareness.cli:secret_main"
+mcp-awareness-key = "mcp_awareness.key_store:main"
 mcp-awareness-register-schema = "mcp_awareness.cli_register_schema:main"
 
 [project.optional-dependencies]
+# For mcp-awareness-key, which runs where the agents run. The server doesn't need it.
+keys = ["keyring>=25.0,<26"]
 dev = [
+    "keyring>=25.0,<26",
     "ruff==0.17.8",
     "mypy",
     "pytest",

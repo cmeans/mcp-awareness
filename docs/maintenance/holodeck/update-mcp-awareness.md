@@ -37,6 +37,14 @@ ssh awareness-app-a 'nano /etc/awareness/env'
 ssh awareness-app-b 'nano /etc/awareness/env'
 ```
 
+### Giving an agent its own key
+
+```bash
+scripts/holodeck/agent-key.sh dev-website alice 365d
+```
+
+This registers the agent for that user, makes a key, and puts it straight into the password store of the computer you run it on. Run it again to replace a key. Without a lifetime, a key lasts 90 days.
+
 ## Verification
 
 After deploy, verify via HAProxy:
