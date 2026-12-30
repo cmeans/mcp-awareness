@@ -21,11 +21,13 @@ import base64
 import hashlib
 import json
 import threading
+import time
 import urllib.parse
 from collections.abc import AsyncIterator, Iterator
 from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
+from unittest.mock import MagicMock, patch
 
 import httpx2
 import jwt
@@ -113,6 +115,12 @@ def provider() -> Iterator[Provider]:
 
 def _app(provider: Provider, monkeypatch: pytest.MonkeyPatch) -> Any:
     """The server's own wiring around an inner app that says it was reached."""
+    _settings(provider, monkeypatch)
+    auth = server_mod._wrap_with_auth(PlainTextResponse("reached"))
+    return server_mod._wrap_with_site(auth, auth)
+
+
+def _settings(provider: Provider, monkeypatch: pytest.MonkeyPatch) -> None:
     for name, value in {
         "AUTH_REQUIRED": True,
         "JWT_SECRET": JWT_SECRET,
@@ -123,8 +131,6 @@ def _app(provider: Provider, monkeypatch: pytest.MonkeyPatch) -> Any:
         "SITE_CLIENT_SECRET": SECRET,
     }.items():
         monkeypatch.setattr(server_mod, name, value)
-    auth = server_mod._wrap_with_auth(PlainTextResponse("reached"))
-    return server_mod._wrap_with_site(auth, auth)
 
 
 @pytest.fixture
@@ -177,6 +183,7 @@ async def test_sign_in_and_out(
     sent = await _start(browser, "/site/signin?return=/requests%3Fid%3D4")
     assert sent["client_id"] == CLIENT
     assert sent["redirect_uri"] == f"{SITE}/site/callback"
+    assert sent["scope"] == "openid profile email"
 
     reply = await _finish(browser, provider, sent)
     assert (reply.status_code, reply.headers["location"]) == (303, "/requests?id=4")
@@ -196,6 +203,8 @@ async def test_sign_in_and_out(
     assert me.json() == {"name": "Pat"}
     assert me.headers["cache-control"] == "no-store"
     assert "frame-ancestors 'none'" in me.headers["content-security-policy"]
+    assert me.headers["referrer-policy"] == "same-origin"
+    assert me.headers["strict-transport-security"] == "max-age=31536000"
     # The same user as in the chat apps, and the database can't give the cookie away.
     token = browser.cookies[site_mod.SESSION_COOKIE]
     assert _sessions(pg_dsn) == [(hashlib.sha256(token.encode()).hexdigest(), TEST_OWNER)]
@@ -224,17 +233,15 @@ async def test_only_a_browser_sign_in_counts(
     assert (await browser.get("/mcp", headers=bearer)).status_code == 404
     other = await browser.get("https://mcp.example.com/site/me", headers=bearer)
     assert other.text == "reached"
-    # The default port is the same address.
-    same = await browser.get("/site/me", headers={**bearer, "Host": "MY.example.com:443"})
-    assert same.status_code == 401
+    # However the address is written, it's the site's.
+    for host in ("MY.example.com:443", "my.example.com.", "my.example.com:8420"):
+        same = await browser.get("/mcp", headers={**bearer, "Host": host})
+        assert same.status_code == 404
 
 
 @pytest.mark.parametrize(
     "changes",
     [
-        {"state": "wrong"},
-        {"state": None},
-        {"state": "é"},
         {"code": None, "error": "access_denied"},
         {"iss": "https://other.example.com"},
         {"iss": None},
@@ -250,6 +257,35 @@ async def test_a_wrong_answer_signs_nobody_in(
     assert _sessions(pg_dsn) == []
     # That try is over, even with the right answer.
     assert (await _finish(browser, provider, sent)).status_code == 400
+
+
+@pytest.mark.parametrize("state", ["wrong", None, "é"])
+async def test_a_stray_answer_changes_nothing(
+    browser: httpx2.AsyncClient, provider: Provider, state: str | None
+) -> None:
+    """Any link can lead to the callback, so it can't end a sign-in that's under way."""
+    sent = await _start(browser)
+    assert (await _finish(browser, provider, sent, state=state)).status_code == 400
+    assert provider.redeemed == {}
+    assert (await _finish(browser, provider, sent)).status_code == 303
+
+
+async def test_a_sign_in_takes_ten_minutes_at_most(browser: httpx2.AsyncClient) -> None:
+    (cookie,) = (await browser.get("/site/signin")).headers.get_list("set-cookie")
+    assert "max-age=600;" in cookie.lower()
+
+
+@pytest.mark.parametrize(("ahead", "status"), [(5, 303), (50, 303), (300, 400)])
+async def test_the_providers_clock_is_ahead(
+    browser: httpx2.AsyncClient, provider: Provider, ahead: int, status: int
+) -> None:
+    sent = await _start(browser)
+    issued = now_utc() + timedelta(seconds=ahead)
+    provider.token_reply = {
+        "id_token": provider.id_token(sent["nonce"], iat=issued),
+        "access_token": "opaque",
+    }
+    assert (await _finish(browser, provider, sent)).status_code == status
 
 
 async def test_another_browser_cant_finish_it(
@@ -304,7 +340,8 @@ async def test_someone_without_a_user_is_refused(
 
 async def test_the_provider_is_down(browser: httpx2.AsyncClient, provider: Provider) -> None:
     provider.down = True
-    assert (await browser.get("/site/signin")).status_code == 503
+    down = await browser.get("/site/signin")
+    assert (down.status_code, down.headers["retry-after"]) == (503, "60")
     # It's asked again at the next try, and an outage halfway isn't the user's mistake.
     provider.down = False
     sent = await _start(browser)
@@ -326,6 +363,73 @@ async def test_the_secret_never_goes_over_plain_http(
     app._issuer = "https://auth.example.com"
     monkeypatch.setattr(site_mod, "_fetch_json", lambda _: provider.config)
     assert (await browser.get("/site/signin")).status_code == 503
+
+
+async def test_a_stalled_provider_holds_up_nobody_else(
+    browser: httpx2.AsyncClient, provider: Provider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _finish(browser, provider, await _start(browser))
+    app = browser._transport.app  # type: ignore[attr-defined]
+    monkeypatch.setattr(site_mod, "_PROVIDER_TIMEOUT", 0.5)
+    release = threading.Event()
+    try:
+        for _ in range(4):
+            app._provider_threads.submit(release.wait, 30)
+        # People who are signed in don't notice; signing in gives up in time.
+        assert (await browser.get("/site/me")).status_code == 200
+        assert (await browser.get("/site/signin")).status_code == 503
+    finally:
+        release.set()
+    assert (await browser.get("/site/signin")).status_code == 303
+
+
+async def test_one_stalled_reply_doesnt_block_the_next_sign_in(
+    browser: httpx2.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = browser._transport.app  # type: ignore[attr-defined]
+    fetch = site_mod._fetch_json
+    stalled, release = threading.Event(), threading.Event()
+
+    def stall_once(request: Any) -> dict[str, Any]:
+        if not stalled.is_set():
+            stalled.set()
+            release.wait(30)
+        return fetch(request)
+
+    monkeypatch.setattr(site_mod, "_fetch_json", stall_once)
+    first = app._provider_threads.submit(app._find_provider)
+    try:
+        assert stalled.wait(5)
+        monkeypatch.setattr(site_mod, "_PROVIDER_TIMEOUT", 2)
+        assert (await browser.get("/site/signin")).status_code == 303
+    finally:
+        release.set()
+    first.result(10)
+
+
+@pytest.mark.parametrize(
+    ("limit", "value"), [("_PROVIDER_MAX_BYTES", 10), ("_PROVIDER_TIMEOUT", 0.2)]
+)
+async def test_a_reply_too_long_or_too_slow(
+    monkeypatch: pytest.MonkeyPatch, limit: str, value: float
+) -> None:
+    """A reply that trickles in never hits the timeout, which is for each read."""
+
+    class Trickle:
+        def __enter__(self) -> Trickle:
+            return self
+
+        def __exit__(self, *_: Any) -> None:
+            pass
+
+        def read1(self, _: int) -> bytes:
+            time.sleep(0.02)
+            return b" "
+
+    monkeypatch.setattr(site_mod, limit, value)
+    monkeypatch.setattr(site_mod.urllib.request, "urlopen", lambda *_, **__: Trickle())
+    with pytest.raises(ValueError, match="too long or too slow"):
+        site_mod._fetch_json(MagicMock())
 
 
 @pytest.mark.parametrize("config", [[], {"jwks_uri": "x"}])
@@ -356,6 +460,7 @@ async def test_the_database_is_down(
         broken.setattr(store, "delete_site_session", fail)
         me = await browser.get("/site/me")
         assert (me.status_code, me.json()["error"]["code"]) == (503, "unavailable")
+        assert me.headers["retry-after"] == "5"
         out = await browser.post("/site/signout", headers={"Origin": SITE})
         assert out.status_code == 503
     assert (await browser.get("/site/me")).status_code == 200
@@ -407,10 +512,26 @@ async def test_another_site_cant_sign_you_out(
 async def test_too_many_tries(browser: httpx2.AsyncClient) -> None:
     for _ in range(site_mod._SIGN_IN_RATE):
         assert (await browser.get("/site/signin")).status_code == 303
-    assert (await browser.get("/site/signin")).status_code == 429
+    refused = await browser.get("/site/signin")
+    assert (refused.status_code, refused.headers["retry-after"]) == (429, "60")
     assert (await browser.get("/site/callback")).status_code == 429
     other = await browser.get("/site/signin", headers={"CF-Connecting-IP": "192.0.2.1"})
     assert other.status_code == 303
+
+
+async def test_one_ipv6_network_is_one_address(browser: httpx2.AsyncClient) -> None:
+    for n in range(site_mod._SIGN_IN_RATE):
+        await browser.get("/site/signin", headers={"CF-Connecting-IP": f"2001:db8::{n:x}"})
+    reply = await browser.get("/site/signin", headers={"CF-Connecting-IP": "2001:db8::ffff"})
+    assert reply.status_code == 429
+
+
+async def test_the_name_shown(browser: httpx2.AsyncClient, provider: Provider, pg_dsn: str) -> None:
+    await _finish(browser, provider, await _start(browser))
+    for column, expected in (("display_name", "pat@example.com"), ("email", TEST_OWNER)):
+        with psycopg.connect(pg_dsn) as conn:
+            conn.execute(f"UPDATE users SET {column} = NULL WHERE id = %s", (TEST_OWNER,))
+        assert (await browser.get("/site/me")).json() == {"name": expected}
 
 
 async def test_a_session_ends(browser: httpx2.AsyncClient, provider: Provider, pg_dsn: str) -> None:
@@ -464,6 +585,13 @@ async def test_a_provider_without_the_extras(
         ("https://my.example.com/site", None),
         ("https://pat@my.example.com", None),
         ("https://", None),
+        ("https://my.example.com:0443", "https://my.example.com"),
+        ("https://xn--mnchen-3ya.example.com", "https://xn--mnchen-3ya.example.com"),
+        ("https://münchen.example.com", None),
+        ("https://my.example.com:abc", None),
+        ("https://my.example.com:99999", None),
+        ("https://my.example.com:", None),
+        ("https://my.example.com ", None),
     ],
 )
 async def test_the_address(url: str, expected: str | None) -> None:
@@ -475,14 +603,43 @@ async def test_the_address(url: str, expected: str | None) -> None:
 
 
 async def test_settings(provider: Provider, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(server_mod, "OAUTH_USER_CLAIM", "username")
+    monkeypatch.setattr(server_mod, "OAUTH_PROXY_IP_HEADERS", ["X-Real-IP"])
     app = _app(provider, monkeypatch)
     assert isinstance(app, site_mod.SiteMiddleware)
-    monkeypatch.setattr(server_mod, "PUBLIC_URL", "https://my.example.com/")
+    assert (app._user_claim, app._ip_headers) == ("username", ["X-Real-IP"])
+    monkeypatch.setattr(server_mod, "OAUTH_JWKS_URI", "https://auth.example.com/keys")
+    app = server_mod._wrap_with_site(app, app.app)
+    assert app._find_provider().validator._jwks_uri == "https://auth.example.com/keys"
+
+    monkeypatch.setattr(server_mod, "PUBLIC_URL", "https://my.example.com:8443/x")
     with pytest.raises(ValueError, match="an address of its own"):
-        server_mod._wrap_with_site(app, app)
-    monkeypatch.setattr(server_mod, "SITE_CLIENT_SECRET", "")
-    with pytest.raises(ValueError, match="AWARENESS_SITE_CLIENT_SECRET"):
         server_mod._wrap_with_site(app, app)
     # Off unless it has an address.
     monkeypatch.setattr(server_mod, "SITE_URL", "")
     assert server_mod._wrap_with_site(app, app) is app
+
+
+@pytest.mark.parametrize(
+    "missing", ["AUTH_REQUIRED", "OAUTH_ISSUER", "SITE_CLIENT_ID", "SITE_CLIENT_SECRET"]
+)
+async def test_a_setting_is_missing(
+    provider: Provider, monkeypatch: pytest.MonkeyPatch, missing: str
+) -> None:
+    app = _app(provider, monkeypatch)
+    monkeypatch.setattr(server_mod, missing, "")
+    with pytest.raises(ValueError, match=f"AWARENESS_{missing}"):
+        server_mod._wrap_with_site(app, app)
+
+
+@pytest.mark.parametrize("mount_path", ["", "/secret"])
+async def test_the_server_runs_with_the_site_in_front(
+    provider: Provider, monkeypatch: pytest.MonkeyPatch, mount_path: str
+) -> None:
+    _settings(provider, monkeypatch)
+    monkeypatch.setattr(server_mod, "TRANSPORT", "streamable-http")
+    monkeypatch.setattr(server_mod, "MOUNT_PATH", mount_path)
+    monkeypatch.setattr(server_mod.mcp, "streamable_http_app", lambda **_: MagicMock())
+    with patch("uvicorn.Config") as config, patch("anyio.run"):
+        server_mod._run()
+    assert isinstance(config.call_args.args[0].app, site_mod.SiteMiddleware)

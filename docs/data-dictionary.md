@@ -389,7 +389,7 @@ RLS: enabled and forced. A user's rows can be read and deleted (for deleting a u
 
 ## Table: `site_sessions`
 
-Who is signed in on the site, one row per browser. Used only if `AWARENESS_SITE_URL` is set. A row is deleted when the user signs out, or at one of their sign-ins after it expired. `mcp-awareness-user export` includes a user's rows without the hash; `delete` deletes them.
+Who is signed in on the site, one row per browser. Used only if `AWARENESS_SITE_URL` is set. A row is deleted when the user signs out, when they sign in again in the same browser, or at one of their sign-ins after it expired. `mcp-awareness-user export` includes a user's rows without the hash; `delete` deletes them.
 
 | Column | Type | Nullable | Description |
 |--------|------|----------|-------------|

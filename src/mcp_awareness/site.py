@@ -30,7 +30,7 @@ import json
 import logging
 import re
 import secrets
-import threading
+import time
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
@@ -68,6 +68,7 @@ _PROVIDER_MAX_BYTES = 1024 * 1024
 _SIGN_IN_RATE = 30
 
 _TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
+_ADDRESS = re.compile(r"(https|http)://([a-z0-9-]+(?:\.[a-z0-9-]+)*)(?::([0-9]{1,5}))?")
 # A path on the site: not another address (``//host``, ``/\host``), nor a sign-in path.
 _RETURN_PATH = re.compile(r"/(?!/|site/)[!-\[\]-~]{0,500}")
 
@@ -95,32 +96,37 @@ class _Provider(NamedTuple):
 
 def check_url(url: str) -> str:
     """The site's address without a trailing slash. Raises ValueError if it can't be used."""
-    parts = urllib.parse.urlsplit(url.rstrip("/"))
-    local = parts.hostname in ("localhost", "127.0.0.1")
-    if not (parts.scheme == "https" or (parts.scheme == "http" and local)):
-        raise ValueError("AWARENESS_SITE_URL must start with https:// (or be http://localhost)")
-    if not parts.hostname or parts.path or parts.query or parts.fragment or "@" in parts.netloc:
+    match = _ADDRESS.fullmatch(url.lower().rstrip("/"))
+    if not match or int(match[3] or 0) > 65535:
         raise ValueError(
             "AWARENESS_SITE_URL must be only an address, such as https://my.example.com"
         )
-    return f"{parts.scheme}://{_host(parts.netloc, parts.scheme)}"
+    scheme, name, port = match.groups()
+    if scheme == "http" and name not in ("localhost", "127.0.0.1"):
+        raise ValueError("AWARENESS_SITE_URL must start with https:// (or be http://localhost)")
+    # Browsers leave the default port out, and their Origin has to match this.
+    if port is None or int(port) == (443 if scheme == "https" else 80):
+        return f"{scheme}://{name}"
+    return f"{scheme}://{name}:{int(port)}"
 
 
-def _host(netloc: str, scheme: str) -> str:
-    return netloc.lower().removesuffix(":443" if scheme == "https" else ":80")
+def _host_name(host: str) -> str:
+    """The name in a Host header, however it's written."""
+    return re.sub(r":[0-9]*$", "", host.lower()).rstrip(".")
 
 
 def _hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-def _page(title: str, text: str, status: int) -> HTMLResponse:
+def _page(title: str, text: str, status: int, retry_after: int | None = None) -> HTMLResponse:
     """A page for when signing in goes wrong. Fixed text only."""
     return HTMLResponse(
         f'<!DOCTYPE html><html lang="en"><meta charset="utf-8">'
         f'<meta name="viewport" content="width=device-width"><title>{title}</title>'
         f'<h1>{title}</h1><p>{text}</p><p><a href="/site/signin">Sign in</a></p></html>',
         status_code=status,
+        headers=None if retry_after is None else {"Retry-After": str(retry_after)},
     )
 
 
@@ -129,7 +135,7 @@ def _failed() -> Response:
 
 
 def _unavailable() -> Response:
-    return _page("Can't sign you in right now", "Please try again in a minute.", 503)
+    return _page("Can't sign you in right now", "Please try again in a minute.", 503, 60)
 
 
 class SiteMiddleware:
@@ -154,7 +160,7 @@ class SiteMiddleware:
     ) -> None:
         self.app = app
         self._url = check_url(url)
-        self._scheme, _, self._netloc = self._url.partition("://")
+        self._host_name = _host_name(self._url.partition("://")[2])
         self._client_id = client_id
         self._client_secret = client_secret
         self._issuer = issuer.rstrip("/")
@@ -166,7 +172,6 @@ class SiteMiddleware:
         self._redirect_uri = f"{self._url}/site/callback"
         self._sign_ins = RateLimiter(_SIGN_IN_RATE, 60)
         self._provider: _Provider | None = None
-        self._provider_lock = threading.Lock()
         # Threads of its own, so a slow provider can't hold up agents' requests, nor
         # people who are already signed in.
         self._provider_threads = ThreadPoolExecutor(4, thread_name_prefix="site-provider")
@@ -188,7 +193,7 @@ class SiteMiddleware:
 
     def _is_site(self, scope: Scope) -> bool:
         host = dict(scope.get("headers", [])).get(b"host", b"").decode("latin-1")
-        return _host(host, self._scheme) == self._netloc
+        return _host_name(host) == self._host_name
 
     async def _respond(self, request: Request) -> Response:
         route = self._routes.get(request.url.path)
@@ -220,7 +225,7 @@ class SiteMiddleware:
         address = resolve_client_ip(request.scope, ip_headers=self._ip_headers)
         if self._sign_ins.check(address_group(address)):
             return None
-        return _page("Too many tries", "Please wait a minute, then try again.", 429)
+        return _page("Too many tries", "Please wait a minute, then try again.", 429, 60)
 
     def _set_cookie(self, response: Response, name: str, value: str, seconds: int) -> None:
         response.set_cookie(
@@ -266,20 +271,25 @@ class SiteMiddleware:
 
     async def _callback(self, request: Request) -> Response:
         """The browser is back from the provider: find out who it is and sign it in."""
-        response = self._too_many(request) or await self._finish_sign_in(request)
-        # Each try counts once, whatever came of it.
-        self._set_cookie(response, SIGN_IN_COOKIE, "", 0)
-        return response
-
-    async def _finish_sign_in(self, request: Request) -> Response:
-        params = request.query_params
+        if refused := self._too_many(request):
+            return refused
         started = request.cookies.get(SIGN_IN_COOKIE, "").split(".")
         if len(started) != 4 or not all(_TOKEN.fullmatch(part) for part in started[:3]):
             return _failed()
         state, nonce, verifier, path = started
-        # The answer has to belong to the sign-in that this browser started.
-        if not hmac.compare_digest(params.get("state", "").encode(), state.encode()):
+        # The answer has to belong to the sign-in that this browser started. If it doesn't,
+        # that sign-in goes on: any link can bring a wrong answer here.
+        if not hmac.compare_digest(request.query_params.get("state", "").encode(), state.encode()):
             return _failed()
+        response = await self._finish_sign_in(request, nonce, verifier, path)
+        # Each try counts once, whatever came of it.
+        self._set_cookie(response, SIGN_IN_COOKIE, "", 0)
+        return response
+
+    async def _finish_sign_in(
+        self, request: Request, nonce: str, verifier: str, path: str
+    ) -> Response:
+        params = request.query_params
         code = params.get("code")
         if not code:
             logger.info("Site: the provider didn't sign the user in: %.100r", params.get("error"))
@@ -375,31 +385,33 @@ class SiteMiddleware:
         return id_token, access_token
 
     def _find_provider(self) -> _Provider:
-        """The provider's addresses, asked for once, at the first sign-in that gets them."""
-        with self._provider_lock:
-            if self._provider is None:
-                config = _fetch_json(
-                    urllib.request.Request(f"{self._issuer}/.well-known/openid-configuration")
-                )
-                authorize, token = config["authorization_endpoint"], config["token_endpoint"]
-                # The client secret goes there, so never downgrade from https.
-                if self._issuer.startswith("https://"):
-                    for endpoint in (authorize, token):
-                        if not endpoint.startswith("https://"):
-                            raise ValueError(f"Not https: {safe_url_for_log(endpoint)}")
-                self._provider = _Provider(
-                    authorize,
-                    token,
-                    "S256" in (config.get("code_challenge_methods_supported") or []),
-                    config.get("authorization_response_iss_parameter_supported") is True,
-                    OAuthTokenValidator(
-                        self._issuer,
-                        audience=self._client_id,
-                        jwks_uri=self._jwks_uri or config["jwks_uri"],
-                        user_claim=self._user_claim,
-                    ),
-                )
-            return self._provider
+        """The provider's addresses, kept from the first sign-in that gets them.
+
+        No lock: one stalled reply would then hold up everyone's sign-in.
+        """
+        if self._provider is None:
+            config = _fetch_json(
+                urllib.request.Request(f"{self._issuer}/.well-known/openid-configuration")
+            )
+            authorize, token = config["authorization_endpoint"], config["token_endpoint"]
+            # The client secret goes there, so never downgrade from https.
+            if self._issuer.startswith("https://"):
+                for endpoint in (authorize, token):
+                    if not endpoint.startswith("https://"):
+                        raise ValueError(f"Not https: {safe_url_for_log(endpoint)}")
+            self._provider = _Provider(
+                authorize,
+                token,
+                "S256" in (config.get("code_challenge_methods_supported") or []),
+                config.get("authorization_response_iss_parameter_supported") is True,
+                OAuthTokenValidator(
+                    self._issuer,
+                    audience=self._client_id,
+                    jwks_uri=self._jwks_uri or config["jwks_uri"],
+                    user_claim=self._user_claim,
+                ),
+            )
+        return self._provider
 
     # ------------------------------------------------------------------
     # Signed in
@@ -433,19 +445,30 @@ class SiteMiddleware:
                     self._database_threads, self._store.delete_site_session, _hash(token)
                 )
             except _Unavailable:
-                return _page("You're still signed in", "Please try signing out again.", 503)
+                return _page("You're still signed in", "Please try signing out again.", 503, 5)
         response = RedirectResponse("/", 303)
         self._set_cookie(response, SESSION_COOKIE, "", 0)
         return response
 
 
 def _error(status: int, code: str, message: str) -> Response:
-    return JSONResponse({"error": {"code": code, "message": message}}, status_code=status)
+    return JSONResponse(
+        {"error": {"code": code, "message": message}},
+        status_code=status,
+        headers={"Retry-After": "5"} if status == 503 else None,
+    )
 
 
 def _fetch_json(request: urllib.request.Request) -> dict[str, Any]:
+    deadline = time.monotonic() + _PROVIDER_TIMEOUT
+    body = b""
+    # The timeout is for each read, so a reply that trickles in needs a deadline as well.
     with urllib.request.urlopen(request, timeout=_PROVIDER_TIMEOUT) as reply:
-        data = json.loads(reply.read(_PROVIDER_MAX_BYTES))
+        while part := reply.read1(65536):
+            body += part
+            if len(body) > _PROVIDER_MAX_BYTES or time.monotonic() > deadline:
+                raise ValueError("The provider's reply is too long or too slow")
+    data = json.loads(body)
     if not isinstance(data, dict):
         raise ValueError("The provider's reply isn't a JSON object")
     return data

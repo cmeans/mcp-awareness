@@ -514,6 +514,8 @@ class OAuthTokenValidator:
         """Validate an OAuth JWT and return extracted identity claims.
 
         An ID token must also carry the *nonce* its sign-in was started with, if given.
+        It's checked moments after it was issued, so the provider's clock may be a
+        minute ahead of ours.
 
         Returns:
             dict with 'owner_id' and optional 'email', 'name' keys. With 'email'
@@ -551,6 +553,9 @@ class OAuthTokenValidator:
             kwargs["options"] = {"verify_iat": True}
         else:
             kwargs["options"] = {"verify_aud": False, "verify_iat": True}
+
+        if nonce is not None:
+            kwargs["leeway"] = 60
 
         payload = jwt.decode(token, **kwargs)  # type: ignore[arg-type]
 
