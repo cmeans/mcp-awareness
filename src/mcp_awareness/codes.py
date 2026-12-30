@@ -29,6 +29,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import logging
 import re
 import secrets
 import struct
@@ -38,6 +39,8 @@ from typing import Any, NamedTuple
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+logger = logging.getLogger(__name__)
 
 _STEP_SECONDS = 30
 # Steps before and after the current one that count, for clocks that are slightly off.
@@ -85,7 +88,8 @@ class Codes:
 
     def setup(self, row: dict[str, Any], name: str, code: str, now: datetime) -> Any:
         """Start setting up an app: its secret. Replacing one takes a code from the old one."""
-        if row["secret"] is not None and (refused := self.check(row, code, now)):
+        refused = self._locked(row, now) if row["secret"] is None else self.check(row, code, now)
+        if refused:
             return refused
         secret = secrets.token_bytes(20)
         row["pending_secret"] = self._encrypt(row["owner_id"], secret)
@@ -99,11 +103,14 @@ class Codes:
 
     def confirm(self, row: dict[str, Any], code: str, now: datetime) -> Any:
         """Finish setting up, with a code from the new app: the backup codes."""
-        if refused := self._locked(row, now):
+        if refused := self._locked(row, now) or self._nothing_typed(row, code):
             return refused
         if row["pending_secret"] is None or row["pending_expires"] <= now:
             return Refused("codes_not_set_up")
-        step = self._matching_step(row, "pending_secret", _tidy(code), now)
+        secret = self._decrypt(row["owner_id"], row["pending_secret"])
+        if secret is None:
+            return Refused("codes_unreadable")
+        step = _matching_step(secret, _tidy(code), now)
         if step is None:
             return self._wrong(row, now)
         row.update(
@@ -123,12 +130,14 @@ class Codes:
         """Use up a code from the app or a backup code. None if it's right."""
         if row["secret"] is None:
             return Refused("codes_not_set_up")
-        if refused := self._locked(row, now):
+        # Before anything else: with another key no code can be right, so none is a wrong guess.
+        secret = self._decrypt(row["owner_id"], row["secret"])
+        if secret is None:
+            return Refused("codes_unreadable")
+        if refused := self._locked(row, now) or self._nothing_typed(row, code):
             return refused
-        if not code:  # nothing typed isn't a wrong guess
-            return Refused("wrong_code", tries_left=MAX_WRONG - row["wrong_tries"])
         code = _tidy(code)
-        step = self._matching_step(row, "secret", code, now)
+        step = _matching_step(secret, code, now)
         if step is not None and step > row["last_step"]:
             row["last_step"] = step
         elif (used := self._backup_hash(row["owner_id"], code)) in row["backup_codes"]:
@@ -142,6 +151,12 @@ class Codes:
         until = row["locked_until"]
         return Refused("locked", until=until) if until and until > now else None
 
+    def _nothing_typed(self, row: dict[str, Any], code: str) -> Refused | None:
+        """Sending the form empty isn't a wrong guess."""
+        if _tidy(code):
+            return None
+        return Refused("wrong_code", tries_left=MAX_WRONG - row["wrong_tries"])
+
     def _wrong(self, row: dict[str, Any], now: datetime) -> Refused:
         row["wrong_tries"] += 1
         if row["wrong_tries"] < MAX_WRONG:
@@ -149,18 +164,6 @@ class Codes:
         row["wrong_tries"] = 0
         row["locked_until"] = now + LOCKED_FOR
         return Refused("locked", until=row["locked_until"])
-
-    def _matching_step(
-        self, row: dict[str, Any], which: str, code: str, now: datetime
-    ) -> int | None:
-        if not re.fullmatch(r"[0-9]{6}", code):
-            return None
-        secret = self._decrypt(row["owner_id"], row[which])
-        current = int(now.timestamp()) // _STEP_SECONDS
-        for step in range(current + _DRIFT, current - _DRIFT - 1, -1):
-            if hmac.compare_digest(make_code(secret, step), code):
-                return step
-        return None
 
     def _new_backup_codes(self, row: dict[str, Any]) -> dict[str, list[str]]:
         made = [
@@ -183,16 +186,31 @@ class Codes:
             nonce + self._box.encrypt(nonce, secret, owner_id.encode())
         ).decode()
 
-    def _decrypt(self, owner_id: str, stored: str) -> bytes:
+    def _decrypt(self, owner_id: str, stored: str) -> bytes | None:
+        """None if it was encrypted with another key, or for another user."""
         data = base64.b64decode(stored)
         try:
             return self._box.decrypt(data[:12], data[12:], owner_id.encode())
         except InvalidTag:
-            raise ValueError(
-                "Can't read a user's codes: was AWARENESS_SITE_CODES_KEY changed?"
-            ) from None
+            logger.error(
+                "Site: can't read the codes of %.200r. If AWARENESS_SITE_CODES_KEY was changed,"
+                " put the old one back, or run: mcp-awareness-user reset-codes",
+                owner_id,
+            )
+            return None
 
 
 def _tidy(code: str) -> str:
     """A code as typed, without its spaces and hyphens."""
     return re.sub(r"[\s-]", "", code).upper()
+
+
+def _matching_step(secret: bytes, code: str, now: datetime) -> int | None:
+    """The 30-second step that has this code, if it's near enough."""
+    if not re.fullmatch(r"[0-9]{6}", code):
+        return None
+    current = int(now.timestamp()) // _STEP_SECONDS
+    for step in range(current + _DRIFT, current - _DRIFT - 1, -1):
+        if hmac.compare_digest(make_code(secret, step), code):
+            return step
+    return None

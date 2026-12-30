@@ -27,6 +27,7 @@ import base64
 import contextlib
 import hashlib
 import hmac
+import html
 import json
 import logging
 import re
@@ -41,7 +42,7 @@ from typing import Any, NamedTuple, TypeVar
 from urllib.error import HTTPError
 
 import jwt
-from starlette.requests import Request
+from starlette.requests import ClientDisconnect, Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -69,6 +70,7 @@ SESSION_COOKIE = "__Host-awareness"
 SIGN_IN_COOKIE = "__Host-awareness-signin"
 
 _BODY_MAX_BYTES = 1000
+_BODY_SECONDS = 10
 
 _PROVIDER_TIMEOUT = 10
 _PROVIDER_MAX_BYTES = 1024 * 1024
@@ -127,12 +129,22 @@ def _hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-def _page(title: str, text: str, status: int, retry_after: int | None = None) -> HTMLResponse:
-    """A page for when signing in goes wrong. Fixed text only."""
+_SIGN_IN_LINK = '<a href="/site/signin">Sign in</a>'
+_SIGN_OUT_BUTTON = '<form method="post" action="/site/signout"><button>Sign out</button></form>'
+
+
+def _page(
+    title: str,
+    text: str,
+    status: int,
+    retry_after: int | None = None,
+    action: str = _SIGN_IN_LINK,
+) -> HTMLResponse:
+    """A plain page. *title* and *action* are fixed HTML; *text* is escaped."""
     return HTMLResponse(
         f'<!DOCTYPE html><html lang="en"><meta charset="utf-8">'
         f'<meta name="viewport" content="width=device-width"><title>{title}</title>'
-        f'<h1>{title}</h1><p>{text}</p><p><a href="/site/signin">Sign in</a></p></html>',
+        f"<h1>{title}</h1><p>{html.escape(text)}</p>{action}</html>",
         status_code=status,
         headers=None if retry_after is None else {"Retry-After": str(retry_after)},
     )
@@ -198,6 +210,7 @@ class SiteMiddleware:
         self._provider_threads = ThreadPoolExecutor(4, thread_name_prefix="site-provider")
         self._database_threads = ThreadPoolExecutor(4, thread_name_prefix="site-database")
         self._routes = {
+            "/": ("GET", self._front),
             "/site/signin": ("GET", self._sign_in),
             "/site/callback": ("GET", self._callback),
             "/site/signout": ("POST", self._sign_out),
@@ -289,6 +302,7 @@ class SiteMiddleware:
         fresh = "1" if request.query_params.get("fresh") == "1" else "0"
         if fresh == "1":  # ask again who it is, even if already signed in there
             query["prompt"] = "login"
+            query["max_age"] = "0"  # providers then have to say when they checked
         if provider.pkce:
             digest = hashlib.sha256(verifier.encode()).digest()
             query["code_challenge"] = base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
@@ -499,6 +513,17 @@ class SiteMiddleware:
         )
         return user
 
+    async def _front(self, request: Request) -> Response:
+        """Stands in until the site has its real page."""
+        try:
+            user = await self._user(request)
+        except _Unavailable:
+            return _unavailable()
+        if user is None:
+            return _page("Awareness", "You're not signed in.", 200)
+        text = f"You're signed in as {_name(user)}. There's nothing to do here yet."
+        return _page("Awareness", text, 200, action=_SIGN_OUT_BUTTON)
+
     async def _me(self, request: Request) -> Response:
         try:
             user = await self._user(request)
@@ -559,11 +584,14 @@ class SiteMiddleware:
         self, request: Request, change: Callable[..., Any], fresh: bool = False, tell: str = ""
     ) -> Response:
         """Change the signed-in user's codes with *change*, and answer with what it returns."""
-        code = await _typed_code(request)
         try:
             user = await self._user(request)
             if user is None:
                 return _error(401, "signed_out", "Not signed in")
+            try:
+                code = await asyncio.wait_for(_typed_code(request), _BODY_SECONDS)
+            except (ClientDisconnect, TimeoutError):
+                return _error(400, "bad_request", "The request didn't arrive whole")
             now = now_utc()
             checked = user["authenticated"]
             if fresh and (checked is None or checked < now - _FRESH):
@@ -638,6 +666,12 @@ def _refusal(refused: Refused) -> Response:
         )
     if refused.code == "wrong_code":
         return _error(403, "wrong_code", "That code didn't match.", tries_left=refused.tries_left)
+    if refused.code == "codes_unreadable":
+        return _error(
+            409,
+            "codes_unreadable",
+            "This server can't read your codes any more. Whoever runs it has to reset them.",
+        )
     return _error(409, "codes_not_set_up", "Codes aren't set up yet.")
 
 

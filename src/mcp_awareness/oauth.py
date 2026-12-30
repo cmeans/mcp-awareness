@@ -23,6 +23,7 @@ import contextlib
 import http.client
 import json
 import logging
+import re
 import socket
 import ssl
 import threading
@@ -584,7 +585,9 @@ class OAuthTokenValidator:
         if payload.get("name"):
             result["name"] = str(payload["name"])
         # When the provider last checked who the user is (only some say).
-        if isinstance(payload.get("auth_time"), int):
-            result["auth_time"] = str(payload["auth_time"])
+        # One that can't be read counts as long ago, not as missing.
+        if payload.get("auth_time") is not None:
+            text = str(payload["auth_time"]).partition(".")[0]
+            result["auth_time"] = text if re.fullmatch(r"[0-9]{1,11}", text) else "0"
 
         return result

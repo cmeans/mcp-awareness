@@ -711,16 +711,17 @@ def _user_reset_codes(dsn: str, args: argparse.Namespace) -> None:
     import psycopg
 
     with psycopg.connect(dsn) as conn, conn.cursor() as cur:
-        _set_owner(cur, args.user_id)
-        cur.execute("DELETE FROM one_time_codes WHERE owner_id = %s", (args.user_id,))
-        removed = cur.rowcount
+        _require_user(cur, args.user_id)
+        cur.execute(
+            "DELETE FROM one_time_codes WHERE owner_id = %s RETURNING secret IS NOT NULL",
+            (args.user_id,),
+        )
+        row = cur.fetchone()
         cur.execute("DELETE FROM site_sessions WHERE owner_id = %s", (args.user_id,))
-    if not removed:
-        print(f"Error: user '{args.user_id}' has no codes", file=sys.stderr)
-        sys.exit(1)
+    done = "Removed the codes of" if row and row[0] else "No codes were set up for"
     print(
-        f"Removed the codes of '{args.user_id}' and signed them out of the site."
-        " They can set up new ones after signing in again."
+        f"{done} '{args.user_id}'. They're signed out of the site,"
+        " and can set up new codes after signing in again."
     )
 
 

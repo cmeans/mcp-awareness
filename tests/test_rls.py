@@ -1148,11 +1148,12 @@ class TestRLSAgentKeys:
         assert session.keys() == {"created", "expires"}
         assert exported["codes_set_up"] is True
         assert "encrypted" not in json.dumps(exported)
-        assert "Removed" in run(user_main, "reset-codes", "alice")
+        assert "Removed the codes" in run(user_main, "reset-codes", "alice")
         assert json.loads(run(user_main, "export", "alice"))["codes_set_up"] is False
         assert rls_store.get_site_session("hash") is None
+        assert "No codes were set up" in run(user_main, "reset-codes", "alice")
         with pytest.raises(SystemExit):
-            run(user_main, "reset-codes", "alice")
+            run(user_main, "reset-codes", "nobody")
         rls_store.change_codes("alice", lambda row: None)
         deleted = run(user_main, "delete", "alice", "--confirm")
         assert "1 tool calls, 1 agents, 1 named keys" in deleted

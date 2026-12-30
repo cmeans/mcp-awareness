@@ -17,17 +17,25 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import threading
 import urllib.parse
+from collections.abc import AsyncIterator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx2
 import psycopg
 import pytest
+from starlette.requests import ClientDisconnect
 
 from mcp_awareness import server as server_mod
+from mcp_awareness import site as site_mod
+from mcp_awareness.caller import SERVER
 from mcp_awareness.codes import BACKUP_CODES, LOCKED_FOR, SETUP_LIFETIME, Codes, Refused, make_code
+from mcp_awareness.collator import generate_briefing
 from mcp_awareness.postgres_store import PostgresStore
 from mcp_awareness.schema import now_utc
 
@@ -182,6 +190,7 @@ def test_a_setup_that_took_too_long(codes: Codes) -> None:
     row = _row()
     assert codes.confirm(row, "123456", NOW) == Refused("codes_not_set_up")
     secret = codes.setup(row, "Pat", "", NOW)["secret"]
+    assert codes.confirm(row, " - ", NOW) == Refused("wrong_code", tries_left=5)
     late = NOW + SETUP_LIFETIME
     assert codes.confirm(row, _app_code(secret, late), late) == Refused("codes_not_set_up")
 
@@ -190,12 +199,17 @@ def test_the_key(codes: Codes) -> None:
     with pytest.raises(ValueError, match="AWARENESS_SITE_CODES_KEY"):
         Codes("k" * 31, "Awareness")
     row = _row()
-    _set_up(codes, row)
-    with pytest.raises(ValueError, match="changed"):
-        Codes("x" * 32, "Awareness").check(row, "123456", NOW)
+    _, backup = _set_up(codes, row)
+    # With another key nothing works, and no try counts, so nobody is locked out as well.
+    other, unreadable = Codes("x" * 32, "Awareness"), Refused("codes_unreadable")
+    for code in (*backup, "123456", ""):
+        assert other.check(row, code, NOW) == unreadable
+        assert other.setup(row, "Pat", code, NOW) == unreadable
+    assert (row["wrong_tries"], row["pending_secret"]) == (0, None)
+    codes.setup(row, "Pat", backup[0], NOW)
+    assert other.confirm(row, "123456", NOW) == unreadable
     # Someone who can write to the database can't give one user another's codes.
-    with pytest.raises(ValueError, match="changed"):
-        codes.check({**row, "owner_id": "sam"}, "123456", NOW)
+    assert codes.check({**row, "owner_id": "sam"}, "123456", NOW) == unreadable
 
 
 # --- On the site ---
@@ -214,7 +228,7 @@ async def _post(browser: httpx2.AsyncClient, what: str, code: Any = None) -> htt
 
 async def _sign_in(browser: httpx2.AsyncClient, provider: Provider, **claims: Any) -> None:
     sent = await _start(browser, "/site/signin?fresh=1")
-    assert sent["prompt"] == "login"
+    assert (sent["prompt"], sent["max_age"]) == ("login", "0")
     provider.token_reply = {
         "id_token": provider.id_token(sent["nonce"], **claims),
         "access_token": "opaque",
@@ -223,7 +237,11 @@ async def _sign_in(browser: httpx2.AsyncClient, provider: Provider, **claims: An
 
 
 def _notices(store: PostgresStore) -> list[str]:
-    return [i.data["goal"] for i in store.get_intentions(TEST_OWNER)]
+    """What the user's next briefing says, all of it from the server."""
+    fired = generate_briefing(store, TEST_OWNER).get("fired_intentions", [])
+    for notice in store.get_intentions(TEST_OWNER):
+        assert notice.created_by == SERVER._asdict()
+    return [notice["goal"] for notice in fired]
 
 
 async def test_setting_up(
@@ -284,8 +302,9 @@ async def test_setting_up_needs_a_fresh_sign_in(
     now = int(now_utc().timestamp())
     await _sign_in(browser, provider, auth_time=now - 60)
     assert await allowed()
-    await _sign_in(browser, provider, auth_time=now - 3600)
-    assert not await allowed()
+    for long_ago in (now - 660, now - 660.5, str(now - 660), True, "soon", -1, 10**30):
+        await _sign_in(browser, provider, auth_time=long_ago)
+        assert not await allowed()
     assert "doesn't say" not in caplog.text
     # It doesn't say, and it wasn't asked to check again: it may not have.
     sent = await _start(browser)
@@ -325,9 +344,68 @@ async def test_a_body_that_isnt_a_code(
 ) -> None:
     await _sign_in(browser, provider)
     secret = (await _post(browser, "setup")).json()["secret"]
-    await _post(browser, "confirm", _app_code(secret, now_utc()))
-    reply = await browser.post("/site/codes/backup", content=body, headers={"Origin": SITE})
+    headers = {"Origin": SITE}
+    reply = await browser.post("/site/codes/confirm", content=body, headers=headers)
     assert reply.json()["error"]["tries_left"] == 5
+    await _post(browser, "confirm", _app_code(secret, now_utc()))
+    reply = await browser.post("/site/codes/backup", content=body, headers=headers)
+    assert reply.json()["error"]["tries_left"] == 5
+
+
+async def test_a_body_that_never_arrives(
+    browser: httpx2.AsyncClient, provider: Provider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def broken() -> AsyncIterator[bytes]:
+        yield b"{"
+        raise ClientDisconnect
+
+    async def stalled() -> AsyncIterator[bytes]:
+        yield b"{"
+        await asyncio.sleep(30)
+
+    headers = {"Origin": SITE}
+    # Signed out, it isn't even read.
+    reply = await browser.post("/site/codes/setup", content=stalled(), headers=headers)
+    assert reply.status_code == 401
+    await _sign_in(browser, provider)
+    monkeypatch.setattr(site_mod, "_BODY_SECONDS", 0.2)
+    for body in (broken(), stalled()):
+        reply = await browser.post("/site/codes/setup", content=body, headers=headers)
+        assert reply.status_code == 400
+
+
+async def test_the_key_was_changed(
+    browser: httpx2.AsyncClient,
+    provider: Provider,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _sign_in(browser, provider)
+    secret = (await _post(browser, "setup")).json()["secret"]
+    monkeypatch.setattr(Codes, "_decrypt", lambda *_: None)
+    reply = await _post(browser, "confirm", _app_code(secret, now_utc()))
+    assert (reply.status_code, reply.json()["error"]["code"]) == (409, "codes_unreadable")
+
+
+def test_two_requests_with_one_code(codes: Codes, store: PostgresStore) -> None:
+    now = now_utc()
+
+    def start(row: dict[str, Any]) -> list[str]:
+        secret = codes.setup(row, "Pat", "", now)["secret"]
+        return list(codes.confirm(row, _app_code(secret, now), now)["backup_codes"])
+
+    backup = store.change_codes("sam", start)
+    together = threading.Barrier(8)
+
+    def use(_: int) -> Refused | None:
+        together.wait()
+        return store.change_codes("sam", lambda row: codes.check(row, backup[0], now))
+
+    with ThreadPoolExecutor(8) as threads:
+        answers = list(threads.map(use, range(8)))
+    store.clear("sam")
+    assert answers.count(None) == 1
+    assert sum(a is not None and a.code == "locked" for a in answers) == 3
 
 
 async def test_another_site_cant_change_codes(
