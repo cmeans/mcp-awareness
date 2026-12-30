@@ -54,6 +54,10 @@ build = ["hatchling>=1.30", "editables>=0.5"]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+[tool.hatch.build]
+# The site's page isn't in git (scripts/fetch-page.py gets it), but belongs in the package.
+artifacts = ["src/mcp_awareness/page/**"]
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/mcp_awareness"]
 

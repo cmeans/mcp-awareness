@@ -216,3 +216,8 @@ cython_debug/
 marimo/_static/
 marimo/_lsp/
 __marimo__/
+
+# The site's page, which scripts/fetch-page.py gets from cmeans/awareness-canvas
+/src/mcp_awareness/page/
+/src/mcp_awareness/page.new/
+/src/mcp_awareness/page.sha256

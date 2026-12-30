@@ -30,6 +30,7 @@ import hmac
 import html
 import json
 import logging
+import os
 import re
 import secrets
 import time
@@ -38,6 +39,7 @@ import urllib.request
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple, TypeVar
 from urllib.error import HTTPError
 
@@ -95,6 +97,33 @@ _HEADERS = {
     "Referrer-Policy": "same-origin",
     "Strict-Transport-Security": "max-age=31536000",
     "X-Content-Type-Options": "nosniff",
+}
+
+
+# The page, built by cmeans/awareness-canvas. scripts/fetch-page.py puts it here; a plain
+# checkout doesn't have it.
+PAGE_FOLDER = Path(__file__).parent / "page"
+# The page asks for nothing from other addresses, and has no scripts or styles in its HTML.
+_PAGE_POLICY = "; ".join(
+    (
+        "default-src 'none'",
+        *(f"{kind}-src 'self'" for kind in ("script", "style", "img", "font", "connect")),
+        "form-action 'self'",
+        "base-uri 'none'",
+        "frame-ancestors 'none'",
+    )
+)
+# Fixed here because Python's own list depends on the computer.
+_FILE_TYPES = {
+    ".css": "text/css; charset=utf-8",
+    ".html": "text/html; charset=utf-8",
+    ".ico": "image/x-icon",
+    ".js": "text/javascript; charset=utf-8",
+    ".md": "text/plain; charset=utf-8",
+    ".png": "image/png",
+    ".svg": "image/svg+xml",
+    ".txt": "text/plain; charset=utf-8",
+    ".woff2": "font/woff2",
 }
 
 
@@ -166,6 +195,36 @@ def hide_sign_in_answers(record: logging.LogRecord) -> bool:
     return True
 
 
+def _load_page(folder: Path) -> dict[str, tuple[bytes, dict[str, str]]]:
+    """The page's files, by path on the site, each with its headers. Empty without a page.
+
+    Raises OSError for a page it can't read all of. Path.is_file and rglob would hide that.
+    """
+
+    def fail(error: OSError) -> None:
+        raise error
+
+    try:
+        os.scandir(folder).close()
+    except FileNotFoundError:
+        return {}
+    found = [Path(at, name) for at, _, names in os.walk(folder, onerror=fail) for name in names]
+    if folder / "index.html" not in found:
+        return {}
+    files = {}
+    for file in sorted(found):
+        path = "/" + file.relative_to(folder).as_posix()
+        headers = {
+            "Content-Type": _FILE_TYPES.get(file.suffix, "application/octet-stream"),
+            "Content-Security-Policy": _PAGE_POLICY,
+        }
+        if PurePosixPath(path).parts[1] == "assets":  # a changed file gets a new name
+            headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        files[path] = (file.read_bytes(), headers)
+    files["/"] = files.pop("/index.html")
+    return files
+
+
 def _failed() -> Response:
     return _page("Sign-in didn't work", "Nothing was changed. Please try again.", 400)
 
@@ -215,6 +274,13 @@ class SiteMiddleware:
         # people who are already signed in.
         self._provider_threads = ThreadPoolExecutor(4, thread_name_prefix="site-provider")
         self._database_threads = ThreadPoolExecutor(4, thread_name_prefix="site-database")
+        try:
+            self._page = _load_page(PAGE_FOLDER)
+            if not self._page:
+                logger.warning("Site: its page isn't installed (scripts/fetch-page.py gets it)")
+        except OSError:  # agents don't need the page, so the server starts without it
+            logger.warning("Site: can't read its page in %s", PAGE_FOLDER, exc_info=True)
+            self._page = {}
         self._routes = {
             "/": ("GET", self._front),
             "/site/signin": ("GET", self._sign_in),
@@ -237,13 +303,18 @@ class SiteMiddleware:
                 "/site/codes/confirm": ("POST", self._confirm_codes),
                 "/site/codes/backup": ("POST", self._new_backup_codes),
             }
+        else:
+            logger.warning(
+                "Site: AWARENESS_SITE_CODES_KEY isn't set, so nobody can set up codes or approve"
+            )
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or not self._is_site(scope):
             await self.app(scope, receive, send)
             return
         response = await self._respond(Request(scope, receive))
-        response.headers.update(_HEADERS)
+        for name, value in _HEADERS.items():
+            response.headers.setdefault(name, value)
         await response(scope, receive, send)
 
     def _is_site(self, scope: Scope) -> bool:
@@ -255,12 +326,15 @@ class SiteMiddleware:
         if one := _REQUEST_PATH.fullmatch(request.url.path):
             request.state.request_id = one[1]
             route = self._request_routes[one[2]]
+        in_page = request.url.path in self._page
+        if in_page and (route is None or request.url.path == "/"):
+            route = ("GET", self._show_page)
         if route is None:
             return Response("Not Found", status_code=404)
         method, handler = route
         # Link checkers ask with HEAD. A sign-in's one-time code mustn't be used up by one.
         front = request.url.path == "/"
-        if request.method != method and not (front and request.method == "HEAD"):
+        if request.method != method and not ((front or in_page) and request.method == "HEAD"):
             return Response("Method Not Allowed", status_code=405, headers={"Allow": method})
         # Browsers send Origin with every POST. SameSite alone would let other
         # subdomains of our domain through.
@@ -530,8 +604,13 @@ class SiteMiddleware:
         )
         return user
 
+    async def _show_page(self, request: Request) -> Response:
+        """A file of the page. It holds nothing about the user: it asks for that itself."""
+        body, headers = self._page[request.url.path]
+        return Response(body, headers=headers)
+
     async def _front(self, request: Request) -> Response:
-        """Stands in until the site has its real page."""
+        """Stands in for the page where it isn't installed."""
         try:
             user = await self._user(request)
         except _Unavailable:
@@ -539,7 +618,8 @@ class SiteMiddleware:
             return _page("Something went wrong", text, 503, 60, action="")
         if user is None:
             return _page("Awareness", "You're not signed in.", 200)
-        text = f"You're signed in as {_name(user)}. There's nothing to do here yet."
+        text = f"You're signed in as {_name(user)}. "
+        text += "This server doesn't have the site's page yet: whoever runs it can add it."
         return _page("Awareness", text, 200, action=_SIGN_OUT_BUTTON)
 
     async def _me(self, request: Request) -> Response:
@@ -814,7 +894,7 @@ def _not_found() -> Response:
 
 def _not_waiting(row: dict[str, Any]) -> Response:
     return _error(
-        409, "not_waiting", "That request isn't waiting any more.", request=approvals.describe(row)
+        409, "not_waiting", "That request is no longer waiting.", request=approvals.describe(row)
     )
 
 
@@ -837,7 +917,7 @@ def _refusal(refused: Refused) -> Response:
         return _error(
             409,
             "codes_unreadable",
-            "This server can't read your codes any more. Whoever runs it has to reset them.",
+            "This server can no longer read your codes. Whoever runs it has to reset them.",
         )
     if refused.code == "not_found":
         return _not_found()

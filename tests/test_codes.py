@@ -396,6 +396,7 @@ async def test_the_key_was_changed(
     monkeypatch.setattr(Codes, "_decrypt", lambda *_: None)
     reply = await _post(browser, "backup", "123456")
     assert (reply.status_code, reply.json()["error"]["code"]) == (409, "codes_unreadable")
+    assert "can no longer read your codes" in reply.json()["error"]["message"]
 
 
 def test_two_requests_with_one_code(codes: Codes, store: PostgresStore) -> None:
