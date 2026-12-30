@@ -1927,6 +1927,8 @@ class PostgresStore:
     def clear(self, owner_id: str) -> None:
         with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             self._set_rls_context(cur, owner_id)
+            # First, because approving a request locks them before anything else.
+            cur.execute(_load_sql("clear_one_time_codes"), (owner_id,))
             cur.execute(_load_sql("clear_reads"), (owner_id,))
             cur.execute(_load_sql("clear_tool_calls"), (owner_id,))
             cur.execute(_load_sql("clear_actions"), (owner_id,))
@@ -1935,4 +1937,3 @@ class PostgresStore:
             cur.execute(_load_sql("clear_entry_events"), (owner_id,))
             cur.execute(_load_sql("clear_approval_requests"), (owner_id,))
             cur.execute(_load_sql("clear_site_sessions"), (owner_id,))
-            cur.execute(_load_sql("clear_one_time_codes"), (owner_id,))

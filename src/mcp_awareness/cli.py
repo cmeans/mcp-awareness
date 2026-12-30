@@ -674,6 +674,8 @@ def _user_delete(dsn: str, args: argparse.Namespace) -> None:
 
     with psycopg.connect(dsn) as conn, conn.cursor() as cur:
         _set_owner(cur, args.user_id)
+        # Codes first: approving a request locks them before anything else.
+        cur.execute("DELETE FROM one_time_codes WHERE owner_id = %s", (args.user_id,))
         # Delete cascading data first (entries cascade to embeddings)
         cur.execute("DELETE FROM reads WHERE owner_id = %s", (args.user_id,))
         reads_deleted = cur.rowcount
@@ -691,7 +693,6 @@ def _user_delete(dsn: str, args: argparse.Namespace) -> None:
         cur.execute("DELETE FROM entry_events WHERE owner_id = %s", (args.user_id,))
         cur.execute("DELETE FROM approval_requests WHERE owner_id = %s", (args.user_id,))
         cur.execute("DELETE FROM site_sessions WHERE owner_id = %s", (args.user_id,))
-        cur.execute("DELETE FROM one_time_codes WHERE owner_id = %s", (args.user_id,))
         cur.execute("DELETE FROM users WHERE id = %s", (args.user_id,))
         user_deleted = cur.rowcount
 

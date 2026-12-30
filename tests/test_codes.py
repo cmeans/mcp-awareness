@@ -207,7 +207,7 @@ def test_the_key(codes: Codes) -> None:
         assert other.setup(row, "Pat", code or "1", NOW) == unreadable
     assert (row["wrong_tries"], row["pending_secret"]) == (0, None)
     codes.setup(row, "Pat", backup[0], NOW)
-    assert other.confirm(row, "123456", NOW) == unreadable
+    assert other.confirm(row, "123456", NOW) == Refused("setup_ended")
     # Someone who can write to the database can't give one user another's codes.
     assert codes.check({**row, "owner_id": "sam"}, "123456", NOW) == unreadable
 
@@ -386,8 +386,9 @@ async def test_the_key_was_changed(
 ) -> None:
     await _sign_in(browser, provider)
     secret = (await _post(browser, "setup")).json()["secret"]
+    await _post(browser, "confirm", _app_code(secret, now_utc()))
     monkeypatch.setattr(Codes, "_decrypt", lambda *_: None)
-    reply = await _post(browser, "confirm", _app_code(secret, now_utc()))
+    reply = await _post(browser, "backup", "123456")
     assert (reply.status_code, reply.json()["error"]["code"]) == (409, "codes_unreadable")
 
 

@@ -110,8 +110,8 @@ class Codes:
         if row["pending_secret"] is None or row["pending_expires"] <= now:
             return Refused("setup_ended")
         secret = self._decrypt(row["owner_id"], row["pending_secret"])
-        if secret is None:
-            return Refused("codes_unreadable")
+        if secret is None:  # the key was changed meanwhile: a new setup will do
+            return Refused("setup_ended")
         step = _matching_step(secret, _tidy(code), now)
         if step is None:
             return self._wrong(row, now)
