@@ -88,11 +88,10 @@ class Codes:
 
     def setup(self, row: dict[str, Any], name: str, code: str, now: datetime) -> Any:
         """Start setting up an app: its secret. Replacing one takes a code from the old one."""
-        if row["secret"] is not None and not _tidy(code):
-            return Refused("code_needed")
         refused = self._locked(row, now) if row["secret"] is None else self.check(row, code, now)
         if refused:
-            return refused
+            nothing_typed = refused.code == "wrong_code" and not _tidy(code)
+            return Refused("code_needed") if nothing_typed else refused
         secret = secrets.token_bytes(20)
         row["pending_secret"] = self._encrypt(row["owner_id"], secret)
         row["pending_expires"] = now + SETUP_LIFETIME
