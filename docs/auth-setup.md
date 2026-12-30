@@ -159,7 +159,7 @@ The key is shown once; the server stores only a hash of it. It looks like `aware
 | Another proxy, such as nginx, that sets `X-Real-IP` | `X-Real-IP` |
 | Directly, with no proxy at all | Empty |
 
-With the wrong header, a caller can make up an address, to avoid the limit or to get someone else limited. Don't leave it empty behind a proxy: everyone would then count as one address. The header must hold a single address, without a port.
+With the wrong header, a caller can make up an address, to avoid the limit or to get someone else limited. Don't leave it empty behind a proxy: everyone would then count as one address. The same can happen in Docker without a proxy: the server may see Docker's own gateway address instead of the caller's, as it does for callers on the same machine. No value of this setting fixes that; a proxy that sets the header does. The header must hold a single address, without a port.
 
 The limit doesn't stop a flood from thousands of addresses; for that, put a service such as Cloudflare in front.
 

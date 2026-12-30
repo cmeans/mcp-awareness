@@ -137,7 +137,7 @@ The critical shift: substantive knowledge about systems lives in Tier 2, not Tie
 ### Design Principles
 
 - **Source-agnostic**: The service doesn't know or care what a NAS is, what a calendar is, or what a CI/CD pipeline does. It stores tagged entries and serves them.
-- **Tag-based filtering**: Every entry has a `source` (who wrote it), `tags` (categories), and `type` (status, alert, pattern, suppression, context). Agents query by any combination.
+- **Tag-based filtering**: Every entry has a `source` (what it's about), `tags` (categories), and `type` (status, alert, pattern, suppression, context). Agents query by any combination.
 - **Write via tools, read via resources**: Edge processes and agents write through MCP tools. Agents read through MCP resources. Both sides are MCP-native.
 - **No inference**: The service stores and serves. It doesn't evaluate thresholds, run diagnostics, or make decisions. That's the edge process's job (for detection) and the agent's job (for interpretation).
 

@@ -223,8 +223,13 @@ async def get_knowledge(
     Useful for catching up on recent changes (e.g., since='2026-03-23T06:00:00Z').
     until: ISO 8601 timestamp — only return entries updated before this time.
     Combine with since for date ranges (e.g., "what happened in March?").
-    learned_from: filter by platform that created the entry (e.g., 'claude-code',
+    learned_from: filter by the platform the writer said it was (e.g., 'claude-code',
     'claude.ai', 'conversation'). Useful when multiple platforms write entries.
+    To see who really wrote an entry, read its created_by and updated_by: the agent
+    or app that created it and last changed it, as the server knows it from the
+    sign-in. basis 'server' means the server did it itself, such as firing an
+    intention. If one is missing, the server doesn't know; updated_by is also
+    missing when the entry was never changed (updated is null).
     created_after: ISO 8601 timestamp — filter by creation time (not last update).
     created_before: ISO 8601 timestamp — filter by creation time (not last update).
     Use created_after/created_before when you care about when knowledge was first
@@ -241,10 +246,11 @@ async def get_knowledge(
     score, the hint wasn't applied (the embedding provider may be down) and the page
     is in date order.
     mode: omit for full entries, 'list' for metadata only (id, type, source,
-    description, tags, created, updated, read_count, last_read, plus short
-    type-specific fields: goal/state for intentions, key/value/scope for
-    preferences, metric/suppress_level/expires for suppressions,
-    schema_ref/schema_version for records — no content or changelog). Use
+    description, tags, created, updated, read_count, last_read, logical_key,
+    created_by and updated_by if there are any, plus short type-specific
+    fields: goal/state for intentions, key/value/scope for preferences,
+    metric/suppress_level/expires for suppressions, schema_ref/schema_version
+    for records — no content or changelog). Use
     'list' to orient before pulling full entries. Only full entries count as
     reads.
     Use limit/offset for pagination (e.g., limit=10, offset=0 for first page).
@@ -1855,6 +1861,7 @@ async def search(
     limit: at most 100. 'has_more' is usually true: it means lower-ranked candidates
     were left out, not that they're relevant. There is no offset, so to see more,
     raise limit or narrow the search with filters.
+    created_by and updated_by say who wrote an entry: see get_knowledge.
     Scores: 'similarity' only ranks results within one search. 'cosine_similarity'
     says how close the meaning is (1 = same); it's missing if the entry has no
     embedding or the reply is 'degraded'.

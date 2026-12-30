@@ -111,7 +111,7 @@ Written by agents via `learn_pattern`. Use ONLY for knowledge with conditions an
 | `description` | string | Yes | Human-readable description of the operational pattern. |
 | `conditions` | object | No | Which alerts this pattern covers, and when. Alert fields: any of `source`, `alert_type`, `alert_id` and `metric`; each one named must equal the alert's. The collator only checks a pattern against alerts from the pattern's own `source`, or from every source if that is `""`. Time (UTC): `{"day_of_week": "friday"}`, `{"hour_range": [2, 6]}`. All must hold; other keys, and null or blank alert fields, are ignored. An `hour_range` that isn't two hours from 0 to 24 never holds. Default: `{}`. |
 | `effect` | string | No | What this pattern implies for alerting (e.g., `"suppress qbittorrent_stopped"`). When `conditions` names neither `alert_id` nor `metric`, its words must match the alert too: the alert must share two of them (not counting filler words, numbers and times), or one of an effect of one or two words. Default: `""`. |
-| `learned_from` | string | No | Platform that recorded this (e.g., `"claude-code"`, `"claude-ai"`). Default: `"conversation"`. |
+| `learned_from` | string | No | Platform that recorded this, as the writer reports it (e.g., `"claude-code"`, `"claude-ai"`). Default: `"conversation"`. |
 
 ### `note` — General-purpose knowledge
 
@@ -124,7 +124,7 @@ Written by agents via `remember`. Permanent unless explicitly deleted. The defau
 | `description` | string | Yes | Short summary of what this note contains. |
 | `content` | string | No | Optional payload — the actual data. Can be plain text, JSON, markdown, etc. |
 | `content_type` | string | No | MIME type of the content (e.g., `"text/plain"`, `"application/json"`, `"text/markdown"`). Default: `"text/plain"`. |
-| `learned_from` | string | No | Platform that recorded this. Default: `"conversation"`. |
+| `learned_from` | string | No | Platform that recorded this, as the writer reports it. Default: `"conversation"`. |
 | `changelog` | array | No | Change history. Populated automatically by `update_entry`. Each element: `{"updated": "<timestamp>", "changed": {"<field>": "<old_value>"}}`. |
 
 ### `intention` — Goals with conditions
@@ -142,7 +142,7 @@ Written by agents via `remind`. Intentions have a lifecycle: they start `pending
 | `urgency` | string | No | `"low"`, `"normal"`, or `"high"`. Default: `"normal"`. |
 | `recurrence` | string | No | Reserved for future use. Currently only one-shot (`null`) is supported. |
 | `state_reason` | string | No | Explanation for the current state (e.g., "completed at Mariano's", "not today"). |
-| `learned_from` | string | No | Platform that created this. Default: `"conversation"`. |
+| `learned_from` | string | No | Platform that created this, as the writer reports it. Default: `"conversation"`. |
 | `changelog` | array | No | State transition history. Each element: `{"updated": "<timestamp>", "changed": {"state": "<old_state>"}}`. |
 
 ### `suppression` — Alert suppressions
@@ -192,7 +192,7 @@ Written by operators or agents via `register_schema`. Immutable after registrati
 | `version` | string | Yes | Schema version (user-chosen semantic or sequential, e.g., `"1.0.0"`, `"1"`). |
 | `schema` | object | Yes | JSON Schema Draft 2020-12 body. Defines the validation rules and structure. |
 | `description` | string | No | Human-readable description of what this schema validates. |
-| `learned_from` | string | No | Platform that registered the schema (e.g., `"claude-code"`, `"operator"`). Default: `"conversation"`. |
+| `learned_from` | string | No | Platform that registered the schema, as the writer reports it (e.g., `"claude-code"`, `"operator"`). Default: `"conversation"`. |
 
 ### `record` — Validated data entries
 
@@ -206,7 +206,7 @@ Written by agents via `create_record`. Content in `data.content`; pinned schema 
 | `schema_version` | string | Yes | Target schema version (exact pin, e.g., `"1.0.0"`). Pinned at write time; determines which schema is used for validation on updates. A `create_record` upsert with another version validates against that version and stores it; the previous version is recorded in `changelog`. |
 | `content` | any | Yes | Validated payload — any JSON value (object, array, string, number, boolean, null). Must conform to the pinned schema. |
 | `description` | string | No | Human-readable description of what this record represents. |
-| `learned_from` | string | No | Platform that created the record (e.g., `"claude-code"`, edge provider name). Default: `"conversation"`. |
+| `learned_from` | string | No | Platform that created the record, as the writer reports it (e.g., `"claude-code"`, edge provider name). Default: `"conversation"`. |
 
 ## Lifecycle
 
