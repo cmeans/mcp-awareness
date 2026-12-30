@@ -46,7 +46,7 @@ from .conftest import TEST_OWNER
 SITE = "https://my.example.com"
 CLIENT = "site-client"
 SECRET = "site-secret"
-JWT_SECRET = "a-secret-that-is-long-enough-for-hs256"
+JWT_SECRET = "x" * 40
 KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 
 
