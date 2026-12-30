@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **An address that keeps sending named keys that don't work is refused for a while**, except for keys that worked in the last day. If your server isn't behind Cloudflare, check that `AWARENESS_OAUTH_PROXY_IP_HEADERS` names the right header: see the [sign-in guide](https://github.com/cmeans/mcp-awareness/blob/main/docs/auth-setup.md#mcp-awareness-token). ([#578](https://github.com/cmeans/mcp-awareness/pull/578))
 - **With `AWARENESS_MOUNT_PATH` and `AWARENESS_AUTH_REQUIRED` both set, a request outside the secret path gets a 404 before its token is checked.** Before, it was checked first, and one without a valid token got a 401. ([#578](https://github.com/cmeans/mcp-awareness/pull/578))
 
+### Maintenance
+- The CI checks for Semgrep and Gitleaks, both called `scan`, now have their own names, so each can be required for a merge. ([#580](https://github.com/cmeans/mcp-awareness/pull/580))
+
 ## [0.19.1] - 2026-12-29
 
 ### Highlights

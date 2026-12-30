@@ -26,8 +26,8 @@ permissions:
   contents: read
 
 jobs:
-  scan:
-    name: scan
+  semgrep:
+    name: semgrep
     runs-on: ubuntu-latest
     # The semgrep container ships the CLI + required runtime; no extra
     # install step needed. Using a pinned tag rather than :latest so a
