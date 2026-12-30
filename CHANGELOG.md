@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- `mcp-awareness-key` keeps an agent's key in your computer's password store (macOS, Windows or Linux) and hands it to Claude Code when it connects, so no key is written in a settings file. Install it with `mcp-awareness-server[keys]`; see [the guide](https://github.com/cmeans/mcp-awareness/blob/main/docs/auth-setup.md#mcp-awareness-key). ([#601](https://github.com/cmeans/mcp-awareness/pull/601))
+- `mcp-awareness-key` keeps an agent's key in your computer's password store (macOS, Windows or Linux) and hands it to Claude Code when it connects, so no key is written in a settings file. Install it with `mcp-awareness-server[keys]`; see [the guide](https://github.com/cmeans/mcp-awareness/blob/main/docs/auth-setup.md#mcp-awareness-key). ([#602](https://github.com/cmeans/mcp-awareness/pull/602))
 
 ### Maintenance
 - The site, which is off by default, now has a simple front page that says who is signed in, instead of "Not Found". ([#597](https://github.com/cmeans/mcp-awareness/pull/597))
