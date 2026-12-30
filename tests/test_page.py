@@ -37,6 +37,7 @@ import pytest
 from mcp_awareness import server as server_mod
 from mcp_awareness import site as site_mod
 from mcp_awareness.postgres_store import PostgresStore
+from mcp_awareness.site import _load_page
 
 from .test_site import Provider, _app, _finish, _start
 from .test_site import browser as browser
@@ -266,9 +267,12 @@ def test_no_page(
         _app(provider, monkeypatch)
     assert "its page isn't installed" in caplog.text
     assert "AWARENESS_SITE_CODES_KEY isn't set" in caplog.text
-    # A page it can't read doesn't stop the server: agents don't need it.
+    # A folder without the page's first file isn't a page either.
     folder = tmp_path / "src/mcp_awareness/page"
     (folder / "assets").mkdir(parents=True)
+    (folder / "assets/index-abc.js").touch()
+    assert _load_page(folder) == {}
+    # A page it can't read doesn't stop the server: agents don't need it.
     (folder / "index.html").touch()
     walk = os.walk
 
