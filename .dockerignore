@@ -14,3 +14,5 @@ awareness-data/
 tests/
 docs/
 CLAUDE.md
+# The image fetches and checks its own copy of the site's page.
+src/mcp_awareness/page*

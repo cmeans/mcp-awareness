@@ -25,26 +25,42 @@ Usage: fetch-page.py [folder]     (default: src/mcp_awareness/page)
 
 from __future__ import annotations
 
+import argparse
 import hashlib
+import http.client
 import io
 import json
 import shutil
 import sys
 import tarfile
+import time
 import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 MAX_BYTES = 20 * 1024 * 1024
 MAX_FILES = 500
+MAX_SECONDS = 120
 
 
 def download(url: str) -> bytes:
     if not url.startswith("https://"):
         sys.exit(f"fetch-page.py: not an https address: {url}")
-    with urllib.request.urlopen(url, timeout=60) as reply:
-        body: bytes = reply.read(MAX_BYTES + 1)
-    return body
+    body = bytearray()
+    latest = time.monotonic() + MAX_SECONDS
+    try:
+        with urllib.request.urlopen(url, timeout=30) as reply:
+            while chunk := reply.read1(65536):
+                body += chunk
+                if len(body) > MAX_BYTES:
+                    sys.exit(f"fetch-page.py: too big: {url}")
+                if time.monotonic() > latest:
+                    raise TimeoutError("it took too long")
+            if reply.length:  # what the server said would still come
+                raise OSError("it was cut off")
+    except (OSError, http.client.HTTPException) as error:
+        sys.exit(f"fetch-page.py: can't download {url}: {error}")
+    return bytes(body)
 
 
 def unpack(archive: bytes, folder: Path) -> None:
@@ -64,11 +80,18 @@ def unpack(archive: bytes, folder: Path) -> None:
 
 
 def main() -> None:
+    options = argparse.ArgumentParser(description="Get the site's page (scripts/page.json).")
+    usual = ROOT / "src" / "mcp_awareness" / "page"
+    options.add_argument("folder", nargs="?", type=Path, default=usual, help="where to put it")
+    folder: Path = options.parse_args().folder
     wanted = json.loads((ROOT / "scripts" / "page.json").read_text())
-    folder = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "src" / "mcp_awareness" / "page"
     # Beside the folder, not in it: everything in the folder is served.
     mark = folder.with_name(folder.name + ".sha256")
-    if folder.is_dir() and mark.is_file() and mark.read_text() == wanted["sha256"]:
+    if (
+        (folder / "index.html").is_file()
+        and mark.is_file()
+        and mark.read_text() == wanted["sha256"]
+    ):
         return
     archive = download(wanted["url"])
     found = hashlib.sha256(archive).hexdigest()

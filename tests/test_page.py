@@ -21,6 +21,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import logging
 import sys
 import tarfile
 from collections.abc import Callable
@@ -30,9 +31,11 @@ from types import ModuleType
 import httpx2
 import pytest
 
+from mcp_awareness import server as server_mod
 from mcp_awareness import site as site_mod
-from mcp_awareness.site import _load_page
+from mcp_awareness.postgres_store import PostgresStore
 
+from .test_site import Provider, _app
 from .test_site import browser as browser
 from .test_site import provider as provider
 
@@ -41,6 +44,7 @@ FILES = {
     "index.html": b"<!doctype html><title>The page</title>",
     "assets/index-abc.js": b"let a = 1",
     "licenses/outfit.txt": b"OFL",
+    "site/me": b"not the API",
 }
 
 
@@ -56,13 +60,18 @@ def _archive(files: dict[str, bytes], *odd: tarfile.TarInfo) -> bytes:
     return out.getvalue()
 
 
-@pytest.fixture
-def fetch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[..., ModuleType]:
-    """The script, set to find *archive* on the web and to expect it, or *expected*."""
+def _script() -> ModuleType:
     spec = importlib.util.spec_from_file_location("fetch_page", ROOT / "scripts/fetch-page.py")
     assert spec and spec.loader
     script = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(script)
+    return script
+
+
+@pytest.fixture
+def fetch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[..., ModuleType]:
+    """The script, set to find *archive* on the web and to expect it, or *expected*."""
+    script = _script()
     monkeypatch.setattr(script, "ROOT", tmp_path)
     monkeypatch.setattr(sys, "argv", ["fetch-page.py", str(tmp_path / "page")])
     (tmp_path / "scripts").mkdir()
@@ -99,6 +108,63 @@ def test_fetching(
     assert _found(tmp_path / "page") == {"index.html": b"new"}
 
 
+def test_an_unfinished_page_is_fetched_again(
+    fetch: Callable[..., ModuleType], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = fetch(_archive(FILES))
+    script.main()
+    (tmp_path / "page/index.html").unlink()
+    script.main()
+    assert _found(tmp_path / "page") == FILES
+    # Stopped halfway through a new version: the next run doesn't take it for finished.
+    script = fetch(_archive({"index.html": b"new"}))
+    with monkeypatch.context() as patch, pytest.raises(OSError, match="disk full"):
+
+        def fail(*_: object) -> None:
+            raise OSError("disk full")
+
+        patch.setattr(Path, "rename", fail)
+        script.main()
+    assert not (tmp_path / "page.sha256").exists()
+
+
+class _Reply(io.BytesIO):
+    """What urlopen returns. *length* is what's still missing at the end."""
+
+    length = 0
+
+
+@pytest.mark.parametrize(
+    ("body", "missing", "seconds", "says"),
+    [
+        (b"1234", 6, 120, "can't download .*: it was cut off"),
+        (b"1234", 0, -1, "can't download .*: it took too long"),
+        (b"12345", 0, 120, "too big"),
+        (OSError("no network"), 0, 120, "can't download .*: no network"),
+    ],
+    ids=["cut-off", "slow", "too-big", "no-network"],
+)
+def test_a_failed_download(
+    monkeypatch: pytest.MonkeyPatch, body: bytes | OSError, missing: int, seconds: int, says: str
+) -> None:
+    script = _script()
+
+    def urlopen(url: str, timeout: int) -> _Reply:
+        if isinstance(body, OSError):
+            raise body
+        reply = _Reply(body)
+        reply.length = missing
+        return reply
+
+    monkeypatch.setattr(script.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(script, "MAX_BYTES", 4)
+    monkeypatch.setattr(script, "MAX_SECONDS", seconds)
+    with pytest.raises(SystemExit, match=says):
+        script.download("https://example.com/page.tar.gz")
+    with pytest.raises(SystemExit, match="not an https address"):
+        script.download("http://example.com/page.tar.gz")
+
+
 def _odd(name: str, kind: bytes, target: str = "") -> tarfile.TarInfo:
     item = tarfile.TarInfo(name)
     item.type, item.linkname = kind, target
@@ -113,8 +179,9 @@ def _odd(name: str, kind: bytes, target: str = "") -> tarfile.TarInfo:
         _archive(FILES, _odd("hard", tarfile.LNKTYPE, "index.html")),
         _archive(FILES | {"../outside.txt": b"out"}),
         _archive(FILES | {f"{n}.txt": b"" for n in range(501)}),
+        _archive(FILES | {"big.txt": bytes(20 * 1024 * 1024)}),
     ],
-    ids=["no-index", "symlink", "hard-link", "outside", "too-many"],
+    ids=["no-index", "symlink", "hard-link", "outside", "too-many", "too-big"],
 )
 def test_a_bad_archive_changes_nothing(
     fetch: Callable[..., ModuleType], tmp_path: Path, archive: bytes
@@ -157,7 +224,7 @@ async def test_serving(installed: None, browser: httpx2.AsyncClient) -> None:
     assert script.headers["x-content-type-options"] == "nosniff"
     assert (await browser.head("/assets/index-abc.js")).status_code == 200
     assert (await browser.post("/assets/index-abc.js")).status_code == 405
-    for path in ("/assets/", "/assets/other.js", "/../page.sha256", "/index.html"):
+    for path in ("/assets/", "/assets/other.js", "/%2e%2e/page.sha256", "/index.html"):
         assert (await browser.get(path)).status_code == 404, path
     # The API is still there, with its own stricter policy.
     me = await browser.get("/site/me")
@@ -167,5 +234,15 @@ async def test_serving(installed: None, browser: httpx2.AsyncClient) -> None:
     assert elsewhere.content != FILES["assets/index-abc.js"]
 
 
-def test_no_page(tmp_path: Path) -> None:
-    assert _load_page(tmp_path / "page") == {}
+def test_no_page(
+    store: PostgresStore,
+    provider: Provider,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setattr(server_mod, "store", store)
+    monkeypatch.setattr(site_mod, "PAGE_FOLDER", tmp_path / "page")
+    with caplog.at_level(logging.WARNING):
+        _app(provider, monkeypatch)
+    assert "its page isn't installed" in caplog.text

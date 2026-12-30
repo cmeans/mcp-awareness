@@ -599,7 +599,8 @@ class SiteMiddleware:
             return _page("Something went wrong", text, 503, 60, action="")
         if user is None:
             return _page("Awareness", "You're not signed in.", 200)
-        text = f"You're signed in as {_name(user)}. There's nothing to do here yet."
+        text = f"You're signed in as {_name(user)}. "
+        text += "This server doesn't have the site's page yet: whoever runs it can add it."
         return _page("Awareness", text, 200, action=_SIGN_OUT_BUTTON)
 
     async def _me(self, request: Request) -> Response:
