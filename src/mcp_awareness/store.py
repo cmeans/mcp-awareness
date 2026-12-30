@@ -288,6 +288,10 @@ class Store(Protocol):
         """Count an owner's tool calls since a time, per tool: list, full and other."""
         ...
 
+    def get_caller_counts(self, owner_id: str, since: datetime) -> list[dict[str, Any]]:
+        """Count an owner's tool calls since a time, per caller, most first."""
+        ...
+
     def log_action(
         self,
         owner_id: str,

@@ -340,10 +340,9 @@ class TestSignIn:
         """
         import httpx2
         import jwt
-        from mcp.server import MCPServer
 
         # Its own server: a test that reloads server.py leaves that one without tools.
-        mcp = MCPServer("test")
+        mcp = server_mod._AwarenessMCP("test")
         mcp.tool()(server_mod.remember)
         monkeypatch.setattr(server_mod, "mcp", mcp)
         keys = {name: new_key()[1] for name in ("dev", "qa")}
@@ -394,6 +393,10 @@ class TestSignIn:
             "qa": _QA,
             "unnamed": None,
         }
+        # The count of calls has the same names.
+        server_mod._tool_call_pool.submit(lambda: None).result(timeout=10)
+        counts = store.get_caller_counts(OWNER, now_utc() - timedelta(days=1))
+        assert {c["caller"]: c["calls"] for c in counts} == {"dev": 1, "qa": 1, None: 1}
 
 
 def test_starting_a_second_server_changes_nothing(store: PostgresStore, pg_dsn: str) -> None:
