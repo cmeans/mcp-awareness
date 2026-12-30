@@ -104,7 +104,7 @@ def check_url(url: str) -> str:
         )
     scheme, name, port = match.groups()
     if scheme == "http" and name not in ("localhost", "127.0.0.1"):
-        raise ValueError("AWARENESS_SITE_URL must start with https:// (or be http://localhost)")
+        raise ValueError("AWARENESS_SITE_URL must start with https:// (or be http://127.0.0.1)")
     # Browsers leave the default port out, and their Origin has to match this.
     if port is None or int(port) == (443 if scheme == "https" else 80):
         return f"{scheme}://{name}"
@@ -131,12 +131,24 @@ def _page(title: str, text: str, status: int, retry_after: int | None = None) ->
     )
 
 
+def hide_sign_in_answers(record: logging.LogRecord) -> bool:
+    """A filter for the web server's access log: the provider's answer holds a one-time code."""
+    if isinstance(record.args, tuple):
+        record.args = tuple(
+            arg.partition("?")[0] if isinstance(arg, str) and "/site/callback?" in arg else arg
+            for arg in record.args
+        )
+    return True
+
+
 def _failed() -> Response:
     return _page("Sign-in didn't work", "Nothing was changed. Please try again.", 400)
 
 
 def _unavailable() -> Response:
-    return _page("Can't sign you in right now", "Please try again in a minute.", 503, 60)
+    return _page(
+        "Can't sign you in right now", "Please wait a minute, then sign in again.", 503, 60
+    )
 
 
 class SiteMiddleware:
@@ -276,10 +288,15 @@ class SiteMiddleware:
             return refused
         cookie = request.cookies.get(SIGN_IN_COOKIE, "")
         if not cookie:
+            try:
+                if await self._user(request):  # reloaded after it worked
+                    return RedirectResponse("/", 303)
+            except _Unavailable:
+                return _unavailable()
             logger.info("Site: a sign-in came back too late, twice, or to another browser")
             return _page(
                 "Please sign in again",
-                "That sign-in took too long, was already used, or began in another browser.",
+                "We couldn't finish that sign-in. It may have taken too long.",
                 400,
             )
         started = cookie.split(".")
@@ -290,7 +307,8 @@ class SiteMiddleware:
         # The answer has to belong to the sign-in that this browser started. If it doesn't,
         # that sign-in goes on: any link can bring a wrong answer here.
         if not hmac.compare_digest(request.query_params.get("state", "").encode(), state.encode()):
-            logger.info("Site: an answer came back for another sign-in")
+            error = request.query_params.get("error")
+            logger.info("Site: an answer came back for another sign-in (error: %.100r)", error)
             return _failed()
         response = await self._finish_sign_in(request, nonce, verifier, path)
         # Each try counts once, whatever came of it.
@@ -364,7 +382,8 @@ class SiteMiddleware:
         owner_id = self._resolve_user(claims, access_token)
         if owner_id is None:
             logger.warning(
-                "Site: no user here for %.200r from %s (its ID token has a verified email: %s)",
+                "Site: no user for %.200r from %s, or it's linked to another sign-in"
+                " (verified email in the ID token: %s)",
                 claims["owner_id"],
                 self._issuer,
                 "yes" if claims.get("email_verified") == "true" else "no",

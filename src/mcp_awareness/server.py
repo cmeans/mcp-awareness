@@ -1197,13 +1197,14 @@ def _wrap_with_site(app: Any, auth: Any) -> Any:
             "AWARENESS_SITE_URL also needs AWARENESS_AUTH_REQUIRED=true, AWARENESS_OAUTH_ISSUER,"
             " AWARENESS_SITE_CLIENT_ID and AWARENESS_SITE_CLIENT_SECRET"
         )
-    from mcp_awareness.site import SiteMiddleware, check_url
+    from mcp_awareness.site import SiteMiddleware, check_url, hide_sign_in_answers
 
     if PUBLIC_URL and urlsplit(check_url(SITE_URL)).hostname == urlsplit(PUBLIC_URL).hostname:
         raise ValueError(
             "AWARENESS_SITE_URL needs an address of its own, not AWARENESS_PUBLIC_URL's"
         )
     logger.info("Site: enabled at %s", check_url(SITE_URL))
+    logging.getLogger("uvicorn.access").addFilter(hide_sign_in_answers)
     return SiteMiddleware(
         app,
         url=SITE_URL,
