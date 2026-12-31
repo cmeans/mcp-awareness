@@ -290,6 +290,7 @@ AWARENESS_SITE_CODES_KEY=...    # see "Codes" below
 - **You're the same user there as in your chat apps**: the site finds users as described under [Resolution order](#resolution-order). If you changed `AWARENESS_OAUTH_USER_CLAIM`, the provider has to put that claim in ID tokens too. The provider also has to use the same issuer, and the same user ID (`sub`), for both applications.
 - **Signing out** ends the site's sign-in, not the one at your provider.
 
+<a id="codes-for-approving"></a>
 ### Codes
 
 People make keys and approve requests with a six-digit code from an authenticator app, or one of ten backup codes. To let them set that up, also set `AWARENESS_SITE_CODES_KEY` to a secret of its own (`mcp-awareness-secret` makes one). Keep a copy outside the server and apart from the database's backups. If it's lost or changed, nobody's codes work until you put it back, or run `mcp-awareness-user reset-codes` for each user and they set up new ones.
