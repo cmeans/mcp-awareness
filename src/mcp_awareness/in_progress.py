@@ -69,9 +69,9 @@ class CallsInProgress:
         """
         return max(self._requests, self._tools_running())
 
-    async def tools_finished(self, give_up: Callable[[], bool]) -> None:
-        """Wait for the tools whose clients left, unless *give_up* says to stop."""
-        while self._tools_running() and not give_up():
+    async def tools_finished(self) -> None:
+        """Wait for the tools whose clients left."""
+        while self._tools_running():
             await asyncio.sleep(0.1)
 
     def end_streams(self) -> None:
@@ -151,7 +151,18 @@ class Server(uvicorn.Server):
         await super().shutdown(sockets)
 
     async def _wait_tasks_to_complete(self) -> None:
-        # uvicorn waits here for the open requests. After that it shuts the app down,
-        # which would cancel a tool whose client left.
+        # uvicorn waits here for the open requests. A second Ctrl-C sets force_exit, but
+        # from Python 3.12 on uvicorn still waits for every client to disconnect.
+        waiting = asyncio.ensure_future(self._calls_finished())
+        try:
+            while not waiting.done() and not self.force_exit:
+                await asyncio.wait((waiting,), timeout=0.1)
+            if waiting.done():
+                waiting.result()
+        finally:
+            waiting.cancel()
+
+    async def _calls_finished(self) -> None:
         await super()._wait_tasks_to_complete()
-        await self._calls.tools_finished(lambda: self.force_exit)
+        # Next, uvicorn shuts the app down, which would cancel a tool whose client left.
+        await self._calls.tools_finished()

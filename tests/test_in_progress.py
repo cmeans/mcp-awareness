@@ -268,11 +268,28 @@ def test_a_tool_that_outlasts_its_client_is_counted_and_finishes(
     assert "Finishing 1 call(s) first" in server.log.read_text()
 
 
-@pytest.mark.anyio
-async def test_a_second_ctrl_c_does_not_wait_for_a_tool() -> None:
-    calls = CallsInProgress(_nothing, tools_running=lambda: 1)
-    assert calls.count == 1
-    await calls.tools_finished(lambda: True)
+@pytest.mark.parametrize("client_left", [False, True])
+def test_a_second_ctrl_c_does_not_wait_for_a_call(
+    run: Callable[..., _Running], client_left: bool
+) -> None:
+    server = run()
+    server.start_session()
+    if client_left:
+        arguments = {"name": "slow_remember", "arguments": {"description": "client left"}}
+        with (
+            pytest.raises(httpx2.TimeoutException),
+            server.post(_LEGACY, "tools/call", arguments, timeout=1) as reply,
+        ):
+            reply.read()
+    else:
+        server.call_slow(_LEGACY)
+    _until(lambda: server.count() == 1, "the call is counted")
+
+    server.process.send_signal(signal.SIGINT)
+    time.sleep(1)
+    assert server.process.poll() is None
+    server.process.send_signal(signal.SIGINT)
+    server.process.wait(10)
 
 
 def _scope(method: str = "POST", path: str = "/mcp", **headers: str) -> dict[str, Any]:

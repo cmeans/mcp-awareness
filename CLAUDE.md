@@ -108,6 +108,7 @@ src/mcp_awareness/
 ├── key_store.py       # mcp-awareness-key: an agent's key in its computer's password store (no database)
 ├── failed_keys.py     # Slows down an address that keeps sending named keys that don't work
 ├── oauth.py           # OAuth 2.1 resource server — JWKS-based token validation for external providers
+├── in_progress.py     # Counts the calls in progress for /health; lets them finish on a stop
 ├── cli.py             # CLI entry points: mcp-awareness-user, -agent, -token, -secret
 ├── migrate.py         # Alembic migration CLI (mcp-awareness-migrate entry point)
 ├── helpers.py         # Shared utilities: canonical_email, entry type parsing, pagination, timing

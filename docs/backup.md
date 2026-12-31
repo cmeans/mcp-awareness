@@ -219,8 +219,9 @@ The drill uses the **production compose file** (`docker-compose.yaml`) with two 
 
 Drill procedure:
 
-1. Stop production:
+1. Stop production, the server first so that it can finish its calls:
    ```bash
+   docker compose stop mcp-awareness
    docker compose down
    ```
 2. Bring the drill stack up on a different host port, with a separate Postgres data directory:
