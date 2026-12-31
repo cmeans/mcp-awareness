@@ -3,9 +3,9 @@
 
 Awareness accepts three kinds of credentials, which can be used together:
 
-- **Named keys** — one for each agent, script or service, made with the CLI. Each can be revoked on its own
+- **Named keys** — one for each agent, script or service, made [on the site](#agents-and-their-keys) or with the CLI. Each can be revoked on its own
 - **Self-signed JWT** — unnamed tokens made with the CLI, which can't be revoked. Use a named key instead where you can
-- **OAuth 2.1** — external provider (WorkOS, Auth0, Cloudflare Access, Keycloak) for interactive clients like Claude Desktop and Claude Code
+- **OAuth 2.1** — external provider (WorkOS, Auth0, Cloudflare Access, Keycloak) for people, and for apps that sign in as them, like Claude Desktop
 
 Single-user deployments behind a Cloudflare tunnel + WAF don't need either — secret path auth is sufficient. Enable authentication when you need multi-user isolation.
 
@@ -17,7 +17,7 @@ Single-user deployments behind a Cloudflare tunnel + WAF don't need either — s
 |------|----------|-------|
 | CLI only | Scripts, edge providers, single admin | Generate secret + named keys via CLI |
 | OAuth only | Interactive AI clients, multi-user | Configure external provider |
-| Both (recommended) | Full deployment | OAuth for users, named keys for automation |
+| Both (recommended) | Full deployment | OAuth for people and their chat apps, a named key for each agent and script |
 
 With sign-in on, the server starts only if `AWARENESS_JWT_SECRET` or `AWARENESS_OAUTH_ISSUER` is set, even if you use only named keys.
 
@@ -50,25 +50,25 @@ AWARENESS_DEFAULT_OWNER=                  # fallback owner for stdio/unauthentic
 - OAuth Client ID: from your provider
 - OAuth Client Secret: from your provider
 
-**Claude Code** — with pre-configured OAuth credentials:
-```bash
-claude mcp add --transport http \
-  --client-id <client-id> \
-  --client-secret <client-secret> \
-  awareness https://your-host/mcp
-```
+**Claude Code** — with a named key for each agent, so that Awareness knows which one did what:
 
-**Claude Code** — with a named key. Add the user first, if you haven't yet:
-```bash
-mcp-awareness-user add alice
-mcp-awareness-agent add claude-code --user alice
-key=$(mcp-awareness-token create --user alice --agent claude-code) &&
-  claude mcp add --transport http \
-    --header "Authorization: Bearer $key" \
-    awareness https://your-host/mcp
-```
+1. Make a key [on the site](#agents-and-their-keys), or with these commands on the server. Leave out the first if the user exists already.
+   ```bash
+   mcp-awareness-user add alice
+   mcp-awareness-agent add dev-website --user alice
+   mcp-awareness-token create --user alice --agent dev-website
+   ```
+2. In the folder where the agent works, add Awareness to Claude Code with that key:
+   ```bash
+   claude mcp add --transport http awareness https://your-host/mcp --header "Authorization: Bearer <key>"
+   ```
 
-That writes the key into Claude Code's settings file. To keep it in your computer's password store instead, or to give each of your agents its own key, use [`mcp-awareness-key`](#mcp-awareness-key).
+That writes the key into Claude Code's settings file. It applies to this folder or, in a git repository, to the whole repository, its worktrees included. If several agents work in the same folder or repository, or to keep keys in your computer's password store instead, use [`mcp-awareness-key`](#mcp-awareness-key).
+
+**Claude Code** — by signing in as you, with an OAuth client from your provider. Agents that share a sign-in look like one. It asks for the client secret:
+```bash
+claude mcp add --transport http --client-id <client-id> --client-secret awareness https://your-host/mcp
+```
 
 ## Environment variables reference
 
@@ -204,6 +204,8 @@ A key is stored for one agent at one server. If Claude Code is connecting to ano
 claude mcp add-json --scope user awareness '{"type": "http", "url": "https://your-host/mcp", "headersHelper": "mcp-awareness-key headers --agent dev-website"}'
 ```
 
+That's for all your folders. If you added Awareness with `claude mcp add` before, that entry still wins in its folder or repository, so Claude Code keeps connecting the old way there. Run `claude mcp remove awareness -s local` in it.
+
 On Windows, where the shells treat quotes differently, put it into `%USERPROFILE%\.claude.json` yourself, under `mcpServers`:
 
 ```json
@@ -232,7 +234,7 @@ mcp-awareness-user set-password alice
 # List active users
 mcp-awareness-user list
 
-# Remove someone's codes for approving on the site, if they lost them (make sure it's them)
+# Remove someone's codes for the site, if they lost them (make sure it's them)
 mcp-awareness-user reset-codes alice
 
 # Export user data as JSON (GDPR)
@@ -266,9 +268,9 @@ Requires `AWARENESS_DATABASE_URL` environment variable.
 
 Other OIDC-compliant providers (Auth0, Cloudflare Access, Keycloak, AWS Cognito) work the same way: set `AWARENESS_OAUTH_ISSUER` to your provider's issuer URL. If yours doesn't say whether emails are verified, see [Resolution order](#resolution-order).
 
-## The site (being built)
+## The site
 
-People will approve what can't be undone on a site of their own, not in a chat. There, they sign in, set up their codes, and see and answer what agents asked for. So far the only thing to approve is a test that changes nothing, so leave the site off unless you want to try it.
+People manage their agents and keys on a site of their own. It's also where they'll approve what can't be undone, instead of in a chat: they sign in, set up their codes, and see and answer what agents asked for. So far the only thing to approve is a test that changes nothing.
 
 The page itself is built by [awareness-canvas](https://github.com/cmeans/awareness-canvas) and comes with the Docker image. In a checkout, run `python scripts/fetch-page.py`, then restart the server: it gets the release named in `scripts/page.json` and checks its SHA-256. Run it again after each update: it does nothing if the page is current. Without it, the site only says who is signed in.
 
@@ -278,7 +280,7 @@ It needs an address that nothing else uses, OAuth sign-in as set up above, and a
 AWARENESS_SITE_URL=https://my.example.com
 AWARENESS_SITE_CLIENT_ID=client_...
 AWARENESS_SITE_CLIENT_SECRET=...
-AWARENESS_SITE_CODES_KEY=...    # see "Codes for approving" below
+AWARENESS_SITE_CODES_KEY=...    # see "Codes" below
 ```
 
 - **The two addresses are separate.** The site's address answers only the site's own paths, and never the MCP endpoint. Your proxy has to pass on the original `Host` header.
@@ -288,9 +290,9 @@ AWARENESS_SITE_CODES_KEY=...    # see "Codes for approving" below
 - **You're the same user there as in your chat apps**: the site finds users as described under [Resolution order](#resolution-order). If you changed `AWARENESS_OAUTH_USER_CLAIM`, the provider has to put that claim in ID tokens too. The provider also has to use the same issuer, and the same user ID (`sub`), for both applications.
 - **Signing out** ends the site's sign-in, not the one at your provider.
 
-### Codes for approving
+### Codes
 
-People will approve with a six-digit code from an authenticator app, or one of ten backup codes. To let them set that up, also set `AWARENESS_SITE_CODES_KEY` to a secret of its own (`mcp-awareness-secret` makes one). Keep a copy outside the server and apart from the database's backups. If it's lost or changed, nobody's codes work until you put it back, or run `mcp-awareness-user reset-codes` for each user and they set up new ones.
+People make keys and approve requests with a six-digit code from an authenticator app, or one of ten backup codes. To let them set that up, also set `AWARENESS_SITE_CODES_KEY` to a secret of its own (`mcp-awareness-secret` makes one). Keep a copy outside the server and apart from the database's backups. If it's lost or changed, nobody's codes work until you put it back, or run `mcp-awareness-user reset-codes` for each user and they set up new ones.
 
 - **Setting up needs a sign-in from the last 10 minutes.** The site asks your provider to check again who it is (`prompt=login`, `max_age=0`), and goes by the time that the ID token gives (`auth_time`). If the provider leaves that out, the site can't tell: it logs that, and accepts the sign-in. Someone using a browser that's still signed in at the provider could then get around the check, so choose a provider that sends `auth_time`.
 - **Approving takes a code; declining doesn't.** No tool can do either, so an agent can't.
@@ -300,9 +302,9 @@ People will approve with a six-digit code from an authenticator app, or one of t
 
 ### Agents and their keys
 
-The server can already list a person's agents and make keys for them on the site; the page for it is being built. Until then, use [the commands](#mcp-awareness-agent).
+On the site, choose **Agents and their keys** to add an agent, make or cancel its keys, and turn it off. [The commands](#mcp-awareness-agent) do the same for whoever runs the server.
 
-- **Making a key takes a code**, and so does turning an agent on again. The key lasts 30, 90 or 365 days and is shown once.
+- **Making a key takes a code**, and so does turning an agent on again. That needs `AWARENESS_SITE_CODES_KEY` on the server, and the person has to [set up their codes](#codes) first. A key lasts 30, 90 or 365 days and is shown once. [Connect your client](#3-connect-your-client) says where to put it.
 - **Canceling a key or turning an agent off takes no code**, so that it's quick.
 - **The user is told** in their next briefing when a key is made or an agent is turned on again. That notice is saved together with the key, so there's never one without the other.
 - **The site adds at most 100 agents** for each person.

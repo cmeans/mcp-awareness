@@ -242,16 +242,16 @@ The server is running on port 8420. Point any MCP client at `http://localhost:84
 
 See the [Auth Setup Guide](docs/auth-setup.md) for complete configuration instructions.
 
-#### Approval requests (being built)
+#### The site, approval requests and the REST API
 
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `AWARENESS_REST_ENABLED` | `false` | When `true`, scripts can use the [REST API](docs/rest-api.md) at `/api/v1/`, next to `/mcp`. Needs `AWARENESS_AUTH_REQUIRED=true`. |
 | `AWARENESS_APPROVALS` | `false` | When `true`, adds three tools with which an agent can ask the user to approve something: `request_approval`, `get_approval_requests` and `cancel_approval_request`. The user answers on the site (`AWARENESS_SITE_URL`). For trying it out: the only action so far is a test that changes nothing. |
-| `AWARENESS_SITE_URL` | _(empty)_ | The address of the site where the user will approve requests, for example `https://my.example.com`. It needs an address of its own. Empty: no site. People sign in there, set up their codes and answer requests: see the [Auth Setup Guide](docs/auth-setup.md#the-site-being-built). |
+| `AWARENESS_SITE_URL` | _(empty)_ | The address of the site, where people manage their agents and keys and approve requests, for example `https://my.example.com`. It needs an address of its own. Empty: no site. People sign in there first: see the [Auth Setup Guide](docs/auth-setup.md#the-site). |
 | `AWARENESS_SITE_CLIENT_ID` | _(required for the site)_ | The site's client ID at your sign-in provider |
 | `AWARENESS_SITE_CLIENT_SECRET` | _(required for the site)_ | Its client secret |
-| `AWARENESS_SITE_CODES_KEY` | _(empty)_ | Encrypts what people's authenticator codes are made from. At least 32 characters: make one with `mcp-awareness-secret`, and keep a copy outside the server. If it's lost or changed, nobody's codes work until you put it back or reset them: see the [Auth Setup Guide](docs/auth-setup.md#codes-for-approving). Empty: no codes. |
+| `AWARENESS_SITE_CODES_KEY` | _(empty)_ | Encrypts what people's authenticator codes are made from. At least 32 characters: make one with `mcp-awareness-secret`, and keep a copy outside the server. If it's lost or changed, nobody's codes work until you put it back or reset them: see the [Auth Setup Guide](docs/auth-setup.md#codes). Empty: no codes. |
 
 #### Session persistence (optional)
 

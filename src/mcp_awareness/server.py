@@ -130,7 +130,7 @@ OAUTH_PROXY_IP_HEADERS = [
 # Approval requests: being built, so off unless turned on
 APPROVALS = os.environ.get("AWARENESS_APPROVALS", "false").lower() == "true"
 
-# The site where the user approves them: being built, so off unless its address is set
+# The site, for people's agents and keys, and for approving: off unless its address is set
 SITE_URL = os.environ.get("AWARENESS_SITE_URL", "")
 SITE_CLIENT_ID = os.environ.get("AWARENESS_SITE_CLIENT_ID", "")
 SITE_CLIENT_SECRET = os.environ.get("AWARENESS_SITE_CLIENT_SECRET", "")

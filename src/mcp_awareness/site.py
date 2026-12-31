@@ -323,7 +323,8 @@ class SiteMiddleware:
             }
         else:
             logger.warning(
-                "Site: AWARENESS_SITE_CODES_KEY isn't set, so nobody can set up codes or approve"
+                "Site: AWARENESS_SITE_CODES_KEY isn't set, so nobody can set up codes, make keys"
+                " or approve"
             )
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -699,7 +700,7 @@ class SiteMiddleware:
     async def _confirm_codes(self, request: Request) -> Response:
         assert self._codes is not None
         return await self._change_codes(
-            request, self._codes.confirm, tell="The codes that approve requests were set up"
+            request, self._codes.confirm, tell="Codes for Awareness were set up"
         )
 
     async def _new_backup_codes(self, request: Request) -> Response:
@@ -707,7 +708,7 @@ class SiteMiddleware:
         return await self._change_codes(
             request,
             self._codes.new_backup_codes,
-            tell="New backup codes for approving requests were made",
+            tell="New backup codes for Awareness were made",
         )
 
     async def _change_codes(

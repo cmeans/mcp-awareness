@@ -104,7 +104,7 @@ src/mcp_awareness/
 ├── approvals.py       # What the user can be asked to approve; no tool may approve
 ├── site.py            # The site for people: its own address, browser sign-in (OpenID Connect), session cookie
 ├── rest.py            # The REST API: /api/v1/ calls that run the MCP tools, for scripts
-├── codes.py           # One-time codes for approving on the site: authenticator app and backup codes
+├── codes.py           # One-time codes for the site (keys, approving): authenticator app and backup codes
 ├── key_store.py       # mcp-awareness-key: an agent's key in its computer's password store (no database)
 ├── failed_keys.py     # Slows down an address that keeps sending named keys that don't work
 ├── oauth.py           # OAuth 2.1 resource server — JWKS-based token validation for external providers
