@@ -135,6 +135,7 @@ SITE_URL = os.environ.get("AWARENESS_SITE_URL", "")
 SITE_CLIENT_ID = os.environ.get("AWARENESS_SITE_CLIENT_ID", "")
 SITE_CLIENT_SECRET = os.environ.get("AWARENESS_SITE_CLIENT_SECRET", "")
 SITE_CODES_KEY = os.environ.get("AWARENESS_SITE_CODES_KEY", "")
+REST_ENABLED = os.environ.get("AWARENESS_REST_ENABLED", "false").lower() == "true"
 
 # Embedding provider — optional, configured via env vars
 EMBEDDING_PROVIDER = os.environ.get("AWARENESS_EMBEDDING_PROVIDER", "")
@@ -1234,6 +1235,24 @@ def _wrap_with_site(app: Any, auth: Any) -> Any:
     )
 
 
+def _wrap_with_rest(app: Any) -> Any:
+    """Serve the REST API next to the MCP endpoint, if it's turned on."""
+    if not REST_ENABLED:
+        return app
+    if not AUTH_REQUIRED:
+        # Without a key to show, any program that reaches the server could write entries.
+        raise ValueError("AWARENESS_REST_ENABLED also needs AWARENESS_AUTH_REQUIRED=true")
+    from mcp_awareness.rest import RestMiddleware
+
+    def arguments_of(name: str) -> set[str]:
+        tool = mcp._tool_manager.get_tool(name)
+        assert tool is not None
+        return set(tool.parameters["properties"])
+
+    logger.info("REST API: enabled")
+    return RestMiddleware(app, mcp.call_tool, arguments_of)
+
+
 def _wrap_with_session_registry(app: Any) -> Any:
     """Wrap an ASGI app with SessionRegistryMiddleware if configured.
 
@@ -1285,7 +1304,7 @@ def _run() -> None:
 
         inner_app = _streamable_http_app()
         inner_app = _wrap_with_session_registry(inner_app)
-        logged_app: _ASGIApp = McpRequestLogger(inner_app)
+        logged_app: _ASGIApp = McpRequestLogger(_wrap_with_rest(inner_app))
         app: _ASGIApp = SecretPathMiddleware(
             logged_app, MOUNT_PATH, _public_health_check if AUTH_REQUIRED else _health_check
         )
@@ -1320,7 +1339,7 @@ def _run() -> None:
 
         inner_app = _streamable_http_app()
         inner_app = _wrap_with_session_registry(inner_app)
-        mcp_logged: Any = McpRequestLogger(inner_app)
+        mcp_logged: Any = McpRequestLogger(_wrap_with_rest(inner_app))
         health_app: Any = HealthMiddleware(mcp_logged, _health_check)
 
         if OAUTH_ISSUER:

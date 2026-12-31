@@ -246,6 +246,7 @@ See the [Auth Setup Guide](docs/auth-setup.md) for complete configuration instru
 
 | Variable | Default | Description |
 |----------|---------|-------------|
+| `AWARENESS_REST_ENABLED` | `false` | When `true`, scripts can use the [REST API](docs/rest-api.md) at `/api/v1/`, next to `/mcp`. Needs `AWARENESS_AUTH_REQUIRED=true`. |
 | `AWARENESS_APPROVALS` | `false` | When `true`, adds three tools with which an agent can ask the user to approve something: `request_approval`, `get_approval_requests` and `cancel_approval_request`. The user answers on the site (`AWARENESS_SITE_URL`). For trying it out: the only action so far is a test that changes nothing. |
 | `AWARENESS_SITE_URL` | _(empty)_ | The address of the site where the user will approve requests, for example `https://my.example.com`. It needs an address of its own. Empty: no site. People sign in there, set up their codes and answer requests: see the [Auth Setup Guide](docs/auth-setup.md#the-site-being-built). |
 | `AWARENESS_SITE_CLIENT_ID` | _(required for the site)_ | The site's client ID at your sign-in provider |
@@ -489,6 +490,7 @@ Read the full vision: **[What Knowledge Becomes When It's Ambient](docs/vision.m
 - [Case Studies](docs/case-studies.md) — real-world examples of awareness in practice, with agent attribution
 - [Vision](docs/vision.md) — what knowledge becomes when it's ambient: silence, estate planning, place memory, intentions, and the progression from personal to community
 - [Auth Setup Guide](docs/auth-setup.md) — JWT authentication, OAuth 2.1, CLI tools, user provisioning, provider configuration
+- [REST API](docs/rest-api.md) — plain JSON for scripts, Home Assistant and phone shortcuts
 - [Deployment Guide](docs/deployment-guide.md) — demo install, secure deployment with Cloudflare Tunnel + WAF, client configuration
 - [From Metrics to Mental Models](docs/from-metrics-to-mental-models.md) — core spec: three-layer detection model, API design, data schema
 - [Collation Layer](docs/collation-layer.md) — briefing resource, token optimization, escalation logic
