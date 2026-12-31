@@ -821,16 +821,20 @@ class _AwarenessMCP(MCPServer):
     ``MCPError`` (see ``get_prompt``) and are logged here.
     """
 
+    tools_running = 0  # for in_progress.py: a tool can outlast its request
+
     async def call_tool(
         self, name: str, arguments: dict[str, Any], context: Context[Any, Any] | None = None
     ) -> CallToolResult | InputRequiredResult:
         result = None
+        self.tools_running += 1
         try:
             result = await super().call_tool(name, arguments, context)
             return result
         except UnexpectedToolError as exc:
             raise UnexpectedToolError(_with_cause(str(exc), exc)) from exc.__cause__
         finally:  # also if the client canceled the call
+            self.tools_running -= 1
             self._record_tool_call(name, arguments, result)
 
     async def read_resource(
@@ -1305,7 +1309,9 @@ def _serve(app: Any) -> None:
     from mcp_awareness.in_progress import CallsInProgress, Server
 
     # Outermost, so that a call counts until its whole reply is sent.
-    calls = CallsInProgress(GZipMiddleware(app, minimum_size=500), MOUNT_PATH)
+    calls = CallsInProgress(
+        GZipMiddleware(app, minimum_size=500), MOUNT_PATH, lambda: mcp.tools_running
+    )
     _calls_in_progress = calls
     anyio.run(Server(uvicorn.Config(calls, host=HOST, port=PORT), calls).serve)
 

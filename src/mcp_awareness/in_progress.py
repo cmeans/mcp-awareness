@@ -24,6 +24,8 @@ which never finish, are ended here and everything else gets to finish.
 from __future__ import annotations
 
 import asyncio
+import logging
+from collections.abc import Callable
 from typing import Any
 
 import uvicorn
@@ -32,21 +34,45 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from .middleware import HEALTH_PATH, LIVENESS_PATH
 
+logger = logging.getLogger(__name__)
+
 
 class CallsInProgress:
     """ASGI middleware that counts requests from their arrival until their reply is sent.
 
     Health checks aren't counted: a deploy reads the count through one. Nor are the
     streams that clients keep open to hear about changes. Runs on one event loop.
+
+    A tool can outlast its request: in the protocol versions with sessions, it goes on
+    when its client leaves. So *tools_running* says how many tools are at work.
     """
 
-    def __init__(self, app: ASGIApp, mount_path: str = "") -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        mount_path: str = "",
+        tools_running: Callable[[], int] = lambda: 0,
+    ) -> None:
         self.app = app
-        self.count = 0
+        self._requests = 0
+        self._tools_running = tools_running
         prefix = mount_path.rstrip("/")
         self._health_paths = (prefix + HEALTH_PATH, prefix + LIVENESS_PATH)
         self._mcp_path = f"{prefix}/mcp"
         self._stopping = asyncio.Event()
+
+    @property
+    def count(self) -> int:
+        """How many calls are in progress; 0 only if there are none.
+
+        Most tools have a request that's counted too, so this isn't the sum.
+        """
+        return max(self._requests, self._tools_running())
+
+    async def tools_finished(self, give_up: Callable[[], bool]) -> None:
+        """Wait for the tools whose clients left, unless *give_up* says to stop."""
+        while self._tools_running() and not give_up():
+            await asyncio.sleep(0.1)
 
     def end_streams(self) -> None:
         """End the listening streams, and any that a client opens from now on."""
@@ -72,11 +98,11 @@ class CallsInProgress:
         elif self._is_listening(scope):
             await self._serve_stream(scope, receive, send)
         else:
-            self.count += 1
+            self._requests += 1
             try:
                 await self.app(scope, receive, send)
             finally:
-                self.count -= 1
+                self._requests -= 1
 
     async def _serve_stream(self, scope: Scope, receive: Receive, send: Send) -> None:
         """Serve a listening stream, telling the app the client left once the server stops."""
@@ -120,4 +146,12 @@ class Server(uvicorn.Server):
 
     async def shutdown(self, sockets: list[Any] | None = None) -> None:
         self._calls.end_streams()
+        if count := self._calls.count:
+            logger.info("Finishing %d call(s) first", count)
         await super().shutdown(sockets)
+
+    async def _wait_tasks_to_complete(self) -> None:
+        # uvicorn waits here for the open requests. After that it shuts the app down,
+        # which would cancel a tool whose client left.
+        await super()._wait_tasks_to_complete()
+        await self._calls.tools_finished(lambda: self.force_exit)

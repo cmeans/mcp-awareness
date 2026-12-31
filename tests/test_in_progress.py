@@ -245,6 +245,36 @@ def test_a_call_whose_client_leaves_is_no_longer_counted(run: Callable[..., _Run
     _until(lambda: server.count() == 0, "the call comes off the count")
 
 
+def test_a_tool_that_outlasts_its_client_is_counted_and_finishes(
+    run: Callable[..., _Running], store: Any
+) -> None:
+    server = run()
+    server.start_session()
+    arguments = {"name": "slow_remember", "arguments": {"description": "client left"}}
+    with (
+        pytest.raises(httpx2.TimeoutException),
+        server.post(_LEGACY, "tools/call", arguments, timeout=1) as reply,
+    ):
+        reply.read()
+    time.sleep(0.5)  # the server has seen the client leave
+    assert server.count() == 1
+
+    server.stop()
+    time.sleep(1.5)
+    assert server.process.poll() is None
+    server.go.touch()
+    server.process.wait(10)
+    assert _saved(store) == 1
+    assert "Finishing 1 call(s) first" in server.log.read_text()
+
+
+@pytest.mark.anyio
+async def test_a_second_ctrl_c_does_not_wait_for_a_tool() -> None:
+    calls = CallsInProgress(_nothing, tools_running=lambda: 1)
+    assert calls.count == 1
+    await calls.tools_finished(lambda: True)
+
+
 def _scope(method: str = "POST", path: str = "/mcp", **headers: str) -> dict[str, Any]:
     raw = [(k.replace("_", "-").encode(), v.encode()) for k, v in headers.items()]
     return {"type": "http", "method": method, "path": path, "headers": raw}
