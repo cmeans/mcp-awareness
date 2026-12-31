@@ -29,11 +29,12 @@ import psycopg
 import pytest
 from starlette.responses import PlainTextResponse
 
-from mcp_awareness import postgres_store
+from mcp_awareness import caller, postgres_store
 from mcp_awareness import server as server_mod
 from mcp_awareness import site as site_mod
 from mcp_awareness.agent_keys import is_well_formed, key_hash
 from mcp_awareness.postgres_store import PostgresStore
+from mcp_awareness.schema import Entry, EntryType, make_id, now_utc
 
 from .conftest import TEST_OWNER
 from .test_codes import _notices, _sign_in
@@ -191,6 +192,62 @@ async def test_the_order(browser: httpx2.AsyncClient, backup: list[str]) -> None
     listed = await _list(browser)
     assert [entry["name"] for entry in listed] == ["a", "b", "c"]
     assert [_lasts(key).days for key in listed[0]["keys"]] == [90, 365]
+
+
+async def test_what_an_agent_changed(
+    browser: httpx2.AsyncClient, provider: Provider, store: PostgresStore
+) -> None:
+    """Entries added, changed and deleted in the last 30 days, by this agent with a key."""
+    await _sign_in(browser, provider)
+    await _add(browser)
+    await _add(browser, "other")
+    with store._pool.connection() as conn:
+        conn.execute("DELETE FROM entry_events")
+        for op, name, basis, days, times in (
+            ("create", "dev-website", "key", 0, 3),
+            ("update", "dev-website", "key", 29, 2),
+            ("delete", "dev-website", "key", 1, 1),
+            ("restore", "dev-website", "key", 1, 1),  # not shown
+            ("delete", "dev-website", "key", 31, 1),  # too long ago
+            ("delete", "dev-website", "oauth-client", 1, 1),  # an app with the same name
+        ):
+            conn.execute(
+                "INSERT INTO entry_events (owner_id, entry_id, op, caller, timestamp)"
+                " SELECT %s, 'e', %s, jsonb_build_object('id', %s::text, 'basis', %s::text),"
+                " now() - make_interval(days => %s) FROM generate_series(1, %s)",
+                (TEST_OWNER, op, name, basis, days, times),
+            )
+    try:
+        assert [entry["changes"] for entry in await _list(browser)] == [
+            {"added": 3, "changed": 2, "deleted": 1},
+            {"added": 0, "changed": 0, "deleted": 0},
+        ]
+    finally:
+        with store._pool.connection() as conn:
+            conn.execute("DELETE FROM entry_events")
+
+
+async def test_a_real_change_is_counted(
+    browser: httpx2.AsyncClient, backup: list[str], store: PostgresStore
+) -> None:
+    """The name that a key's calls are recorded under is the one the list looks for."""
+    agent = await _add(browser)
+    _, reply = await _post(browser, f"agents/{agent}/keys", days=30, code=backup[0])
+    who = store.get_key_owner(key_hash(reply["key"]))
+    assert who is not None
+    with caller.acting_as(caller.Caller(who[1], "key")):
+        entry = Entry(
+            id=make_id(),
+            type=EntryType.NOTE,
+            source="s",
+            tags=[],
+            created=now_utc(),
+            data={"description": "d"},
+            expires=None,
+        )
+        store.add(TEST_OWNER, entry)
+        store.soft_delete_by_id(TEST_OWNER, entry.id)
+    assert (await _list(browser))[0]["changes"] == {"added": 1, "changed": 0, "deleted": 1}
 
 
 async def test_an_expired_key(

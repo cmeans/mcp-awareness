@@ -2067,7 +2067,7 @@ class PostgresStore:
         cur: psycopg.Cursor[Any], owner_id: str, agent_id: str | None = None
     ) -> list[dict[str, Any]]:
         """The user's agents with their keys, or only the one with this id."""
-        cur.execute(_load_sql("list_agents"), (owner_id, agent_id, agent_id))
+        cur.execute(_load_sql("list_agents"), (owner_id, owner_id, agent_id, agent_id))
         return cur.fetchall()
 
     def _agent_key(
