@@ -486,8 +486,8 @@ class TestRunTransportWiring:
             server_mod._run()
 
         assert len(captured_app) == 1
-        assert isinstance(captured_app[0], GZipMiddleware)
-        assert isinstance(captured_app[0].app, SecretPathMiddleware)
+        assert isinstance(captured_app[0].app, GZipMiddleware)
+        assert isinstance(captured_app[0].app.app, SecretPathMiddleware)
 
     def test_http_without_mount_path_uses_health_middleware(
         self, monkeypatch: pytest.MonkeyPatch
@@ -513,8 +513,8 @@ class TestRunTransportWiring:
             server_mod._run()
 
         assert len(captured_app) == 1
-        assert isinstance(captured_app[0], GZipMiddleware)
-        assert isinstance(captured_app[0].app, HealthMiddleware)
+        assert isinstance(captured_app[0].app, GZipMiddleware)
+        assert isinstance(captured_app[0].app.app, HealthMiddleware)
 
     def test_stdio_transport_calls_mcp_run(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Non-HTTP transport calls mcp.run(transport=...)."""
@@ -551,10 +551,10 @@ class TestRunTransportWiring:
             server_mod._run()
 
         assert len(captured_app) == 1
-        assert isinstance(captured_app[0], GZipMiddleware)
-        assert isinstance(captured_app[0].app, AuthMiddleware)
+        assert isinstance(captured_app[0].app, GZipMiddleware)
+        assert isinstance(captured_app[0].app.app, AuthMiddleware)
         # The secret path's health endpoints stay public with auth on.
-        assert {"/secret/health", "/secret/livez"} <= captured_app[0].app._public_paths
+        assert {"/secret/health", "/secret/livez"} <= captured_app[0].app.app._public_paths
 
     def test_http_auth_required_no_secret_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """AUTH_REQUIRED without JWT_SECRET raises ValueError."""
@@ -572,7 +572,7 @@ class TestRunTransportWiring:
             server_mod._run()
 
     def test_http_with_mount_path_gzip_outermost(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """streamable-http + MOUNT_PATH wires GZipMiddleware as outermost layer."""
+        """streamable-http + MOUNT_PATH wires GZipMiddleware around the whole app."""
         from starlette.middleware.gzip import GZipMiddleware
 
         monkeypatch.setattr(server_mod, "TRANSPORT", "streamable-http")
@@ -593,10 +593,10 @@ class TestRunTransportWiring:
             server_mod._run()
 
         assert len(captured_app) == 1
-        assert isinstance(captured_app[0], GZipMiddleware)
+        assert isinstance(captured_app[0].app, GZipMiddleware)
 
     def test_http_without_mount_path_gzip_outermost(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """streamable-http without MOUNT_PATH wires GZipMiddleware as outermost layer."""
+        """streamable-http without MOUNT_PATH wires GZipMiddleware around the whole app."""
         from starlette.middleware.gzip import GZipMiddleware
 
         monkeypatch.setattr(server_mod, "TRANSPORT", "streamable-http")
@@ -617,7 +617,7 @@ class TestRunTransportWiring:
             server_mod._run()
 
         assert len(captured_app) == 1
-        assert isinstance(captured_app[0], GZipMiddleware)
+        assert isinstance(captured_app[0].app, GZipMiddleware)
 
 
 # ---------------------------------------------------------------------------
@@ -1248,8 +1248,8 @@ class TestServerAuthWiring:
             server_mod._run()
 
         assert len(captured_app) == 1
-        assert isinstance(captured_app[0], GZipMiddleware)
-        assert isinstance(captured_app[0].app, AuthMiddleware)
+        assert isinstance(captured_app[0].app, GZipMiddleware)
+        assert isinstance(captured_app[0].app.app, AuthMiddleware)
 
 
 # ---------------------------------------------------------------------------

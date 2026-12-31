@@ -36,7 +36,7 @@ import threading
 import time
 from collections.abc import Iterable
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
 
 from mcp import MCPError
@@ -77,6 +77,9 @@ from .helpers import (  # noqa: F401 — re-exports for backward compat
 from .postgres_store import PostgresStore
 from .schema import Entry, now_utc, to_iso
 from .store import Store
+
+if TYPE_CHECKING:
+    from .in_progress import CallsInProgress
 
 logger = logging.getLogger(__name__)
 
@@ -230,6 +233,7 @@ store: Any = _LazyStore()
 
 # OAuth proxy middleware instance (set during _run() if enabled)
 _oauth_proxy: Any = None
+_calls_in_progress: CallsInProgress | None = None  # set when serving over HTTP
 
 # ---------------------------------------------------------------------------
 # Embedding helpers
@@ -817,16 +821,20 @@ class _AwarenessMCP(MCPServer):
     ``MCPError`` (see ``get_prompt``) and are logged here.
     """
 
+    tools_running = 0  # for in_progress.py: a tool can outlast its request
+
     async def call_tool(
         self, name: str, arguments: dict[str, Any], context: Context[Any, Any] | None = None
     ) -> CallToolResult | InputRequiredResult:
         result = None
+        self.tools_running += 1
         try:
             result = await super().call_tool(name, arguments, context)
             return result
         except UnexpectedToolError as exc:
             raise UnexpectedToolError(_with_cause(str(exc), exc)) from exc.__cause__
         finally:  # also if the client canceled the call
+            self.tools_running -= 1
             self._record_tool_call(name, arguments, result)
 
     async def read_resource(
@@ -1100,6 +1108,8 @@ def _health_response(include_proxy_stats: bool = True) -> dict[str, Any]:
         "timestamp": datetime.now(UTC).isoformat(),
         "transport": TRANSPORT,
     }
+    if _calls_in_progress is not None:
+        result["calls_in_progress"] = _calls_in_progress.count
     if include_proxy_stats and _oauth_proxy is not None:
         result["oauth_proxy"] = _oauth_proxy.health_stats()
     return result
@@ -1289,11 +1299,27 @@ def _wrap_with_session_registry(app: Any) -> Any:
     )
 
 
+def _serve(app: Any) -> None:
+    """Serve the finished app over HTTP until the server is told to stop."""
+    global _calls_in_progress
+    import anyio
+    import uvicorn
+    from starlette.middleware.gzip import GZipMiddleware
+
+    from mcp_awareness.in_progress import CallsInProgress, Server
+
+    # Outermost, so that a call counts until its whole reply is sent.
+    calls = CallsInProgress(
+        GZipMiddleware(app, minimum_size=500), MOUNT_PATH, lambda: mcp.tools_running
+    )
+    _calls_in_progress = calls
+    anyio.run(Server(uvicorn.Config(calls, host=HOST, port=PORT), calls).serve)
+
+
 def _run() -> None:
     if STATELESS_HTTP:
         logger.info("Transport mode: stateless HTTP (no session tracking)")
     if TRANSPORT == "streamable-http" and MOUNT_PATH:
-        import uvicorn
         from starlette.types import ASGIApp as _ASGIApp
 
         from mcp_awareness.middleware import (
@@ -1322,19 +1348,8 @@ def _run() -> None:
         auth = _wrap_with_auth(app)
         app = _wrap_with_site(_wrap_with_oauth_proxy(auth), auth)
 
-        from starlette.middleware.gzip import GZipMiddleware
-
-        app = GZipMiddleware(app, minimum_size=500)
-
-        config = uvicorn.Config(app, host=HOST, port=PORT)
-        server = uvicorn.Server(config)
-
-        import anyio
-
-        anyio.run(server.serve)
+        _serve(app)
     elif TRANSPORT == "streamable-http":
-        import uvicorn
-
         from mcp_awareness.middleware import HealthMiddleware, McpRequestLogger
 
         inner_app = _streamable_http_app()
@@ -1357,16 +1372,7 @@ def _run() -> None:
         auth = _wrap_with_auth(health_app)
         health_app = _wrap_with_site(_wrap_with_oauth_proxy(auth), auth)
 
-        from starlette.middleware.gzip import GZipMiddleware
-
-        health_app = GZipMiddleware(health_app, minimum_size=500)
-
-        config = uvicorn.Config(health_app, host=HOST, port=PORT)
-        server = uvicorn.Server(config)
-
-        import anyio
-
-        anyio.run(server.serve)
+        _serve(health_app)
     else:
         mcp.run(transport=TRANSPORT)
 

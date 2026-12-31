@@ -24,6 +24,7 @@ services:
     build: .
     container_name: awareness-oauth
     restart: unless-stopped
+    stop_grace_period: 60s  # to finish the calls it has
     ports:
       - "127.0.0.1:8421:8421"
     environment:
