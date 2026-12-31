@@ -2050,7 +2050,10 @@ class PostgresStore:
             return self._agent_key(cur, owner_id, row["agent_id"], key_id) if row else None
 
     def _add_notice(self, cur: psycopg.Cursor[Any], owner_id: str, notice: Entry) -> None:
-        """Add an entry in the server's own name, in the caller's transaction."""
+        """Add an entry in the server's own name, in the caller's transaction.
+
+        If this fails, let the transaction fail too: its caller setting isn't put back then.
+        """
         with caller.acting_as(caller.SERVER):
             self._set_rls_context(cur, owner_id)
             self._insert_entry(cur, owner_id, notice)
