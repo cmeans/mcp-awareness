@@ -22,6 +22,7 @@ for a file and then saves an entry, so a call can be held open for as long as ne
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import signal
@@ -31,20 +32,26 @@ import sys
 import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 import httpx2
+import jwt
+import psycopg
 import pytest
 
 from mcp_awareness.in_progress import CallsInProgress
+from mcp_awareness.schema import now_utc
+from mcp_awareness.site import SESSION_COOKIE
 
 from .conftest import TEST_OWNER
 
 _SERVER = """
-import os, pathlib, sys
+import os, pathlib, sys, time
 import anyio
-from mcp_awareness import server, tools
+from mcp_awareness import rest, server, tools
+from mcp_awareness.postgres_store import PostgresStore
 
 @server.mcp.tool()
 async def slow_remember(description: str) -> str:
@@ -52,8 +59,18 @@ async def slow_remember(description: str) -> str:
         await anyio.sleep(0.02)
     return await tools.remember("test", ["slow"], description)
 
+rest.ROUTES["notes"]["POST"] = "slow_remember"
+add_agent = PostgresStore.add_agent
+
+def slow_add_agent(*args):
+    while not pathlib.Path(sys.argv[1]).exists():
+        time.sleep(0.02)
+    return add_agent(*args)
+
+PostgresStore.add_agent = slow_add_agent
 server.main()
 """
+_SECRET, _SITE = "s" * 40, "https://site.example.com"
 _LEGACY, _MODERN = "2025-11-25", "2026-07-28"
 
 
@@ -217,6 +234,80 @@ def test_a_write_is_counted_and_finishes_when_the_server_stops(
     server.process.wait(10)
     assert _saved(store) == 1
     assert "Traceback" not in server.log.read_text()
+
+
+@pytest.fixture
+def signed_in(store: Any, pg_dsn: str) -> Iterator[None]:
+    """A user, signed in on the site with the cookie that _call_site sends."""
+    store.create_user_if_not_exists(TEST_OWNER)
+    session = hashlib.sha256(b"t" * 43).hexdigest()
+    store.create_site_session(TEST_OWNER, session, now_utc() + timedelta(hours=1), None)
+    yield
+    with psycopg.connect(pg_dsn) as conn:
+        conn.execute("DELETE FROM site_sessions")
+        conn.execute("DELETE FROM agents")
+        conn.execute("DELETE FROM users WHERE id = %s", (TEST_OWNER,))
+
+
+def _call_rest(server: _Running) -> Any:
+    token = jwt.encode({"sub": TEST_OWNER, "exp": time.time() + 600}, _SECRET, "HS256")
+    return server.client.post(
+        "/api/v1/notes",
+        json={"description": "saved once"},
+        headers={"authorization": f"Bearer {token}"},
+    )
+
+
+def _call_site(server: _Running) -> Any:
+    return server.client.post(
+        "/site/agents",
+        json={"name": "saved-once", "kind": "ai-agent"},
+        headers={
+            "host": _SITE.removeprefix("https://"),
+            "origin": _SITE,
+            "cookie": f"{SESSION_COOKIE}={'t' * 43}",
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    ("call", "status", "saved"),
+    [
+        (_call_rest, 200, _saved),
+        (_call_site, 201, lambda store: len(store.get_agents(TEST_OWNER))),
+    ],
+)
+def test_calls_outside_mcp_finish_when_the_server_stops(
+    run: Callable[..., _Running],
+    store: Any,
+    signed_in: None,
+    call: Callable[[_Running], Any],
+    status: int,
+    saved: Callable[[Any], int],
+) -> None:
+    server = run(
+        AWARENESS_AUTH_REQUIRED="true",
+        AWARENESS_JWT_SECRET=_SECRET,
+        AWARENESS_REST_ENABLED="true",
+        AWARENESS_SITE_URL=_SITE,
+        AWARENESS_SITE_CLIENT_ID="client",
+        AWARENESS_SITE_CLIENT_SECRET="secret",
+        AWARENESS_OAUTH_ISSUER="https://signin.example.com",
+        AWARENESS_OAUTH_JWKS_URI="https://signin.example.com/keys",
+    )
+    reply = server.threads.submit(call, server)
+    _until(lambda: reply.done() or server.count() == 1, "the call is counted")
+    assert not reply.done(), reply.result().text
+
+    server.stop()
+    time.sleep(1)
+    assert server.process.poll() is None and not reply.done(), server.log.read_text()
+    assert saved(store) == 0
+
+    server.go.touch()
+    assert reply.result(10).status_code == status
+    server.process.wait(10)
+    assert saved(store) == 1
 
 
 @pytest.mark.parametrize("version", [_MODERN, _LEGACY])
