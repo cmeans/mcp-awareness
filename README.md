@@ -314,7 +314,7 @@ The server exposes 32 MCP tools. Clients that support MCP resources also get 6 r
 | `get_status` | Full status for a specific source including metrics and inventory. |
 | `get_knowledge` | Knowledge entries: patterns, context, preferences and notes, or any other type named in `entry_type` (such as `record`). Filter by source, tags, entry_type, since/until, created_after/created_before, learned_from. `hint` param re-ranks each page of results by semantic similarity (within the page, not across all results). |
 | `get_suppressions` | Active alert suppressions with expiry times and escalation settings. |
-| `get_stats` | Entry counts by type, list of sources, total count, registered schemas with their number of records, and call counts per tool (list and full separately) and per agent or app (`since` sets the start, default 30 days). Call before `get_knowledge` to decide whether to filter. |
+| `get_stats` | Entry counts by type, list of sources, total count, registered schemas with their number of records, and call counts and reply sizes (in characters) per tool (list and full counted separately) and per agent or app (`since` sets the start, default 30 days). Call before `get_knowledge` to decide whether to filter. |
 | `get_tags` | All tags in use with usage counts. Use to discover existing tags and prevent drift. |
 | `get_intentions` | Pending/active intentions, optionally filtered by state, source, or tags. |
 | `get_reads` | Read history for entries — who read what, when, from which platform. |
