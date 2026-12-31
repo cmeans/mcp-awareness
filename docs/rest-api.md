@@ -43,7 +43,7 @@ The most useful fields you can add:
 
 In an alert, `level` is `warning` or `critical`, and `alert_type` is `threshold`, `structural` or `baseline`.
 
-With `POST`, send a JSON object and the header `Content-Type: application/json`. With `GET`, put them in the address: `/alerts?source=nas&limit=5`.
+With `POST`, send a JSON object and the header `Content-Type: application/json`. With `GET`, put them in the address: `/alerts?source=nas&limit=5`. A `+` in a time has to be written as `%2B` there; a time ending in `Z` has none.
 
 Like the tool, `GET /briefing` also marks reminders that are due as delivered.
 
@@ -115,6 +115,6 @@ An automation then calls `rest_command.awareness_note` with `text`.
 | 413 | More than 4 MB |
 | 429 | Too many requests at once, or too many keys that don't work: wait, then try again |
 | 500 | Something broke on the server; its log says what |
-| 503 | The server can't do it right now: try again |
+| 503 | The server can't do it right now. Try again if `retryable` is true or missing. If it's false, the entry may have been saved: check first, or you could have it twice. A note with a `logical_key` can always be sent again |
 
 Some replies come from before the API and look different: those of the sign-in check are `{"error": "…"}`, and a wrong address can be plain text. Go by the status.

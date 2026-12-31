@@ -178,6 +178,10 @@ async def test_arguments_that_dont_fit(api: httpx2.AsyncClient) -> None:
     assert _code(reply, 400) == "invalid_parameter"
     message = reply.json()["error"]["message"]
     assert "tags: " in message and "description: Field required" in message
+    twice = await api.post(
+        "/api/v1/notes", json={"source": "s", "tags": [1, 1], "description": "d"}
+    )
+    assert twice.json()["error"]["message"].count("tags: ") == 1
     assert "remember" not in message and "pydantic" not in message
 
 
@@ -186,7 +190,9 @@ async def test_arguments_that_dont_fit(api: httpx2.AsyncClient) -> None:
     [
         ("notes", {"source": "a\0b"}),
         ("notes", {"tags": ["\ud800"]}),
-        ("notes", {"content": {"a\0": 1}}),
+        ("notes", {"content": "a\0"}),
+        ("status", {"metrics": {"a\0": 1}}),
+        ("status", {"metrics": '{"x": NaN}'}),
         ("status", {"metrics": {"x": [float("nan")]}}),
         ("status", {"metrics": {"x": float("inf")}}),
         ("context", {"expires_days": 999_999_999}),
@@ -223,10 +229,34 @@ async def test_the_database_is_down(
     def fail(*_: Any, **__: Any) -> None:
         raise psycopg.OperationalError("the connection is closed")
 
-    monkeypatch.setattr(server_mod.store, "upsert_status", fail)
-    reply = await api.post("/api/v1/status", json={"source": "s", "tags": [], "metrics": {}})
-    assert _code(reply, 503) == "unavailable"
-    assert reply.json()["error"]["retryable"] is True
+    for method in ("upsert_status", "add", "upsert_by_logical_key", "get_active_alerts"):
+        monkeypatch.setattr(server_mod.store, method, fail)
+    about = {"source": "s", "tags": []}
+    note = {**about, "description": "d"}
+    # Whether sending it again can't save it twice.
+    for address, body, retryable in (
+        ("status", {**about, "metrics": {}}, True),
+        ("notes", {**note, "logical_key": "k"}, True),
+        ("notes", note, False),
+        ("context", note, False),
+        ("reminders", {**about, "goal": "g"}, False),
+    ):
+        reply = await api.post(f"/api/v1/{address}", json=body)
+        assert _code(reply, 503) == "unavailable"
+        assert reply.json()["error"]["retryable"] is retryable, address
+    reply = await api.get("/api/v1/alerts")
+    assert (_code(reply, 503), reply.json()["error"]["retryable"]) == ("unavailable", True)
+
+
+async def test_odd_text_in_structured_content(api: httpx2.AsyncClient) -> None:
+    """Such as a program's output. It's saved as JSON text, over MCP too."""
+    body = {"source": "s", "tags": [], "description": "d", "content": {"log": "a\0b\ud800"}}
+    reply = await api.post(
+        "/api/v1/notes",
+        content=json.dumps(body),
+        headers={"Content-Type": "application/json"},
+    )
+    assert reply.status_code == 200, reply.text
 
 
 async def test_a_crash(
