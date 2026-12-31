@@ -200,7 +200,8 @@ CREATE TABLE IF NOT EXISTS tool_calls (
     tool      TEXT NOT NULL,
     mode      TEXT,
     timestamp TIMESTAMPTZ NOT NULL DEFAULT now(),
-    platform  TEXT
+    platform  TEXT,
+    reply_characters INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_tool_calls_owner_timestamp
     ON tool_calls(owner_id, timestamp);

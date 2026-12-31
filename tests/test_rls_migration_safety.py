@@ -683,3 +683,22 @@ class TestOneTimeCodesMigration:
                 ]
 
         assert shape(migration_test_dsn) == shape(pg_dsn)
+
+
+def test_reply_sizes_migration(migration_test_dsn: str) -> None:
+    """The release before can record calls with the column there, and without it again."""
+    dsn = migration_test_dsn
+    _upgrade_to(dsn, "t5o6p7q8r9s0")
+    old = "INSERT INTO tool_calls (owner_id, tool, mode, platform) VALUES ('a', 't', NULL, NULL)"
+    with psycopg.connect(dsn) as conn:
+        conn.execute(old)
+    _upgrade_to(dsn, "u6p7q8r9s0t1")
+    with psycopg.connect(dsn) as conn:
+        conn.execute(old)
+        conn.execute("UPDATE tool_calls SET reply_characters = 5 WHERE id = 2")
+        sizes = conn.execute("SELECT reply_characters FROM tool_calls ORDER BY id").fetchall()
+        assert sizes == [(None,), (5,)]
+    command.downgrade(_alembic_config_for(dsn), "t5o6p7q8r9s0")
+    with psycopg.connect(dsn) as conn:
+        conn.execute(old)
+        assert conn.execute("SELECT count(*) FROM tool_calls").fetchone() == (3,)

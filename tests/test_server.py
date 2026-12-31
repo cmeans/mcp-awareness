@@ -31,6 +31,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, ClassVar
 
+import anyio
 import psycopg
 import psycopg_pool
 import pytest
@@ -1921,8 +1922,8 @@ class TestGetStatsTool:
     async def test_get_stats_counts_tool_calls(self) -> None:
         """tool_calls counts the last 30 days by default, list and full separately (#473)."""
         _store().log_tool_call(TEST_OWNER, "get_knowledge", "list")
-        _store().log_tool_call(TEST_OWNER, "get_knowledge", "full", "poller")
-        _store().log_tool_call(TEST_OWNER, "get_stats", None, "poller")
+        _store().log_tool_call(TEST_OWNER, "get_knowledge", "full", "poller", 1200)
+        _store().log_tool_call(TEST_OWNER, "get_stats", None, "poller", 34)
         _store().log_tool_call("stats-other-owner", "get_tags", None, "someone else's")
         try:
             data = json.loads(await server_mod.get_stats())
@@ -1931,12 +1932,12 @@ class TestGetStatsTool:
         since = datetime.fromisoformat(data["tool_calls"]["since"])
         assert abs((now_utc() - since).days - 30) <= 1
         assert data["tool_calls"]["tools"] == {
-            "get_knowledge": {"list": 1, "full": 1, "other": 0},
-            "get_stats": {"list": 0, "full": 0, "other": 1},
+            "get_knowledge": {"list": 1, "full": 1, "other": 0, "reply_characters": 1200},
+            "get_stats": {"list": 0, "full": 0, "other": 1, "reply_characters": 34},
         }
         assert data["tool_calls"]["callers"] == [
-            {"caller": "poller", "calls": 2},
-            {"caller": None, "calls": 1},
+            {"caller": "poller", "calls": 2, "reply_characters": 1234},
+            {"caller": None, "calls": 1},  # no size recorded
         ]
 
     @pytest.mark.anyio
@@ -2155,9 +2156,13 @@ class TestToolCallLogging:
         return m
 
     @staticmethod
-    def _counts(owner_id: str = TEST_OWNER) -> dict[str, dict[str, int]]:
+    def _counts(owner_id: str = TEST_OWNER, sizes: bool = False) -> dict[str, dict[str, int]]:
         server_mod._tool_call_pool.submit(lambda: None).result(timeout=10)
-        return _store().get_tool_call_counts(owner_id, now_utc() - timedelta(days=1))
+        counts = _store().get_tool_call_counts(owner_id, now_utc() - timedelta(days=1))
+        for tool in counts.values():
+            if not sizes:
+                tool.pop("reply_characters", None)
+        return counts
 
     def test_server_counts_calls(self) -> None:
         assert isinstance(server_mod.mcp, server_mod._AwarenessMCP)
@@ -2201,9 +2206,33 @@ class TestToolCallLogging:
         await m.call_tool("plain", {})
         self._counts()  # waits until the calls are written
         assert _store().get_caller_counts(TEST_OWNER, now_utc() - timedelta(days=1)) == [
-            {"caller": "poller", "calls": 2},
-            {"caller": None, "calls": 1},
+            {"caller": "poller", "calls": 2, "reply_characters": len("plain" + "listed")},
+            {"caller": None, "calls": 1, "reply_characters": len("plain")},
         ]
+
+    @pytest.mark.anyio
+    async def test_a_call_that_fails_is_recorded_without_a_size(self) -> None:
+        m = self._server()
+
+        @m.tool()
+        async def broken() -> str:
+            raise RuntimeError("no")
+
+        @m.tool()
+        async def slow() -> str:
+            await anyio.sleep(60)
+            return "too late"
+
+        with pytest.raises(ToolError):
+            await m.call_tool("broken", {})
+        with anyio.move_on_after(0.1):  # as when a client cancels
+            await m.call_tool("slow", {})
+        await m.call_tool("plain", {})
+        assert self._counts(sizes=True) == {
+            "broken": {"list": 0, "full": 0, "other": 1},
+            "slow": {"list": 0, "full": 0, "other": 1},
+            "plain": {"list": 0, "full": 0, "other": 1, "reply_characters": len("plain")},
+        }
 
     @pytest.mark.anyio
     async def test_unknown_tool_is_not_recorded(self) -> None:
