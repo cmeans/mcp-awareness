@@ -203,20 +203,24 @@ async def test_what_an_agent_changed(
     await _add(browser, "other")
     with store._pool.connection() as conn:
         conn.execute("DELETE FROM entry_events")
-        for op, name, basis, days, times in (
-            ("create", "dev-website", "key", 0, 3),
-            ("update", "dev-website", "key", 29, 2),
-            ("update", "dev-website", "key", 3, 2),  # the same two again: counted once
-            ("delete", "dev-website", "key", 1, 1),
-            ("restore", "dev-website", "key", 1, 1),  # not shown
-            ("delete", "dev-website", "key", 31, 1),  # too long ago
-            ("delete", "dev-website", "oauth-client", 1, 1),  # an app with the same name
+        # The letter starts the entries' ids: a row that shouldn't count has its own, or
+        # counting it by mistake would change nothing.
+        for letter, op, name, basis, days, times in (
+            ("a", "create", "dev-website", "key", 0, 3),
+            ("a", "update", "dev-website", "key", 29, 2),
+            ("a", "update", "dev-website", "key", 29, 2),  # the same two again: counted once
+            ("a", "delete", "dev-website", "key", 2, 1),
+            ("a", "restore", "dev-website", "key", 1, 1),
+            ("a", "delete", "dev-website", "key", 1, 1),  # the same one again: counted once
+            ("b", "restore", "dev-website", "key", 1, 1),  # not shown
+            ("c", "delete", "dev-website", "key", 31, 1),  # too long ago
+            ("d", "delete", "dev-website", "oauth-client", 1, 1),  # an app with the same name
         ):
             conn.execute(
                 "INSERT INTO entry_events (owner_id, entry_id, op, caller, timestamp)"
-                " SELECT %s, 'e' || n, %s, jsonb_build_object('id', %s::text, 'basis', %s::text),"
+                " SELECT %s, %s || n, %s, jsonb_build_object('id', %s::text, 'basis', %s::text),"
                 " now() - make_interval(days => %s) FROM generate_series(1, %s) n",
-                (TEST_OWNER, op, name, basis, days, times),
+                (TEST_OWNER, letter, op, name, basis, days, times),
             )
         # Somebody else's agent with the same name.
         conn.execute(
