@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-31
+
+### Highlights
+- **You can manage your agents and their keys on the site,** which is off by default. Add an agent, make its key with a code from your authenticator app, cancel a key, or turn an agent off.
+- **You can see how much each agent changes.** The site shows how many entries each one added, changed and deleted in the last 30 days.
+- **Scripts, Home Assistant and phone shortcuts can use Awareness** through a small REST API. It's off until you turn it on, and it may still change during the beta.
+- **`get_stats` shows how large the replies are,** for each tool and each agent.
+- **Upgrading changes the database.** Run `mcp-awareness-migrate`; the Docker image does it for you.
+
 ### Added
 - `get_stats` also shows how large the replies were, in characters (`reply_characters`), for each tool and for each agent or app. It counts from this version on, and leaves out calls that failed, so an average per call is too low for the first 30 days. Run `mcp-awareness-migrate` when upgrading. ([#627](https://github.com/cmeans/mcp-awareness/pull/627))
 - On the site, which is off by default, people can add their agents, make and cancel their keys, turn an agent off, and see how many entries each one added, changed and deleted in the last 30 days. Making a key takes a code from their authenticator app. In a checkout, run `python scripts/fetch-page.py` to get the new page. ([#623](https://github.com/cmeans/mcp-awareness/pull/623), [#628](https://github.com/cmeans/mcp-awareness/pull/628), [#632](https://github.com/cmeans/mcp-awareness/pull/632))
@@ -814,7 +823,8 @@ Initial implementation.
 - **Dockerfile** for container deployment
 - Design docs: core spec and collation layer
 
-[Unreleased]: https://github.com/cmeans/mcp-awareness/compare/v0.21.0...HEAD
+[Unreleased]: https://github.com/cmeans/mcp-awareness/compare/v0.22.0...HEAD
+[0.22.0]: https://github.com/cmeans/mcp-awareness/compare/v0.21.0...v0.22.0
 [0.21.0]: https://github.com/cmeans/mcp-awareness/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/cmeans/mcp-awareness/compare/v0.19.1...v0.20.0
 [0.19.1]: https://github.com/cmeans/mcp-awareness/compare/v0.19.0...v0.19.1
