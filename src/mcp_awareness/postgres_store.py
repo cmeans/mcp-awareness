@@ -96,6 +96,11 @@ def _schema_lock_key(schema_logical_key: str) -> int:
     return int(hashlib.sha256(f"schema:{schema_logical_key}".encode()).hexdigest(), 16) % (2**63)
 
 
+def _reply_size(row: dict[str, Any]) -> dict[str, int]:
+    size = row["reply_characters"]
+    return {} if size is None else {"reply_characters": size}
+
+
 class PostgresStore:
     def __init__(
         self,
@@ -1124,6 +1129,7 @@ class PostgresStore:
         tool: str,
         mode: str | None,
         platform: str | None = None,
+        reply_characters: int | None = None,
     ) -> None:
         """Record one tool call. Fire-and-forget — failures are silent.
 
@@ -1133,14 +1139,16 @@ class PostgresStore:
         try:
             with self._pool.connection(timeout=1) as conn, conn.transaction(), conn.cursor() as cur:
                 self._set_rls_context(cur, owner_id)
-                cur.execute(_load_sql("log_tool_call"), (owner_id, tool, mode, platform))
+                values = (owner_id, tool, mode, platform, reply_characters)
+                cur.execute(_load_sql("log_tool_call"), values)
         except Exception:
             logger.debug("log_tool_call failed", exc_info=True)
 
     def get_tool_call_counts(self, owner_id: str, since: datetime) -> dict[str, dict[str, int]]:
         """Count an owner's tool calls since a time, per tool: list, full and other.
 
-        ``other`` counts calls to tools that have no ``mode`` parameter.
+        ``other`` counts calls to tools that have no ``mode`` parameter. ``reply_characters``
+        is the size of all the replies, left out if none was recorded.
         """
         with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             self._set_rls_context(cur, owner_id)
@@ -1150,6 +1158,7 @@ class PostgresStore:
                     "list": row["list_calls"],
                     "full": row["full_calls"],
                     "other": row["other_calls"],
+                    **_reply_size(row),
                 }
                 for row in cur.fetchall()
             }
@@ -1157,12 +1166,16 @@ class PostgresStore:
     def get_caller_counts(self, owner_id: str, since: datetime) -> list[dict[str, Any]]:
         """Count an owner's tool calls since a time, per caller, most first.
 
-        ``caller`` is None for calls whose caller isn't known.
+        ``caller`` is None for calls whose caller isn't known. ``reply_characters`` is as in
+        get_tool_call_counts.
         """
         with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             self._set_rls_context(cur, owner_id)
             cur.execute(_load_sql("get_caller_counts"), (owner_id, since))
-            return cur.fetchall()
+            return [
+                {"caller": row["caller"], "calls": row["calls"], **_reply_size(row)}
+                for row in cur.fetchall()
+            ]
 
     def log_action(
         self,

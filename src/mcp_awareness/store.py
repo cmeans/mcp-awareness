@@ -281,6 +281,7 @@ class Store(Protocol):
         tool: str,
         mode: str | None,
         platform: str | None = None,
+        reply_characters: int | None = None,
     ) -> None:
         """Record one tool call. Fire-and-forget — failures are silent."""
         ...
