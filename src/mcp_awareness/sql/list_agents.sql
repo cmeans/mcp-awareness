@@ -14,6 +14,7 @@ SELECT a.id, a.name, a.kind, a.created, a.disabled,
                                  ELSE 'working' END,
                    'created', k.created,
                    'expires', k.expires,
+                   'canceled', k.revoked,
                    'last_used', k.last_used
                ) ORDER BY k.created DESC, k.id
            ) FILTER (WHERE k.id IS NOT NULL),

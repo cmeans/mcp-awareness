@@ -89,11 +89,14 @@ async def test_an_agent_and_its_key(
     (listed,) = await _list(browser)
     assert (listed["id"], listed["kind"], listed["disabled"]) == (agent, "ai-agent", None)
     (shown,) = listed["keys"]
-    assert set(shown) == {"id", "state", "created", "expires", "last_used"}
-    assert (shown["id"], shown["state"]) == (key.split("_")[1], "working")
+    assert set(shown) == {"id", "state", "created", "expires", "canceled", "last_used"}
+    assert (shown["id"], shown["state"], shown["canceled"]) == (key.split("_")[1], "working", None)
 
-    for _ in range(2):  # twice is fine
+    times = set()
+    for _ in range(2):  # twice is fine, and keeps the first time
         assert await _post(browser, f"keys/{shown['id']}/cancel") == (204, None)
+        times.add((await _list(browser))[0]["keys"][0]["canceled"])
+    assert len(times) == 1 and None not in times
     assert store.get_key_owner(key_hash(key)) is None
     assert (await _list(browser))[0]["keys"][0]["state"] == "canceled"
 
