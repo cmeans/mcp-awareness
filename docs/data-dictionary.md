@@ -287,7 +287,7 @@ RLS: enabled and forced, with `owner_isolation` and `owner_insert` policies on `
 
 ## Table: `agents`
 
-One row per agent, script or service a user registered with `mcp-awareness-agent add`. Rows are disabled, not deleted, so a name always means the same agent; only `mcp-awareness-user delete` removes them, with the user. `export` includes them.
+One row per agent, script or service a user registered with `mcp-awareness-agent add` or on the site. Rows are disabled, not deleted, so a name always means the same agent; only `mcp-awareness-user delete` removes them, with the user. `export` includes them.
 
 | Column | Type | Nullable | Description |
 |--------|------|----------|-------------|
@@ -310,7 +310,7 @@ RLS: enabled and forced, with `owner_isolation` and `owner_insert` policies on `
 
 ## Table: `agent_keys`
 
-One row per named key made with `mcp-awareness-token create`. Only a hash of the key is stored. A key is accepted only while its row is neither revoked nor expired and its agent isn't disabled. `mcp-awareness-user export` and `delete` include a user's rows.
+One row per named key made with `mcp-awareness-token create` or on the site. Only a hash of the key is stored. A key is accepted only while its row is neither revoked nor expired and its agent isn't disabled. `mcp-awareness-user export` and `delete` include a user's rows.
 
 | Column | Type | Nullable | Description |
 |--------|------|----------|-------------|

@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- The server side of the site can also list a person's agents, add one, and make or cancel their keys. Making a key takes a code from the person's authenticator app. The page for it is still being built. ([#623](https://github.com/cmeans/mcp-awareness/pull/623))
+
+### Fixed
+- If `AWARENESS_MOUNT_PATH` ends in `/`, the addresses that the server gives to apps that sign in with OAuth no longer have `//` in them. ([#623](https://github.com/cmeans/mcp-awareness/pull/623))
+
 ### Maintenance
 - The maintainer's deploy script is gone; an Ansible playbook in a private repository replaces it. Database changes must now also work with the release before. ([#621](https://github.com/cmeans/mcp-awareness/pull/621))
 

@@ -184,7 +184,7 @@ class WellKnownMiddleware:
     ) -> None:
         self.app = app
         self.oauth_issuer = oauth_issuer.rstrip("/")
-        self.mount_path = mount_path
+        mount_path = self.mount_path = mount_path.rstrip("/")
         # Static resource URL if public_url is configured
         self._static_resource_url = (
             f"{public_url.rstrip('/')}{mount_path}/mcp" if public_url else ""

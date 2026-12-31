@@ -906,7 +906,7 @@ class TestServerWiring:
         orig_public = server_mod.PUBLIC_URL
         orig_mount = server_mod.MOUNT_PATH
         server_mod.PUBLIC_URL = "https://staging.mcpawareness.com"
-        server_mod.MOUNT_PATH = "/secret"
+        server_mod.MOUNT_PATH = "/secret/"
         try:
             result = server_mod._build_resource_metadata_url()
             assert (

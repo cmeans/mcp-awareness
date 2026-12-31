@@ -212,7 +212,7 @@ async def test_sign_in_and_out(
     assert sent["code_challenge"] == base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
 
     me = await browser.get("/site/me")
-    assert me.json() == {"name": "Pat"}
+    assert me.json() == {"name": "Pat", "agents": True}
     assert me.headers["cache-control"] == "no-store"
     assert "frame-ancestors 'none'" in me.headers["content-security-policy"]
     assert me.headers["referrer-policy"] == "same-origin"
@@ -664,7 +664,7 @@ async def test_the_name_shown(browser: httpx2.AsyncClient, provider: Provider, p
     for column, expected in (("display_name", "pat@example.com"), ("email", TEST_OWNER)):
         with psycopg.connect(pg_dsn) as conn:
             conn.execute(f"UPDATE users SET {column} = NULL WHERE id = %s", (TEST_OWNER,))
-        assert (await browser.get("/site/me")).json() == {"name": expected}
+        assert (await browser.get("/site/me")).json() == {"name": expected, "agents": True}
 
 
 async def test_a_session_ends(browser: httpx2.AsyncClient, provider: Provider, pg_dsn: str) -> None:

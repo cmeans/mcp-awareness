@@ -49,6 +49,7 @@ from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Re
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from . import approvals, caller
+from .agent_keys import AGENT_NAME, MAX_AGENTS
 from .codes import LOCKED_FOR, MAX_WRONG, Codes, Refused
 from .failed_keys import address_group
 from .helpers import safe_url_for_log
@@ -85,6 +86,16 @@ _TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 _ADDRESS = re.compile(r"(https|http)://([a-z0-9-]+(?:\.[a-z0-9-]+)*)(?::([0-9]{1,5}))?")
 # A path on the site: not another address (``//host``, ``/\host``), nor a sign-in path.
 _RETURN_PATH = re.compile(r"/(?!/|site/)[!-\[\]-~]{0,500}")
+
+_AGENT_PATH = re.compile(r"/site/agents/([0-9a-f-]{36})/(keys|disable|enable)")
+_KEY_PATH = re.compile(r"/site/keys/([0-9a-f]{12})/cancel")
+_AGENT_KINDS = ("ai-agent", "script", "service")
+_KEY_DAYS = (30, 90, 365)
+_AGENT_REFUSALS = {
+    "agent_off": "This agent is turned off. Turn it on first.",
+    "name_taken": "You already have an agent with that name.",
+    "too_many_agents": f"You can't have more than {MAX_AGENTS} agents.",
+}
 
 _REQUEST_PATH = re.compile(r"/site/requests/([0-9A-Za-z-]{1,64})(?:/(approve|decline))?")
 # How an answer given here is recorded (the page shows it as "You, on this site").
@@ -255,6 +266,7 @@ class SiteMiddleware:
         jwks_uri: str = "",
         ip_headers: list[str] | None = None,
         codes_key: str = "",
+        mcp_url: str = "",
     ) -> None:
         self.app = app
         self._url = check_url(url)
@@ -294,6 +306,12 @@ class SiteMiddleware:
             "decline": ("POST", self._decline),
         }
         self._routes["/site/requests"] = ("GET", self._requests)
+        self._mcp_url = mcp_url or None
+        self._agent_routes = {
+            "keys": ("POST", self._make_key),
+            "disable": ("POST", self._disable_agent),
+            "enable": ("POST", self._enable_agent),
+        }
         self._codes: Codes | None = None
         if codes_key:
             # Authenticator apps show the address, so two servers' codes aren't mixed up.
@@ -326,6 +344,14 @@ class SiteMiddleware:
         if one := _REQUEST_PATH.fullmatch(request.url.path):
             request.state.request_id = one[1]
             route = self._request_routes[one[2]]
+        elif one := _AGENT_PATH.fullmatch(request.url.path):
+            request.state.agent_id = one[1]
+            route = self._agent_routes[one[2]]
+        elif one := _KEY_PATH.fullmatch(request.url.path):
+            request.state.key_id = one[1]
+            route = ("POST", self._cancel_key)
+        elif request.url.path == "/site/agents":
+            route = ("POST", self._add_agent) if request.method == "POST" else ("GET", self._agents)
         in_page = request.url.path in self._page
         if in_page and (route is None or request.url.path == "/"):
             route = ("GET", self._show_page)
@@ -629,7 +655,7 @@ class SiteMiddleware:
             return _error(503, "unavailable", "Can't check who is signed in; try again shortly")
         if user is None:
             return _signed_out()
-        shown: dict[str, Any] = {"name": _name(user)}
+        shown: dict[str, Any] = {"name": _name(user), "agents": True}
         if self._codes:
             try:
                 state = await self._run(
@@ -705,15 +731,12 @@ class SiteMiddleware:
                 self._store.change_codes,
                 user["owner_id"],
                 lambda row: change(row, *typed, now),
+                self._notice(tell) if tell else None,
             )
         except _Unavailable:
             return _cant_now()
         if isinstance(result, Refused):
             return await self._refuse(result, user, now)
-        if tell:
-            # The answer can hold codes that are shown only once, so it's sent regardless.
-            with contextlib.suppress(_Unavailable):
-                await self._run(self._database_threads, self._tell, user["owner_id"], tell)
         return JSONResponse(result)
 
     async def _refuse(self, refused: Refused, user: dict[str, Any], now: datetime) -> Response:
@@ -822,10 +845,127 @@ class SiteMiddleware:
             return _cant_now()
         return _not_found() if row is None else _not_waiting(row)
 
-    def _tell(self, owner_id: str, what: str) -> None:
-        """Put a notice in the user's next briefing, in case it wasn't them."""
+    # ------------------------------------------------------------------
+    # Agents and their keys
+    # ------------------------------------------------------------------
+
+    async def _agents(self, request: Request) -> Response:
+        """The user's agents and their keys, and the address that agents connect to."""
+        try:
+            user = await self._user(request)
+            if user is None:
+                return _signed_out()
+            rows = await self._run(self._database_threads, self._store.get_agents, user["owner_id"])
+        except _Unavailable:
+            return _cant_now()
+        entries = [_shown_agent(row) for row in rows]
+        return JSONResponse({"entries": entries, "mcp_url": self._mcp_url})
+
+    async def _add_agent(self, request: Request) -> Response:
+        """Register an agent. That takes no code: without a key it can't do anything."""
+        try:
+            user = await self._user(request)
+            if user is None:
+                return _signed_out()
+            typed = await _typed(request)
+            if typed is None:
+                return _cut_off()
+            name, kind = typed.get("name"), typed.get("kind")
+            if not isinstance(name, str) or not AGENT_NAME.fullmatch(name):
+                return _error(
+                    400,
+                    "bad_name",
+                    "A name has 1 to 64 lowercase letters, digits, '.', '_' or '-', and starts"
+                    " with a letter or digit.",
+                )
+            if kind not in _AGENT_KINDS:
+                return _error(400, "bad_request", f"kind must be one of {', '.join(_AGENT_KINDS)}")
+            refused, agent = await self._run(
+                self._database_threads, self._store.add_agent, user["owner_id"], name, kind
+            )
+        except _Unavailable:
+            return _cant_now()
+        if refused is not None:
+            return _error(409, refused.code, _AGENT_REFUSALS[refused.code])
+        return JSONResponse(_shown_agent(agent), status_code=201)
+
+    async def _disable_agent(self, request: Request) -> Response:
+        """Turn an agent off. No code: stopping something has to be quick."""
+        return await self._stop(request, self._store.disable_agent, request.state.agent_id, "agent")
+
+    async def _cancel_key(self, request: Request) -> Response:
+        """Cancel a key for good. No code either."""
+        return await self._stop(request, self._store.cancel_agent_key, request.state.key_id, "key")
+
+    async def _stop(
+        self, request: Request, stop: Callable[..., Any], which: str, what: str
+    ) -> Response:
+        try:
+            user = await self._user(request)
+            if user is None:
+                return _signed_out()
+            row = await self._run(self._database_threads, stop, user["owner_id"], which)
+        except _Unavailable:
+            return _cant_now()
+        if row is None:
+            return _not_found(what)
+        return JSONResponse(_shown_agent(row) if what == "agent" else _shown_key(row))
+
+    async def _enable_agent(self, request: Request) -> Response:
+        """Turn an agent on again, if the code is right: its keys then work again."""
+        return await self._with_code(request, self._store.enable_agent)
+
+    async def _make_key(self, request: Request) -> Response:
+        """Make a key for an agent, if the code is right, and show it this one time."""
+        return await self._with_code(request, self._store.make_agent_key, makes_key=True)
+
+    async def _with_code(
+        self, request: Request, work: Callable[..., Any], makes_key: bool = False
+    ) -> Response:
+        try:
+            user = await self._user(request)
+            if user is None:
+                return _signed_out()
+            if self._codes is None:
+                return _refusal(Refused("codes_not_set_up"))
+            typed = await _typed(request)
+            if typed is None:
+                return _cut_off()
+            days = typed.get("days")
+            # Not "in" alone: True == 1 and 30.0 == 30.
+            if makes_key and (type(days) is not int or days not in _KEY_DAYS):
+                return _error(400, "bad_request", "days must be 30, 90 or 365")
+            what = (
+                "A key for the agent {!r} was made"
+                if makes_key
+                else "The agent {!r} was turned on again, so its keys work again"
+            )
+            codes, code, now = self._codes, _code_in(typed), now_utc()
+            refused, row, *key = await self._run(
+                self._database_threads,
+                work,
+                user["owner_id"],
+                request.state.agent_id,
+                *((days,) if makes_key else ()),
+                lambda row: codes.check(row, code, now),
+                lambda name: self._notice(what.format(name)),
+            )
+        except _Unavailable:
+            return _cant_now()
+        if refused is not None:
+            if refused.code == "not_found":
+                return _not_found("agent")
+            if refused.code == "agent_off":
+                return _error(409, refused.code, _AGENT_REFUSALS[refused.code])
+            return await self._refuse(refused, user, now)
+        if makes_key:
+            return JSONResponse({"key": key[0], "entry": _shown_key(row)}, status_code=201)
+        return JSONResponse(_shown_agent(row))
+
+    def _notice(self, what: str) -> Entry:
+        """What the user's next briefing says about this, in case it wasn't them."""
         now = now_utc()
-        notice = Entry(
+        return Entry(
             id=make_id(),
             type=EntryType.INTENTION,
             source="awareness-server",
@@ -842,8 +982,10 @@ class SiteMiddleware:
                 "learned_from": "awareness-server",
             },
         )
+
+    def _tell(self, owner_id: str, what: str) -> None:
         with caller.acting_as(caller.SERVER):
-            self._store.add(owner_id, notice)
+            self._store.add(owner_id, self._notice(what))
 
 
 def _as_the_user(work: Callable[..., T], *args: Any) -> T:
@@ -852,8 +994,8 @@ def _as_the_user(work: Callable[..., T], *args: Any) -> T:
         return work(*args)
 
 
-async def _typed_code(request: Request) -> str | None:
-    """The code in a JSON body; "" if there's none, None if the body didn't arrive whole."""
+async def _typed(request: Request) -> dict[str, Any] | None:
+    """What a JSON body holds; {} if it isn't an object, None if it didn't arrive whole."""
     try:
         body = await asyncio.wait_for(_read_body(request), _BODY_SECONDS)
     except (ClientDisconnect, TimeoutError):
@@ -861,9 +1003,19 @@ async def _typed_code(request: Request) -> str | None:
     try:
         data = json.loads(body)
     except (ValueError, RecursionError):
-        return ""
-    code = data.get("code") if isinstance(data, dict) else None
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _code_in(typed: dict[str, Any]) -> str:
+    code = typed.get("code")
     return code if isinstance(code, str) else ""
+
+
+async def _typed_code(request: Request) -> str | None:
+    """The code in a JSON body; "" if there's none, None if the body didn't arrive whole."""
+    typed = await _typed(request)
+    return None if typed is None else _code_in(typed)
 
 
 async def _read_body(request: Request) -> bytes:
@@ -888,8 +1040,17 @@ def _cant_now() -> Response:
     return _error(503, "unavailable", "Can't answer right now; it may still have gone through")
 
 
-def _not_found() -> Response:
-    return _error(404, "not_found", "There's no such request.")
+def _shown_agent(row: dict[str, Any]) -> dict[str, Any]:
+    off = row["disabled"]
+    return {**row, "created": to_iso(row["created"]), "disabled": to_iso(off) if off else None}
+
+
+def _shown_key(row: dict[str, Any]) -> dict[str, Any]:
+    return {field: value for field, value in row.items() if field != "agent"}
+
+
+def _not_found(what: str = "request") -> Response:
+    return _error(404, "not_found", f"There's no such {what}.")
 
 
 def _not_waiting(row: dict[str, Any]) -> Response:

@@ -22,7 +22,6 @@ import argparse
 import getpass
 import json
 import os
-import re
 import shlex
 import sys
 import uuid
@@ -90,7 +89,6 @@ def secret_main() -> None:
 
 
 _AGENT_KINDS = ("human", "ai-agent", "service", "script")
-_AGENT_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 
 
 def _jwt_settings() -> tuple[str, str]:
@@ -134,7 +132,9 @@ def _run(args: argparse.Namespace) -> None:
 
 def _require_agent_name(name: str) -> None:
     """Exit with an error if this can't be an agent's name."""
-    if not _AGENT_NAME.fullmatch(name):
+    from .agent_keys import AGENT_NAME
+
+    if not AGENT_NAME.fullmatch(name):
         print(
             "Error: an agent's name must be 1-64 lowercase letters, digits, '.', '_' or '-', "
             "starting with a letter or digit",
