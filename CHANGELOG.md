@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - `get_stats` also shows how large the replies were, in characters (`reply_characters`), for each tool and for each agent or app. It counts from this version on, and leaves out calls that failed, so an average per call is too low for the first 30 days. Run `mcp-awareness-migrate` when upgrading. ([#627](https://github.com/cmeans/mcp-awareness/pull/627))
-- The server side of the site can also list a person's agents, add one, and make or cancel their keys. Making a key takes a code from the person's authenticator app. The page for it is still being built. ([#623](https://github.com/cmeans/mcp-awareness/pull/623))
+- The server side of the site can also list a person's agents, add one, and make or cancel their keys, and show what each agent changed in the last 30 days. Making a key takes a code from the person's authenticator app. The page for it is still being built. ([#623](https://github.com/cmeans/mcp-awareness/pull/623), [#628](https://github.com/cmeans/mcp-awareness/pull/628))
 
 ### Fixed
 - If `AWARENESS_MOUNT_PATH` ends in `/`, the addresses that the server gives to apps that sign in with OAuth no longer have `//` in them. ([#623](https://github.com/cmeans/mcp-awareness/pull/623))
