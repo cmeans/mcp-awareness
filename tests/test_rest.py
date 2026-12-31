@@ -19,11 +19,13 @@
 from __future__ import annotations
 
 import json
+import random
 from collections.abc import AsyncIterator, Callable
 from datetime import timedelta
 from typing import Any
 
 import httpx2
+import psycopg
 import pytest
 from starlette.responses import PlainTextResponse
 
@@ -118,7 +120,11 @@ async def test_every_call(api: httpx2.AsyncClient, store: PostgresStore) -> None
 
     listed = (await api.get("/api/v1/alerts", params={"source": "nas", "limit": 5})).json()
     assert [entry["data"]["message"] for entry in listed["entries"]] == ["Disk is 91% full"]
-    assert (await api.get("/api/v1/briefing")).json()["attention_needed"] is True
+    due = {**about, "goal": "Change the filter", "deliver_at": "2026-01-15T09:00:00-06:00"}
+    assert (await api.post("/api/v1/reminders", json=due)).status_code == 200
+    briefing = (await api.get("/api/v1/briefing")).json()
+    assert briefing["attention_needed"] is True
+    assert [one["goal"] for one in briefing["fired_intentions"]] == ["Change the filter"]
 
     resolved = {**about, **alert, "message": "Fine again", "resolved": True}
     assert (await api.post("/api/v1/alerts", json=resolved)).json()["action"] == "resolved"
@@ -127,7 +133,7 @@ async def test_every_call(api: httpx2.AsyncClient, store: PostgresStore) -> None
     # Counted like an agent's calls.
     server_mod._tool_call_pool.submit(lambda: None).result(timeout=10)
     counts = store.get_caller_counts(TEST_OWNER, now_utc() - timedelta(days=1))
-    assert [(row["caller"], row["calls"]) for row in counts] == [("backup-job", 9)]
+    assert [(row["caller"], row["calls"]) for row in counts] == [("backup-job", 10)]
 
 
 async def test_what_is_refused(api: httpx2.AsyncClient, store: PostgresStore) -> None:
@@ -154,15 +160,73 @@ async def test_what_is_refused(api: httpx2.AsyncClient, store: PostgresStore) ->
     assert store.get_knowledge(TEST_OWNER, source="s") == []
 
 
+async def test_a_tools_own_error(api: httpx2.AsyncClient, store: PostgresStore) -> None:
+    """It arrives as the tool wrote it, with a fitting status."""
+    reply = await api.get("/api/v1/alerts?since=yesterday")
+    assert _code(reply, 400) == "invalid_parameter"
+    assert reply.json()["error"]["param"] == "since"
+    about = {"source": "s", "tags": [], "description": "d", "logical_key": "taken"}
+    intention = _notice("x")
+    intention.type, intention.logical_key, intention.source = EntryType.INTENTION, "taken", "s"
+    store.add(TEST_OWNER, intention)
+    clash = await api.post("/api/v1/notes", json=about)
+    assert _code(clash, 409) == "type_mismatch"
+
+
+async def test_arguments_that_dont_fit(api: httpx2.AsyncClient) -> None:
+    reply = await api.post("/api/v1/notes", json={"source": "s", "tags": "nas"})
+    assert _code(reply, 400) == "invalid_parameter"
+    message = reply.json()["error"]["message"]
+    assert "tags: " in message and "description: Field required" in message
+    assert "remember" not in message and "pydantic" not in message
+
+
 @pytest.mark.parametrize(
-    ("code", "status"),
-    [("not_found", 404), ("type_mismatch", 409), ("unavailable", 503), ("validation_error", 400)],
+    ("address", "change"),
+    [
+        ("notes", {"source": "a\0b"}),
+        ("notes", {"tags": ["\ud800"]}),
+        ("notes", {"content": {"a\0": 1}}),
+        ("status", {"metrics": {"x": [float("nan")]}}),
+        ("status", {"metrics": {"x": float("inf")}}),
+        ("context", {"expires_days": 999_999_999}),
+        ("notes", {"logical_key": random.Random(1).randbytes(20_000).hex()}),
+    ],
 )
-def test_a_tools_own_error(code: str, status: int) -> None:
-    """It keeps its details and gets a fitting status."""
-    text = json.dumps({"status": "error", "error": {"code": code, "param": "x"}})
-    reply = rest._tool_error(text)
-    assert (reply.status_code, reply.body) == (status, text.encode())
+async def test_what_cannot_be_saved(
+    api: httpx2.AsyncClient, address: str, change: dict[str, Any]
+) -> None:
+    body = {"source": "s", "tags": [], **change}
+    body |= {"metrics": {}} if address == "status" and "metrics" not in change else {}
+    body |= {"description": "d"} if address != "status" else {}
+    reply = await api.post(
+        f"/api/v1/{address}",
+        content=json.dumps(body),
+        headers={"Content-Type": "application/json"},
+    )
+    assert _code(reply, 400) == "invalid_parameter"
+
+
+async def test_odd_queries(api: httpx2.AsyncClient) -> None:
+    for query in ("limit=5&limit=6", "source=%00", "offset=99999999999999999999", "x" * 9000):
+        reply = await api.get(
+            f"/api/v1/alerts?{query}=" if "=" not in query else f"/api/v1/alerts?{query}"
+        )
+        assert _code(reply, 400) == "invalid_parameter"
+        assert len(reply.text) < 600
+    assert _code(await api.get("/api/v1/briefing%0a"), 404) == "not_found"
+
+
+async def test_the_database_is_down(
+    api: httpx2.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(*_: Any, **__: Any) -> None:
+        raise psycopg.OperationalError("the connection is closed")
+
+    monkeypatch.setattr(server_mod.store, "upsert_status", fail)
+    reply = await api.post("/api/v1/status", json={"source": "s", "tags": [], "metrics": {}})
+    assert _code(reply, 503) == "unavailable"
+    assert reply.json()["error"]["retryable"] is True
 
 
 async def test_a_crash(

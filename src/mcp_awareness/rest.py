@@ -26,11 +26,14 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+import psycopg
 from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
 from mcp.types import CallToolResult
+from pydantic import ValidationError
 from starlette.requests import ClientDisconnect, Request
 from starlette.responses import Response
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -53,12 +56,9 @@ ROUTES = {
 }
 
 # A tool's error code: the HTTP status. Any other code is a 400.
-_STATUS = {
-    "not_found": 404,
-    "conflict": 409,
-    "type_mismatch": 409,
-    "unavailable": 503,
-}
+_STATUS = {"type_mismatch": 409}
+# What the database or a date can't hold, such as a limit with 20 digits.
+_TOO_LARGE = (psycopg.DataError, psycopg.errors.ProgramLimitExceeded, OverflowError)
 
 CallTool = Callable[[str, dict[str, Any]], Awaitable[Any]]
 
@@ -85,7 +85,7 @@ class RestMiddleware:
         await response(scope, receive, send)
 
     async def _respond(self, request: Request) -> Response:
-        methods = ROUTES.get(request.url.path.removeprefix(PREFIX))
+        methods = ROUTES.get(request.scope["path"].removeprefix(PREFIX))
         if methods is None:
             return _error(404, "not_found", "There's no such address.")
         tool = methods.get(request.method)
@@ -96,6 +96,8 @@ class RestMiddleware:
             return response
         if request.method == "GET":
             arguments: dict[str, Any] = dict(request.query_params)
+            if len(arguments) < len(request.query_params.multi_items()):
+                return _error(400, "invalid_parameter", "Send each field only once.")
         else:
             # A web page on another site can't send this type without asking first.
             kind = request.headers.get("content-type", "").partition(";")[0].strip().lower()
@@ -118,8 +120,10 @@ class RestMiddleware:
             return _error(
                 400,
                 "invalid_parameter",
-                f"Unknown: {', '.join(unknown)}. Known: {', '.join(sorted(known))}.",
+                f"Unknown: {', '.join(unknown)[:200]}. Known: {', '.join(sorted(known))}.",
             )
+        if problem := _cannot_be_saved(arguments):
+            return _error(400, "invalid_parameter", problem)
         if "learned_from" in known:  # the tool's own default is a conversation
             arguments.setdefault("learned_from", "rest-api")
         return await self._run(tool, arguments)
@@ -128,10 +132,15 @@ class RestMiddleware:
         try:
             result = await self._call_tool(tool, arguments)
         except UnexpectedToolError as exc:
+            if isinstance(exc.__cause__, _TOO_LARGE):
+                return _error(400, "invalid_parameter", "A number or a text is too large to save.")
+            if isinstance(exc.__cause__, psycopg.OperationalError):
+                logger.warning("REST: %s couldn't use the database", tool, exc_info=exc.__cause__)
+                return _error(503, "unavailable", "The database can't be used right now.")
             logger.error("REST: %s failed", tool, exc_info=exc.__cause__)
             return _error(500, "internal_error", "Something went wrong here; the log says what.")
         except ToolError as exc:
-            return _tool_error(str(exc))
+            return _tool_error(exc)
         assert isinstance(result, CallToolResult)
         return _json(200, "".join(getattr(part, "text", "") for part in result.content))
 
@@ -155,10 +164,29 @@ def _error(status: int, code: str, message: str) -> Response:
     return _json(status, to_reply({"status": "error", "error": error}))
 
 
-def _tool_error(text: str) -> Response:
-    """The reply for a tool's own error, which is JSON unless the arguments didn't fit."""
-    try:
-        code = json.loads(text)["error"]["code"]
-    except (ValueError, TypeError, KeyError):
-        return _error(400, "invalid_parameter", text)
-    return _json(_STATUS.get(code, 400), text)
+def _cannot_be_saved(arguments: dict[str, Any]) -> str | None:
+    """Why the database couldn't hold these arguments, if it couldn't."""
+    waiting: list[Any] = [arguments]
+    while waiting:
+        value = waiting.pop()
+        if isinstance(value, dict):
+            waiting += [*value, *value.values()]
+        elif isinstance(value, list):
+            waiting += value
+        elif isinstance(value, float) and not math.isfinite(value):
+            return "Numbers can't be NaN or infinite."
+        elif isinstance(value, str) and any(
+            char == "\0" or "\ud800" <= char <= "\udfff" for char in value
+        ):
+            return "Text can't have a NUL character or half of a surrogate pair."
+    return None
+
+
+def _tool_error(exc: ToolError) -> Response:
+    """The reply for a tool's own error, or for arguments that don't fit the tool."""
+    cause = exc.__cause__
+    if isinstance(cause, ValidationError):
+        problems = dict.fromkeys(f"{p['loc'][0]}: {p['msg']}" for p in cause.errors() if p["loc"])
+        return _error(400, "invalid_parameter", "; ".join(problems) + ".")
+    text = str(cause)
+    return _json(_STATUS.get(json.loads(text)["error"]["code"], 400), text)
