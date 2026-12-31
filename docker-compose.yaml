@@ -8,6 +8,8 @@ services:
     pull_policy: always
     container_name: mcp-awareness
     restart: unless-stopped
+    # Time to finish the calls it has when it's stopped. Docker's default is 10 seconds.
+    stop_grace_period: 60s
     ports:
       # Host port is parameterized so operators can run an alternate-port
       # stack (e.g., a restore-drill instance on :8421) without editing

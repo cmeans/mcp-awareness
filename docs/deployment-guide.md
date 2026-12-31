@@ -371,7 +371,8 @@ The server answers two unauthenticated health endpoints. With `AWARENESS_MOUNT_P
   "components": {"database": "ok", "embeddings": "failing"},
   "uptime_sec": 3600.2,
   "timestamp": "2026-12-21T12:00:00+00:00",
-  "transport": "streamable-http"
+  "transport": "streamable-http",
+  "calls_in_progress": 0
 }
 ```
 
@@ -381,9 +382,15 @@ The server answers two unauthenticated health endpoints. With `AWARENESS_MOUNT_P
 
 Both checks run at the same time, and `/health` waits at most 2 seconds for them: a check that takes longer counts as failing, so a hung database can't hang the endpoint. A check still running is reused by the next request rather than started again, the database result is reused for 1 second and the embedding provider's for 30 seconds, so polling `/health` often adds no load. When a result is older than that, the next request starts a new check but answers with the last result while it runs, for up to twice as long (2 and 60 seconds), so a provider that is slow but working doesn't show as `failing`. The first check after a start, and a result older than that, wait for the check. A check still running after 20 seconds (such as a query stuck on a connection the database dropped) is given up on, and the next request starts a fresh one, so `/health` recovers as soon as the database is back; only one check given up on is left running at a time.
 
-The reply has `status`, `components`, the server's `uptime_sec`, the current `timestamp` and the `transport` (`streamable-http`). Each component is only `ok`, `failing` or `disabled`: never error text, host names, model names or versions. The server log says when a check starts failing (a WARNING naming the component and the kind of error, or that it took too long) and when it works again (INFO), once per outage, not per request; a check given up on as stuck gets its own WARNING. When the OAuth proxy is on (`AWARENESS_OAUTH_PROXY`), the reply also has an `oauth_proxy` block with its counts of requests, completed sign-ins, rate limits and bans, except at `/<your-secret>/health` with sign-in on (`AWARENESS_AUTH_REQUIRED=true`): that path needed a token before, so it shows the counts only to a request with a valid token (it checks the token only, never the user, and for at most 2 seconds). Without one, or with one it doesn't accept, it answers the same way without the counts (never 401).
+The reply has `status`, `components`, the server's `uptime_sec`, the current `timestamp`, the `transport` (`streamable-http`) and `calls_in_progress` (see [Stopping and updating the server](#stopping-and-updating-the-server)). Each component is only `ok`, `failing` or `disabled`: never error text, host names, model names or versions. The server log says when a check starts failing (a WARNING naming the component and the kind of error, or that it took too long) and when it works again (INFO), once per outage, not per request; a check given up on as stuck gets its own WARNING. When the OAuth proxy is on (`AWARENESS_OAUTH_PROXY`), the reply also has an `oauth_proxy` block with its counts of requests, completed sign-ins, rate limits and bans, except at `/<your-secret>/health` with sign-in on (`AWARENESS_AUTH_REQUIRED=true`): that path needed a token before, so it shows the counts only to a request with a valid token (it checks the token only, never the user, and for at most 2 seconds). Without one, or with one it doesn't accept, it answers the same way without the counts (never 401).
 
 Use `/livez`, not `/health`, for anything that restarts the server: a database outage makes `/health` fail, and restarting the server wouldn't fix the database. The Compose files' healthchecks call `/livez`.
+
+### Stopping and updating the server
+
+When the server is told to stop (`docker compose up -d` with a new image, `docker compose stop`, `systemctl restart`), it takes no new connections, finishes the calls it has and then exits. The streams that clients keep open to hear about changes are ended, so they don't hold it up. The server sets no time limit of its own: Docker or systemd ends it if a call takes too long, after 60 seconds with the Compose files here and 90 seconds with systemd's default.
+
+`calls_in_progress` in `/health` is how many requests the server is working on, each from its arrival until its reply is sent. Health checks and listening streams aren't counted. With two servers behind a load balancer, stop sending requests to one, wait until its count is 0, then update it. The count is in the `503` reply too. If `/health` doesn't answer in time, treat the server as busy: a call that is writing to the database can hold up other replies until it's done.
 
 ## Security considerations
 

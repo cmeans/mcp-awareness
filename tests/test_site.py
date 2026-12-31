@@ -775,4 +775,4 @@ async def test_the_server_runs_with_the_site_in_front(
     monkeypatch.setattr(server_mod.mcp, "streamable_http_app", lambda **_: MagicMock())
     with patch("uvicorn.Config") as config, patch("anyio.run"):
         server_mod._run()
-    assert isinstance(config.call_args.args[0].app, site_mod.SiteMiddleware)
+    assert isinstance(config.call_args.args[0].app.app, site_mod.SiteMiddleware)

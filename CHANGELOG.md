@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `/health` says how many calls the server is working on (`calls_in_progress`), so a deploy can wait for them before it stops a server. Streams that clients keep open to hear about changes aren't counted. [The guide](https://github.com/cmeans/mcp-awareness/blob/main/docs/deployment-guide.md#stopping-and-updating-the-server) says how to use it. ([#636](https://github.com/cmeans/mcp-awareness/pull/636))
+
+### Fixed
+- Stopping or restarting the server no longer cuts off calls from clients that use the older MCP versions (before 2026-07-28), and an open listening stream no longer holds up the stop. The Compose files give the server 60 seconds to finish instead of Docker's 10; if you have your own copy, add `stop_grace_period: 60s` to it. ([#636](https://github.com/cmeans/mcp-awareness/pull/636))
+
 ## [0.22.0] - 2026-12-31
 
 ### Highlights

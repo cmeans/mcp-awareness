@@ -51,6 +51,7 @@ def _no_server_health_writes(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(server_mod._health_pool, "submit", lambda *args: None)
     monkeypatch.setattr(server_mod, "_health", {})
+    monkeypatch.setattr(server_mod, "_calls_in_progress", None)
     monkeypatch.setattr(server_mod, "_health_checked", {})
     monkeypatch.setattr(server_mod, "_health_status_due", 0.0)
     monkeypatch.setattr(server_mod, "_index_failing", set())
