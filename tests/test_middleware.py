@@ -36,6 +36,7 @@ from mcp_awareness.middleware import (
     HealthMiddleware,
     McpRequestLogger,
     SecretPathMiddleware,
+    WellKnownMiddleware,
 )
 
 
@@ -1448,3 +1449,11 @@ class TestMcpRequestLogger:
         scope: dict[str, Any] = {"type": "lifespan"}
         await mw(scope, lambda: {}, lambda m: None)  # type: ignore[arg-type, return-value]
         assert called
+
+
+@pytest.mark.parametrize("public_url", ["", "https://a.example.com/"])
+def test_a_mount_path_that_ends_in_a_slash(public_url: str) -> None:
+    """The server's address in the OAuth metadata has no double slash."""
+    app = WellKnownMiddleware(_dummy_app, "https://idp.example.com", public_url, "/secret/")
+    scope = {"type": "http", "scheme": "https", "headers": [(b"host", b"a.example.com")]}
+    assert app._resource_url(scope) == "https://a.example.com/secret/mcp"

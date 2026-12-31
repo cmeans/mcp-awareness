@@ -256,7 +256,7 @@ async def test_setting_up(
     for what in ("setup", "confirm", "backup"):
         assert (await _post(browser, what)).json()["error"]["code"] == "signed_out"
     await _sign_in(browser, provider)
-    me = {"name": "Pat", "codes_set_up": False, "approvals_locked_until": None}
+    me = {"name": "Pat", "agents": True, "codes_set_up": False, "approvals_locked_until": None}
     assert (await browser.get("/site/me")).json() == me
     reply = await _post(browser, "backup", "123456")
     assert (reply.status_code, reply.json()["error"]["code"]) == (409, "codes_not_set_up")

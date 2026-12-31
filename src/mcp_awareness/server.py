@@ -1135,7 +1135,7 @@ def _build_resource_metadata_url() -> str:
     falls back to a relative path for local/development use.
     """
     suffix = "/.well-known/oauth-protected-resource"
-    path = f"{MOUNT_PATH}{suffix}" if MOUNT_PATH else suffix
+    path = f"{MOUNT_PATH.rstrip('/')}{suffix}"
     if PUBLIC_URL:
         return f"{PUBLIC_URL.rstrip('/')}{path}"
     return path
@@ -1230,6 +1230,7 @@ def _wrap_with_site(app: Any, auth: Any) -> Any:
         jwks_uri=OAUTH_JWKS_URI,
         ip_headers=OAUTH_PROXY_IP_HEADERS,
         codes_key=SITE_CODES_KEY,
+        mcp_url=f"{PUBLIC_URL.rstrip('/')}{MOUNT_PATH.rstrip('/')}/mcp" if PUBLIC_URL else "",
     )
 
 
