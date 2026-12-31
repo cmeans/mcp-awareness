@@ -3,9 +3,9 @@
 
 Awareness accepts three kinds of credentials, which can be used together:
 
-- **Named keys** — one for each agent, script or service, made with the CLI. Each can be revoked on its own
+- **Named keys** — one for each agent, script or service, made [on the site](#agents-and-their-keys) or with the CLI. Each can be revoked on its own
 - **Self-signed JWT** — unnamed tokens made with the CLI, which can't be revoked. Use a named key instead where you can
-- **OAuth 2.1** — external provider (WorkOS, Auth0, Cloudflare Access, Keycloak) for interactive clients like Claude Desktop and Claude Code
+- **OAuth 2.1** — external provider (WorkOS, Auth0, Cloudflare Access, Keycloak) for people, and for apps that sign in as them, like Claude Desktop
 
 Single-user deployments behind a Cloudflare tunnel + WAF don't need either — secret path auth is sufficient. Enable authentication when you need multi-user isolation.
 
@@ -17,7 +17,7 @@ Single-user deployments behind a Cloudflare tunnel + WAF don't need either — s
 |------|----------|-------|
 | CLI only | Scripts, edge providers, single admin | Generate secret + named keys via CLI |
 | OAuth only | Interactive AI clients, multi-user | Configure external provider |
-| Both (recommended) | Full deployment | OAuth for users, named keys for automation |
+| Both (recommended) | Full deployment | OAuth for people and their chat apps, a named key for each agent and script |
 
 With sign-in on, the server starts only if `AWARENESS_JWT_SECRET` or `AWARENESS_OAUTH_ISSUER` is set, even if you use only named keys.
 
@@ -50,25 +50,25 @@ AWARENESS_DEFAULT_OWNER=                  # fallback owner for stdio/unauthentic
 - OAuth Client ID: from your provider
 - OAuth Client Secret: from your provider
 
-**Claude Code** — with pre-configured OAuth credentials:
+**Claude Code** — with a named key for each agent, so that Awareness knows which one did what. Make the key [on the site](#agents-and-their-keys), or with the commands (add the user first, if you haven't yet):
+```bash
+mcp-awareness-user add alice
+mcp-awareness-agent add dev-website --user alice
+key=$(mcp-awareness-token create --user alice --agent dev-website) &&
+  claude mcp add --transport http \
+    --header "Authorization: Bearer $key" \
+    awareness https://your-host/mcp
+```
+
+That writes the key into Claude Code's settings file. If you run several agents on one computer, or want the key in your computer's password store instead, use [`mcp-awareness-key`](#mcp-awareness-key).
+
+**Claude Code** — by signing in as you, with an OAuth client from your provider. That's simpler, but agents that share a sign-in look like one:
 ```bash
 claude mcp add --transport http \
   --client-id <client-id> \
   --client-secret <client-secret> \
   awareness https://your-host/mcp
 ```
-
-**Claude Code** — with a named key. Add the user first, if you haven't yet:
-```bash
-mcp-awareness-user add alice
-mcp-awareness-agent add claude-code --user alice
-key=$(mcp-awareness-token create --user alice --agent claude-code) &&
-  claude mcp add --transport http \
-    --header "Authorization: Bearer $key" \
-    awareness https://your-host/mcp
-```
-
-That writes the key into Claude Code's settings file. To keep it in your computer's password store instead, or to give each of your agents its own key, use [`mcp-awareness-key`](#mcp-awareness-key).
 
 ## Environment variables reference
 
@@ -268,7 +268,7 @@ Other OIDC-compliant providers (Auth0, Cloudflare Access, Keycloak, AWS Cognito)
 
 ## The site (being built)
 
-People will approve what can't be undone on a site of their own, not in a chat. There, they sign in, set up their codes, and see and answer what agents asked for. So far the only thing to approve is a test that changes nothing, so leave the site off unless you want to try it.
+People manage their agents and keys on a site of their own. It's also where they'll approve what can't be undone, instead of in a chat: they sign in, set up their codes, and see and answer what agents asked for. So far the only thing to approve is a test that changes nothing.
 
 The page itself is built by [awareness-canvas](https://github.com/cmeans/awareness-canvas) and comes with the Docker image. In a checkout, run `python scripts/fetch-page.py`, then restart the server: it gets the release named in `scripts/page.json` and checks its SHA-256. Run it again after each update: it does nothing if the page is current. Without it, the site only says who is signed in.
 
@@ -300,7 +300,7 @@ People will approve with a six-digit code from an authenticator app, or one of t
 
 ### Agents and their keys
 
-The server can already list a person's agents and make keys for them on the site; the page for it is being built. Until then, use [the commands](#mcp-awareness-agent).
+On the site, choose **Agents and their keys** to add an agent, make or cancel its keys, and turn it off. [The commands](#mcp-awareness-agent) do the same for whoever runs the server.
 
 - **Making a key takes a code**, and so does turning an agent on again. The key lasts 30, 90 or 365 days and is shown once.
 - **Canceling a key or turning an agent off takes no code**, so that it's quick.

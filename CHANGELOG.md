@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - `get_stats` also shows how large the replies were, in characters (`reply_characters`), for each tool and for each agent or app. It counts from this version on, and leaves out calls that failed, so an average per call is too low for the first 30 days. Run `mcp-awareness-migrate` when upgrading. ([#627](https://github.com/cmeans/mcp-awareness/pull/627))
-- The server side of the site can also list a person's agents, add one, and make or cancel their keys, and show what each agent changed in the last 30 days. Making a key takes a code from the person's authenticator app. The page for it is still being built. ([#623](https://github.com/cmeans/mcp-awareness/pull/623), [#628](https://github.com/cmeans/mcp-awareness/pull/628))
+- On the site, people can add their agents, make and cancel their keys, turn an agent off, and see what each one changed in the last 30 days. Making a key takes a code from their authenticator app. In a checkout, run `python scripts/fetch-page.py` to get the new page. ([#623](https://github.com/cmeans/mcp-awareness/pull/623), [#628](https://github.com/cmeans/mcp-awareness/pull/628), [#PRNUM](https://github.com/cmeans/mcp-awareness/pull/PRNUM))
 - Scripts, Home Assistant and phone shortcuts can use Awareness without MCP, through a small REST API that sends and gets plain JSON. It's off by default: set `AWARENESS_REST_ENABLED=true`. It can still change until the beta ends. [The guide](https://github.com/cmeans/mcp-awareness/blob/main/docs/rest-api.md) has examples. ([#629](https://github.com/cmeans/mcp-awareness/pull/629))
 
 ### Fixed
