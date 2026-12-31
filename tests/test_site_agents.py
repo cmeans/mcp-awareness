@@ -17,7 +17,10 @@
 
 from __future__ import annotations
 
+import threading
+import time
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -229,6 +232,26 @@ async def test_too_many_agents(
     for name, code in (("another", "too_many_agents"), ("dev-website", "name_taken")):
         status, reply = await _post(browser, "agents", name=name, kind="script")
         assert (status, reply["error"]["code"]) == (409, code)
+
+
+def test_two_agents_at_once(store: PostgresStore, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The second waits until the first is saved, then finds there's no room."""
+    monkeypatch.setattr(postgres_store, "MAX_AGENTS", 1)
+    added, listed = threading.Event(), store._agents
+
+    def slow(*args: Any) -> list[dict[str, Any]]:
+        if not added.is_set():  # the first is added, but not saved yet
+            added.set()
+            time.sleep(1)
+        return listed(*args)
+
+    monkeypatch.setattr(store, "_agents", slow)
+    with ThreadPoolExecutor(1) as pool:
+        first = pool.submit(store.add_agent, TEST_OWNER, "first", "script")
+        assert added.wait(10)
+        refused, _ = store.add_agent(TEST_OWNER, "second", "script")
+        assert first.result(10)[0] is None
+    assert refused is not None and refused.code == "too_many_agents"
 
 
 async def test_without_codes(

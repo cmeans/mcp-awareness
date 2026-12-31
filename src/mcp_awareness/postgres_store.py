@@ -1964,8 +1964,11 @@ class PostgresStore:
         self, owner_id: str, name: str, kind: str
     ) -> tuple[Refused | None, dict[str, Any] | None]:
         """Register an agent: (why not, the agent as in get_agents)."""
+        lock = int(hashlib.sha256(f"agents:{owner_id}".encode()).hexdigest(), 16) % 2**63
         with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             self._set_rls_context(cur, owner_id)
+            # One at a time, so that two at once can't both be the last that fits.
+            cur.execute("SELECT pg_advisory_xact_lock(%s)", (lock,))
             agent_id = str(uuid.uuid4())
             values = (agent_id, owner_id, name, kind, owner_id, MAX_AGENTS)
             cur.execute(_load_sql("insert_agent"), values)
