@@ -110,7 +110,7 @@ async def test_no_process_is_left_running(monkeypatch, stop):
 @pytest.mark.skipif(sys.platform != "linux", reason="other systems may not enforce the limit")
 async def test_a_check_that_needs_too_much_memory_is_ended(monkeypatch):
     # The check runs at low priority: on a busy computer, the usual time limit ends it first.
-    monkeypatch.setattr(bounded_check, "_TIME_LIMIT_S", 120)
+    monkeypatch.setattr(bounded_check, "_TIME_LIMIT_S", 300)
     levels = 17  # 2**17 errors
     defs = {f"d{i}": {"allOf": [{"$ref": f"#/$defs/d{i + 1}"}] * 2} for i in range(levels)}
     defs[f"d{levels}"] = {"type": "string"}

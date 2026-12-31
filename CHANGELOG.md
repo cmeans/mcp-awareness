@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - If `AWARENESS_MOUNT_PATH` ends in `/`, the addresses that the server gives to apps that sign in with OAuth no longer have `//` in them. ([#623](https://github.com/cmeans/mcp-awareness/pull/623))
 
 ### Maintenance
+- The test of the memory limit for schema checks no longer fails on a busy computer. ([#631](https://github.com/cmeans/mcp-awareness/pull/631))
 - The maintainer's deploy script is gone; an Ansible playbook in a private repository replaces it. Database changes must now also work with the release before. ([#621](https://github.com/cmeans/mcp-awareness/pull/621))
 
 ## [0.21.0] - 2026-12-30
