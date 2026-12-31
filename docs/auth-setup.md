@@ -306,7 +306,7 @@ The server can already list a person's agents and make keys for them on the site
 - **Canceling a key or turning an agent off takes no code**, so that it's quick.
 - **The user is told** in their next briefing when a key is made or an agent is turned on again. That notice is saved together with the key, so there's never one without the other.
 - **The site adds at most 100 agents** for each person.
-- **For each agent, the list shows** how many entries it added, changed and deleted in the last 30 days with its own keys.
+- **For each agent, the list shows** how many entries it added, changed and deleted in the last 30 days with its own keys. An entry counts once, however often it changed. Status reports and restored entries aren't counted, nor is anything from before the server was upgraded to 0.20.0.
 - Set `AWARENESS_PUBLIC_URL` so that the page can show the address that agents connect to.
 
 ## User provisioning

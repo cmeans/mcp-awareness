@@ -206,6 +206,7 @@ async def test_what_an_agent_changed(
         for op, name, basis, days, times in (
             ("create", "dev-website", "key", 0, 3),
             ("update", "dev-website", "key", 29, 2),
+            ("update", "dev-website", "key", 3, 2),  # the same two again: counted once
             ("delete", "dev-website", "key", 1, 1),
             ("restore", "dev-website", "key", 1, 1),  # not shown
             ("delete", "dev-website", "key", 31, 1),  # too long ago
@@ -213,10 +214,15 @@ async def test_what_an_agent_changed(
         ):
             conn.execute(
                 "INSERT INTO entry_events (owner_id, entry_id, op, caller, timestamp)"
-                " SELECT %s, 'e', %s, jsonb_build_object('id', %s::text, 'basis', %s::text),"
-                " now() - make_interval(days => %s) FROM generate_series(1, %s)",
+                " SELECT %s, 'e' || n, %s, jsonb_build_object('id', %s::text, 'basis', %s::text),"
+                " now() - make_interval(days => %s) FROM generate_series(1, %s) n",
                 (TEST_OWNER, op, name, basis, days, times),
             )
+        # Somebody else's agent with the same name.
+        conn.execute(
+            "INSERT INTO entry_events (owner_id, entry_id, op, caller) VALUES"
+            " ('someone-else', 'x', 'delete', '{\"id\": \"dev-website\", \"basis\": \"key\"}')"
+        )
     try:
         assert [entry["changes"] for entry in await _list(browser)] == [
             {"added": 3, "changed": 2, "deleted": 1},
