@@ -36,6 +36,7 @@ Every PR that changes functionality must include:
     ```
 - **QA Approved label** — PRs cannot be merged without the `QA Approved` label. A CI check (`qa-gate.yml`) enforces this. After completing the QA checklist, add the label to unblock merge. CI already runs pytest, ruff, and mypy — the QA section is for manual verification only.
 - **Data dictionary** — update `docs/data-dictionary.md` if schema changed
+- **Migrations work with the release before** — deploys change the database while the previous release still serves, so its code has to work with the new layout. Add new things in one release, and remove or rename old ones in a later one, once no running version uses them ("expand and contract"). To check a migration, run the previous release's tests with it
 
 ## CHANGELOG format
 
