@@ -259,7 +259,7 @@ https://yourdomain.com/<your-secret>/mcp
 }
 ```
 
-> **Multi-user?** If you've enabled OAuth authentication, Claude Desktop and Claude Code can authenticate via your OAuth provider. See [Auth Setup Guide](auth-setup.md#client-configuration) for configuration with OAuth Client ID/Secret.
+> **Multi-user?** If you've turned on sign-in, Claude Desktop can sign in through your OAuth provider. Give each Claude Code agent a key of its own instead, so that Awareness knows which one did what. See the [Auth Setup Guide](auth-setup.md#3-connect-your-client).
 
 ### Step 8: Set up agent instructions
 

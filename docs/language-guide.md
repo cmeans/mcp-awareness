@@ -112,7 +112,7 @@ from the [IBM Granite](https://www.ibm.com/granite) family
 because it is open-weight, enterprise-licensed, produces 768-dim
 vectors that fit our schema, and runs well on modest hardware.
 If you're using the default configuration, you're using this model;
-see the [embedding provider docs](deployment-guide.md#embedding-provider)
+see the [embedding settings](../README.md#embedding-optional)
 for alternatives.
 
 ### Natively trained (12 languages)

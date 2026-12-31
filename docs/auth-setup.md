@@ -50,24 +50,24 @@ AWARENESS_DEFAULT_OWNER=                  # fallback owner for stdio/unauthentic
 - OAuth Client ID: from your provider
 - OAuth Client Secret: from your provider
 
-**Claude Code** — with a named key for each agent, so that Awareness knows which one did what. Make the key [on the site](#agents-and-their-keys), or with the commands (add the user first, if you haven't yet):
-```bash
-mcp-awareness-user add alice
-mcp-awareness-agent add dev-website --user alice
-key=$(mcp-awareness-token create --user alice --agent dev-website) &&
-  claude mcp add --transport http \
-    --header "Authorization: Bearer $key" \
-    awareness https://your-host/mcp
-```
+**Claude Code** — with a named key for each agent, so that Awareness knows which one did what:
 
-That writes the key into Claude Code's settings file. If you run several agents on one computer, or want the key in your computer's password store instead, use [`mcp-awareness-key`](#mcp-awareness-key).
+1. Make a key [on the site](#agents-and-their-keys), or with these commands on the server. Leave out the first if the user exists already.
+   ```bash
+   mcp-awareness-user add alice
+   mcp-awareness-agent add dev-website --user alice
+   mcp-awareness-token create --user alice --agent dev-website
+   ```
+2. In the folder where the agent works, add Awareness to Claude Code with that key:
+   ```bash
+   claude mcp add --transport http awareness https://your-host/mcp --header "Authorization: Bearer <key>"
+   ```
 
-**Claude Code** — by signing in as you, with an OAuth client from your provider. That's simpler, but agents that share a sign-in look like one:
+That applies to this folder only, and writes the key into Claude Code's settings file. To keep keys in your computer's password store instead, or if several agents work in the same folder, use [`mcp-awareness-key`](#mcp-awareness-key).
+
+**Claude Code** — by signing in as you, with an OAuth client from your provider. Agents that share a sign-in look like one. It asks for the client secret:
 ```bash
-claude mcp add --transport http \
-  --client-id <client-id> \
-  --client-secret <client-secret> \
-  awareness https://your-host/mcp
+claude mcp add --transport http --client-id <client-id> --client-secret awareness https://your-host/mcp
 ```
 
 ## Environment variables reference
@@ -266,7 +266,7 @@ Requires `AWARENESS_DATABASE_URL` environment variable.
 
 Other OIDC-compliant providers (Auth0, Cloudflare Access, Keycloak, AWS Cognito) work the same way: set `AWARENESS_OAUTH_ISSUER` to your provider's issuer URL. If yours doesn't say whether emails are verified, see [Resolution order](#resolution-order).
 
-## The site (being built)
+## The site
 
 People manage their agents and keys on a site of their own. It's also where they'll approve what can't be undone, instead of in a chat: they sign in, set up their codes, and see and answer what agents asked for. So far the only thing to approve is a test that changes nothing.
 
@@ -278,7 +278,7 @@ It needs an address that nothing else uses, OAuth sign-in as set up above, and a
 AWARENESS_SITE_URL=https://my.example.com
 AWARENESS_SITE_CLIENT_ID=client_...
 AWARENESS_SITE_CLIENT_SECRET=...
-AWARENESS_SITE_CODES_KEY=...    # see "Codes for approving" below
+AWARENESS_SITE_CODES_KEY=...    # see "Codes" below
 ```
 
 - **The two addresses are separate.** The site's address answers only the site's own paths, and never the MCP endpoint. Your proxy has to pass on the original `Host` header.
@@ -288,9 +288,9 @@ AWARENESS_SITE_CODES_KEY=...    # see "Codes for approving" below
 - **You're the same user there as in your chat apps**: the site finds users as described under [Resolution order](#resolution-order). If you changed `AWARENESS_OAUTH_USER_CLAIM`, the provider has to put that claim in ID tokens too. The provider also has to use the same issuer, and the same user ID (`sub`), for both applications.
 - **Signing out** ends the site's sign-in, not the one at your provider.
 
-### Codes for approving
+### Codes
 
-People will approve with a six-digit code from an authenticator app, or one of ten backup codes. To let them set that up, also set `AWARENESS_SITE_CODES_KEY` to a secret of its own (`mcp-awareness-secret` makes one). Keep a copy outside the server and apart from the database's backups. If it's lost or changed, nobody's codes work until you put it back, or run `mcp-awareness-user reset-codes` for each user and they set up new ones.
+People make keys and approve requests with a six-digit code from an authenticator app, or one of ten backup codes. To let them set that up, also set `AWARENESS_SITE_CODES_KEY` to a secret of its own (`mcp-awareness-secret` makes one). Keep a copy outside the server and apart from the database's backups. If it's lost or changed, nobody's codes work until you put it back, or run `mcp-awareness-user reset-codes` for each user and they set up new ones.
 
 - **Setting up needs a sign-in from the last 10 minutes.** The site asks your provider to check again who it is (`prompt=login`, `max_age=0`), and goes by the time that the ID token gives (`auth_time`). If the provider leaves that out, the site can't tell: it logs that, and accepts the sign-in. Someone using a browser that's still signed in at the provider could then get around the check, so choose a provider that sends `auth_time`.
 - **Approving takes a code; declining doesn't.** No tool can do either, so an agent can't.
@@ -302,7 +302,7 @@ People will approve with a six-digit code from an authenticator app, or one of t
 
 On the site, choose **Agents and their keys** to add an agent, make or cancel its keys, and turn it off. [The commands](#mcp-awareness-agent) do the same for whoever runs the server.
 
-- **Making a key takes a code**, and so does turning an agent on again. The key lasts 30, 90 or 365 days and is shown once.
+- **Making a key takes a code**, and so does turning an agent on again. That needs `AWARENESS_SITE_CODES_KEY` on the server, and the person has to [set up their codes](#codes) first. A key lasts 30, 90 or 365 days and is shown once. [Connect your client](#3-connect-your-client) says where to put it.
 - **Canceling a key or turning an agent off takes no code**, so that it's quick.
 - **The user is told** in their next briefing when a key is made or an agent is turned on again. That notice is saved together with the key, so there's never one without the other.
 - **The site adds at most 100 agents** for each person.

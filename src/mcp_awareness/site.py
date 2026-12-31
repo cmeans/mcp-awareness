@@ -323,7 +323,8 @@ class SiteMiddleware:
             }
         else:
             logger.warning(
-                "Site: AWARENESS_SITE_CODES_KEY isn't set, so nobody can set up codes or approve"
+                "Site: AWARENESS_SITE_CODES_KEY isn't set, so nobody can set up codes, make keys"
+                " or approve"
             )
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
