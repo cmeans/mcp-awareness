@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - If `AWARENESS_MOUNT_PATH` ends in `/`, apps that sign in with OAuth get the right address for finding the sign-in provider. ([#623](https://github.com/cmeans/mcp-awareness/pull/623))
 
+### Maintenance
+- The maintainer's deploy script is gone; an Ansible playbook in a private repository replaces it. Database changes must now also work with the release before. ([#621](https://github.com/cmeans/mcp-awareness/pull/621))
+
 ## [0.21.0] - 2026-12-30
 
 ### Highlights
