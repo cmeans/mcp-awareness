@@ -514,10 +514,10 @@ Before you remove one, check that nobody uses it. Tracked at
 A few threads already in motion that will make schema/record more
 powerful:
 
-- **REST API** (roadmap) — HTTP surface for writing and reading
-  schemas and records, useful for non-MCP clients and web UIs.
+- **Schemas and records in the [REST API](rest-api.md)** (roadmap) —
+  it has notes, reminders, statuses and alerts so far; useful for non-MCP clients and web UIs.
 - **Schema marketplace / one-click import** — once the REST API
-  lands, we're planning a way to import community-contributed schemas
+  has them, we're planning a way to import community-contributed schemas
   (plus optional starter records) into your instance with a single
   click. Imagine "install the Music Collection pack" or "import this
   shared tag vocabulary." Tracked in awareness as
