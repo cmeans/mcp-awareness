@@ -266,7 +266,7 @@ Agent-reported records of concrete actions taken because of an entry. Permanent 
 
 ## Table: `tool_calls`
 
-One row per MCP tool call, for every tool. `get_stats` reads it as counts per tool and per caller (`tool_calls` section). Written on a background thread — logging failures never fail or delay the call. Rows older than 90 days are deleted by the background cleanup, for every owner (no `auto_cleanup` opt-in needed).
+One row per MCP tool call, for every tool. `get_stats` reads it as counts and reply sizes, per tool and per caller (`tool_calls` section). Written on a background thread — logging failures never fail or delay the call. Rows older than 90 days are deleted by the background cleanup, for every owner (no `auto_cleanup` opt-in needed).
 
 | Column | Type | Nullable | Description |
 |--------|------|----------|-------------|
@@ -274,8 +274,9 @@ One row per MCP tool call, for every tool. `get_stats` reads it as counts per to
 | `owner_id` | TEXT | No | Owner who made the call. Used for query scoping and RLS. |
 | `tool` | TEXT | No | Tool name (e.g., `"get_knowledge"`). |
 | `mode` | TEXT | Yes | `"list"` or `"full"` for tools with a `mode` parameter (a call without `mode='list'` is `"full"`); `NULL` for tools without one. |
-| `timestamp` | TIMESTAMPTZ | No | When the call was made. Default: `now()`. |
+| `timestamp` | TIMESTAMPTZ | No | When the call ended (before `reply_characters` was added: when it began). Default: `now()`. |
 | `platform` | TEXT | Yes | Who made the call: the registered agent whose key was used, or the app that signed the user in. The name comes from the sign-in, as in `entries.created_by`. `NULL`: not known (an unnamed token, no sign-in, or a call from before this was recorded). `reads.platform` isn't filled in. |
+| `reply_characters` | INTEGER | Yes | How many characters of text the reply had. A token is about four. The text counts once, though the reply also carries a copy of it as structured content. `NULL`: the call failed, or it's from before this was recorded. |
 
 ### Indexes
 

@@ -761,7 +761,9 @@ def _drop_queued_tool_calls() -> None:
 threading._register_atexit(_drop_queued_tool_calls)  # type: ignore[attr-defined]
 
 
-def _queue_tool_call(owner_id: str, tool: str, mode: str | None, name: str | None) -> None:
+def _queue_tool_call(
+    owner_id: str, tool: str, mode: str | None, name: str | None, size: int | None = None
+) -> None:
     """Queue one tool-call row for the pool, or drop it if the queue is full."""
     global _tool_calls_queued
     with _tool_calls_lock:
@@ -770,7 +772,7 @@ def _queue_tool_call(owner_id: str, tool: str, mode: str | None, name: str | Non
             return
         _tool_calls_queued += 1
     try:
-        _tool_call_pool.submit(_write_tool_call, owner_id, tool, mode, name)
+        _tool_call_pool.submit(_write_tool_call, owner_id, tool, mode, name, size)
     except Exception:
         _tool_call_written()
         raise
@@ -782,10 +784,12 @@ def _tool_call_written() -> None:
         _tool_calls_queued -= 1
 
 
-def _write_tool_call(owner_id: str, tool: str, mode: str | None, name: str | None) -> None:
+def _write_tool_call(
+    owner_id: str, tool: str, mode: str | None, name: str | None, size: int | None
+) -> None:
     """Save one tool-call row. Runs in the tool-call pool; never raises."""
     try:
-        store.log_tool_call(owner_id, tool, mode, name)
+        store.log_tool_call(owner_id, tool, mode, name, size)
     except Exception:
         logger.debug("Tool-call logging failed for %s", tool, exc_info=True)
     finally:
@@ -802,8 +806,9 @@ class _AwarenessMCP(MCPServer):
     """MCPServer that counts every tool call (#473) and keeps errors' detail.
 
     Each call to a registered tool queues one ``tool_calls`` row on a background
-    thread: the tool, the owner, the caller's name if it's known and, for tools
-    with a ``mode`` parameter, ``list`` or ``full``. Queuing it never fails or delays the call.
+    thread: the tool, the owner, the caller's name if it's known, the size of the
+    reply unless the call failed and, for tools with a ``mode`` parameter, ``list``
+    or ``full``. Queuing it never fails or delays the call.
 
     For an unexpected exception in a tool, resource or prompt, mcp 2 tells the
     client only which one failed. Clients get the exception's message too, as
@@ -815,11 +820,14 @@ class _AwarenessMCP(MCPServer):
     async def call_tool(
         self, name: str, arguments: dict[str, Any], context: Context[Any, Any] | None = None
     ) -> CallToolResult | InputRequiredResult:
-        self._record_tool_call(name, arguments)
+        result = None
         try:
-            return await super().call_tool(name, arguments, context)
+            result = await super().call_tool(name, arguments, context)
+            return result
         except UnexpectedToolError as exc:
             raise UnexpectedToolError(_with_cause(str(exc), exc)) from exc.__cause__
+        finally:  # also if the client canceled the call
+            self._record_tool_call(name, arguments, result)
 
     async def read_resource(
         self, uri: Any, context: Context[Any, Any] | None = None
@@ -853,7 +861,7 @@ class _AwarenessMCP(MCPServer):
             logger.error("Error getting prompt %s", name, exc_info=inner.__cause__)
             raise MCPError(INTERNAL_ERROR, _with_cause(str(inner), inner)) from inner.__cause__
 
-    def _record_tool_call(self, name: str, arguments: dict[str, Any]) -> None:
+    def _record_tool_call(self, name: str, arguments: dict[str, Any], result: Any) -> None:
         try:
             tool = self._tool_manager.get_tool(name)
             if tool is None:  # MCPServer reports the unknown tool
@@ -862,7 +870,10 @@ class _AwarenessMCP(MCPServer):
             if "mode" in tool.parameters.get("properties", {}):
                 mode = "list" if arguments.get("mode") == "list" else "full"
             who = caller.current.get()
-            _queue_tool_call(_owner_id(), name, mode, who.id if who else None)
+            size: int | None = None
+            if isinstance(result, CallToolResult):
+                size = sum(len(getattr(part, "text", "")) for part in result.content)
+            _queue_tool_call(_owner_id(), name, mode, who.id if who else None, size)
         except Exception:
             logger.debug("Tool-call logging failed for %s", name, exc_info=True)
 
