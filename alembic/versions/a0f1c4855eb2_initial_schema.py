@@ -51,12 +51,8 @@ def upgrade() -> None:
     """)
     op.execute("CREATE INDEX IF NOT EXISTS idx_entries_type ON entries(type)")
     op.execute("CREATE INDEX IF NOT EXISTS idx_entries_source ON entries(source)")
-    op.execute(
-        "CREATE INDEX IF NOT EXISTS idx_entries_type_source ON entries(type, source)"
-    )
-    op.execute(
-        "CREATE INDEX IF NOT EXISTS idx_entries_tags_gin ON entries USING GIN (tags)"
-    )
+    op.execute("CREATE INDEX IF NOT EXISTS idx_entries_type_source ON entries(type, source)")
+    op.execute("CREATE INDEX IF NOT EXISTS idx_entries_tags_gin ON entries USING GIN (tags)")
     op.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_entries_source_logical_key "
         "ON entries(source, logical_key) WHERE logical_key IS NOT NULL"

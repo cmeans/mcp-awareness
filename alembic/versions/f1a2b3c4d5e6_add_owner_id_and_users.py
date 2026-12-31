@@ -126,9 +126,7 @@ def upgrade() -> None:
     op.execute("CREATE INDEX idx_entries_owner ON entries(owner_id)")
     op.execute("CREATE INDEX idx_entries_owner_type ON entries(owner_id, type)")
     op.execute("CREATE INDEX idx_entries_owner_source ON entries(owner_id, source)")
-    op.execute(
-        "CREATE INDEX idx_entries_owner_type_source ON entries(owner_id, type, source)"
-    )
+    op.execute("CREATE INDEX idx_entries_owner_type_source ON entries(owner_id, type, source)")
 
     # Reads, actions, embeddings: add owner_id index
     op.execute("CREATE INDEX idx_reads_owner ON reads(owner_id)")
@@ -149,9 +147,7 @@ def downgrade() -> None:
     # Restore original single-column indexes
     op.execute("CREATE INDEX IF NOT EXISTS idx_entries_type ON entries(type)")
     op.execute("CREATE INDEX IF NOT EXISTS idx_entries_source ON entries(source)")
-    op.execute(
-        "CREATE INDEX IF NOT EXISTS idx_entries_type_source ON entries(type, source)"
-    )
+    op.execute("CREATE INDEX IF NOT EXISTS idx_entries_type_source ON entries(type, source)")
 
     # Restore original unique index (without owner_id)
     op.execute("DROP INDEX IF EXISTS idx_entries_source_logical_key")

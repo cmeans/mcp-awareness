@@ -38,9 +38,7 @@ depends_on: str | Sequence[str] | None = None
 def upgrade() -> None:
     """Add language regconfig column and generated tsvector column with indexes."""
     # Language column — regconfig type, defaults to 'simple' (word-boundary only)
-    op.execute(
-        "ALTER TABLE entries ADD COLUMN language regconfig NOT NULL DEFAULT 'simple'"
-    )
+    op.execute("ALTER TABLE entries ADD COLUMN language regconfig NOT NULL DEFAULT 'simple'")
 
     # Generated tsvector column with weighted fields:
     #   A = description (most distinctive), B = content/goal, C = tags
