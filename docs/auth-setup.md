@@ -298,6 +298,15 @@ People will approve with a six-digit code from an authenticator app, or one of t
 - **The user is told** in their next briefing when codes are set up, when new backup codes are made, and after five wrong codes. That's a help, not a safeguard: it's an ordinary entry, so an agent can dismiss it.
 - **Someone lost their phone and their backup codes?** Make sure it's really them, then run `mcp-awareness-user reset-codes <user-id>`. It removes their codes and signs them out of the site.
 
+### Agents and their keys
+
+The server can already list a person's agents and make keys for them on the site; the page for it is being built. Until then, use [the commands](#mcp-awareness-agent).
+
+- **Making a key takes a code**, and so does turning an agent on again. The key lasts 30, 90 or 365 days and is shown once.
+- **Canceling a key or turning an agent off takes no code**, so that it's quick.
+- **The user is told** in their next briefing when a key is made or an agent is turned on.
+- Set `AWARENESS_PUBLIC_URL` so that the page can show the address that agents connect to.
+
 ## User provisioning
 
 ### Pre-provision via CLI (recommended for early access)

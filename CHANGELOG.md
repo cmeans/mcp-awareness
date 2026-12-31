@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- The server side of the site can also list a person's agents, add one, and make or cancel their keys. Making a key takes a code from the person's authenticator app. The page for it is still being built. ([#623](https://github.com/cmeans/mcp-awareness/pull/623))
+
 ## [0.21.0] - 2026-12-30
 
 ### Highlights

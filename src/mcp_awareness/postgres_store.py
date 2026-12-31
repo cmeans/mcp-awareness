@@ -31,6 +31,7 @@ import logging
 import os
 import threading
 import time
+import uuid
 from collections import defaultdict
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -43,7 +44,7 @@ from psycopg import sql as psql
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
-from . import approvals, caller
+from . import agent_keys, approvals, caller
 from .codes import Refused
 from .language import SIMPLE
 from .schema import Entry, EntryType, ensure_dt, ensure_dt_optional, make_id, now_utc, to_iso
@@ -1951,6 +1952,88 @@ class PostgresStore:
         with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             cur.execute("SELECT set_config('app.session_hash', %s, true)", (token_hash,))
             cur.execute(_load_sql("delete_site_session"), (token_hash,))
+
+    def get_agents(self, owner_id: str) -> list[dict[str, Any]]:
+        """A user's registered agents by name, each with its keys (never the keys themselves)."""
+        with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+            self._set_rls_context(cur, owner_id)
+            cur.execute(_load_sql("list_agents"), (owner_id,))
+            return cur.fetchall()
+
+    def add_agent(self, owner_id: str, name: str, kind: str) -> str | None:
+        """Register an agent: its id, or None if the user has one with this name."""
+        with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+            self._set_rls_context(cur, owner_id)
+            agent_id = str(uuid.uuid4())
+            cur.execute(_load_sql("insert_agent"), (agent_id, owner_id, name, kind))
+            return agent_id if cur.fetchone() else None
+
+    def disable_agent(self, owner_id: str, agent_id: str) -> bool:
+        """Turn an agent off, and so all its keys. False if there's no such agent."""
+        with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+            self._set_rls_context(cur, owner_id)
+            cur.execute(_load_sql("switch_agent"), (True, owner_id, agent_id))
+            return cur.rowcount == 1
+
+    def enable_agent(
+        self, owner_id: str, agent_id: str, check: Callable[[dict[str, Any]], Refused | None]
+    ) -> tuple[Refused | None, str]:
+        """Turn an agent on again if *check* accepts the user's code: (why not, its name).
+
+        *check* gets the user's codes, as in change_codes. Never call this from a tool.
+        """
+        values = (False, owner_id, agent_id)
+        return self._with_code(owner_id, agent_id, check, "switch_agent", values)
+
+    def make_agent_key(
+        self,
+        owner_id: str,
+        agent_id: str,
+        days: int,
+        check: Callable[[dict[str, Any]], Refused | None],
+    ) -> tuple[Refused | None, str, str]:
+        """Make a key if *check* accepts the user's code: (why not, the agent's name, the key).
+
+        The key isn't stored, so this is the only time it's seen. Never call this from a tool.
+        """
+        key_id, key = agent_keys.new_key()
+        values = (key_id, agent_keys.key_hash(key), owner_id, agent_id, days)
+        refused, name = self._with_code(owner_id, agent_id, check, "insert_agent_key", values)
+        return refused, name, "" if refused else key
+
+    def cancel_agent_key(self, owner_id: str, key_id: str) -> bool:
+        """Cancel a key for good. False if there's no such key."""
+        with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+            self._set_rls_context(cur, owner_id)
+            cur.execute(_load_sql("revoke_agent_key"), (owner_id, key_id))
+            return cur.fetchone() is not None
+
+    def _with_code(
+        self,
+        owner_id: str,
+        agent_id: str,
+        check: Callable[[dict[str, Any]], Refused | None],
+        query: str,
+        values: tuple[Any, ...],
+    ) -> tuple[Refused | None, str]:
+        """Run *query* for an agent if *check* accepts the user's code, in one transaction.
+
+        Returns why it wasn't run (None if it was), and the agent's name.
+        """
+        with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+            self._set_rls_context(cur, owner_id)
+            with self._locked_codes(cur, owner_id) as codes:
+                # Looked at first, so that a code isn't used up on an agent that can't have it.
+                cur.execute(_load_sql("lock_agent"), (owner_id, agent_id))
+                agent = cur.fetchone()
+                if agent is None:
+                    return Refused("not_found"), ""
+                if query == "insert_agent_key" and agent["disabled"]:
+                    return Refused("agent_off"), agent["name"]
+                if refused := check(codes):
+                    return refused, agent["name"]
+            cur.execute(_load_sql(query), values)
+            return None, agent["name"]
 
     def get_codes_state(self, owner_id: str) -> dict[str, Any]:
         """codes_set_up, and approvals_locked_until (or None)."""

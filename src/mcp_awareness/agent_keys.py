@@ -31,6 +31,7 @@ import secrets
 import zlib
 
 KEY_PREFIX = "awareness_"
+AGENT_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 _KEY = re.compile(KEY_PREFIX + "[0-9a-f]{12}_[0-9a-f]{72}")
 
 

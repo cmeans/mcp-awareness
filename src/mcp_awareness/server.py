@@ -1219,6 +1219,7 @@ def _wrap_with_site(app: Any, auth: Any) -> Any:
         jwks_uri=OAUTH_JWKS_URI,
         ip_headers=OAUTH_PROXY_IP_HEADERS,
         codes_key=SITE_CODES_KEY,
+        mcp_url=f"{PUBLIC_URL.rstrip('/')}{MOUNT_PATH}/mcp" if PUBLIC_URL else "",
     )
 
 

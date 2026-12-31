@@ -531,6 +531,44 @@ class Store(Protocol):
         """Sign a browser out."""
         ...
 
+    def get_agents(self, owner_id: str) -> list[dict[str, Any]]:
+        """A user's registered agents by name, each with its keys (never the keys themselves)."""
+        ...
+
+    def add_agent(self, owner_id: str, name: str, kind: str) -> str | None:
+        """Register an agent: its id, or None if the user has one with this name."""
+        ...
+
+    def disable_agent(self, owner_id: str, agent_id: str) -> bool:
+        """Turn an agent off, and so all its keys. False if there's no such agent."""
+        ...
+
+    def enable_agent(
+        self, owner_id: str, agent_id: str, check: Callable[[dict[str, Any]], Refused | None]
+    ) -> tuple[Refused | None, str]:
+        """Turn an agent on again if *check* accepts the user's code: (why not, its name).
+
+        *check* gets the user's codes, as in change_codes. Never call this from a tool.
+        """
+        ...
+
+    def make_agent_key(
+        self,
+        owner_id: str,
+        agent_id: str,
+        days: int,
+        check: Callable[[dict[str, Any]], Refused | None],
+    ) -> tuple[Refused | None, str, str]:
+        """Make a key if *check* accepts the user's code: (why not, the agent's name, the key).
+
+        The key isn't stored, so this is the only time it's seen. Never call this from a tool.
+        """
+        ...
+
+    def cancel_agent_key(self, owner_id: str, key_id: str) -> bool:
+        """Cancel a key for good. False if there's no such key."""
+        ...
+
     def get_codes_state(self, owner_id: str) -> dict[str, Any]:
         """codes_set_up, and approvals_locked_until (or None)."""
         ...
