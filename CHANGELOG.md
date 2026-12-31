@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - The server side of the site can also list a person's agents, add one, and make or cancel their keys. Making a key takes a code from the person's authenticator app. The page for it is still being built. ([#623](https://github.com/cmeans/mcp-awareness/pull/623))
+- Scripts, Home Assistant and phone shortcuts can use Awareness without MCP, through a small REST API that sends and gets plain JSON. It's off by default: set `AWARENESS_REST_ENABLED=true`. It can still change until the beta ends. [The guide](https://github.com/cmeans/mcp-awareness/blob/main/docs/rest-api.md) has examples. ([#PRNUM](https://github.com/cmeans/mcp-awareness/pull/PRNUM))
 
 ### Fixed
 - If `AWARENESS_MOUNT_PATH` ends in `/`, the addresses that the server gives to apps that sign in with OAuth no longer have `//` in them. ([#623](https://github.com/cmeans/mcp-awareness/pull/623))
