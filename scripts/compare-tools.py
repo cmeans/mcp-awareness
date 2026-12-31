@@ -107,7 +107,7 @@ def main() -> None:
     except FileNotFoundError as error:
         sys.exit(f"compare-tools.py: needs {error.filename}, which isn't installed")
     print(f"What clients are told, {given.old} to {given.new}, with default settings:\n")
-    nothing = "No tool, prompt or instruction changed: nobody has to refresh a connector."
+    nothing = "No tool, prompt or instruction changed. Leave the refresh step out of the notes."
     print("\n".join(lines) or nothing)
     if any(line.startswith("- Tools:") for line in lines):
         print(ADVICE)

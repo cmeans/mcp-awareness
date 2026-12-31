@@ -110,7 +110,14 @@ def test_each_version_runs_its_own_code(
         return subprocess.CompletedProcess(command, 0, stdout=b'a log line\n{"Tools": {}}\n')
 
     monkeypatch.setattr(script.subprocess, "run", run)
-    for name in ("AWARENESS_APPROVALS", "PYTHONPATH", "UV_ENV_FILE", "UV_PROJECT", "VIRTUAL_ENV"):
+    for name in (
+        "AWARENESS_APPROVALS",
+        "PYTHONPATH",
+        "UV_ENV_FILE",
+        "UV_WORKING_DIR",
+        "UV_PROJECT",
+        "VIRTUAL_ENV",
+    ):
         monkeypatch.setenv(name, "ours")
     assert script.offered("v1") == {"Tools": {}}
     assert calls[0][0][-1] == "v1"
