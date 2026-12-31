@@ -19,8 +19,8 @@
 # pinned in uv.lock, the same versions CI tests and the Docker image ships.
 # Runs on the app node, from the checkout it installs, as the user that owns
 # the venv. The deploy playbook in cmeans/mcp-awareness-infra and create-app-ct.sh
-# call it once the checkout is at the version to deploy, so the lockfile and this
-# script always come from the commit being deployed.
+# call it from the checkout they install, so the lockfile and this script always
+# come from the commit being deployed.
 #
 # Usage: install-locked.sh [app-dir]     (default: /opt/mcp-awareness)
 #
