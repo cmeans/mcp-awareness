@@ -249,8 +249,8 @@ async def test_without_codes(
     monkeypatch.setattr(server_mod, "PUBLIC_URL", "https://awareness.example.com/")
     _settings(provider, monkeypatch)
     monkeypatch.setattr(server_mod, "MOUNT_PATH", "/secret/")
-    inner = PlainTextResponse("reached")
-    transport = httpx2.ASGITransport(app=server_mod._wrap_with_site(inner, inner))
+    auth = server_mod._wrap_with_auth(PlainTextResponse("reached"))
+    transport = httpx2.ASGITransport(app=server_mod._wrap_with_site(auth, auth))
     async with httpx2.AsyncClient(transport=transport, base_url=SITE) as client:
         await _sign_in(client, provider)
         status, reply = await _post(client, f"agents/{agent}/keys", days=30, code="123456")
