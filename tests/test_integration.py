@@ -30,6 +30,7 @@ import os
 import socket
 import threading
 import time
+from collections.abc import Iterator
 from typing import Any
 
 import httpx2
@@ -131,6 +132,16 @@ def _wait_for_health_at(base_url: str, *, timeout: float = 5.0) -> None:
 # ---------------------------------------------------------------------------
 
 pytestmark = pytest.mark.integration
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _tools_again() -> Iterator[None]:
+    """These tests reload the server module, which leaves it without its tools. Put them
+    back for the test files that run after this one in the same process."""
+    yield
+    from mcp_awareness import tools
+
+    importlib.reload(tools)
 
 
 # ---------------------------------------------------------------------------
