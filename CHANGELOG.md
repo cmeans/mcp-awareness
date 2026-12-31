@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-30
+
+### Highlights
+- **Replies use fewer tokens.** Lists are almost a quarter smaller, and four tools no longer send the old versions of each entry unless you ask for them.
+- **An agent's key can live in your computer's password store.** `mcp-awareness-key` keeps it there and hands it to Claude Code, on macOS, Windows and Linux.
+- **You can see who uses your server.** `get_stats` shows how many calls each agent or app made.
+- **The site has its page.** The site is still off by default. People can set up an authenticator app there and answer requests, but so far there's nothing to approve except a test.
+- **If you use Claude.ai, disconnect and reconnect Awareness after upgrading,** because six tools changed. [The steps](https://github.com/cmeans/mcp-awareness/releases/tag/v0.21.0) are short.
+
 ### Added
 - The server side of the site, which is off by default, can set up an authenticator app and ten backup codes for a person, to approve requests with later. It needs the new `AWARENESS_SITE_CODES_KEY`; `mcp-awareness-user reset-codes` helps someone who lost theirs. Run `mcp-awareness-migrate` when upgrading. ([#600](https://github.com/cmeans/mcp-awareness/pull/600))
 - `get_stats` also shows how many calls each agent or app made, so you can find out what is using the server. An agent shows up by name if it has its own named key. ([#603](https://github.com/cmeans/mcp-awareness/pull/603))
@@ -792,7 +801,8 @@ Initial implementation.
 - **Dockerfile** for container deployment
 - Design docs: core spec and collation layer
 
-[Unreleased]: https://github.com/cmeans/mcp-awareness/compare/v0.20.0...HEAD
+[Unreleased]: https://github.com/cmeans/mcp-awareness/compare/v0.21.0...HEAD
+[0.21.0]: https://github.com/cmeans/mcp-awareness/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/cmeans/mcp-awareness/compare/v0.19.1...v0.20.0
 [0.19.1]: https://github.com/cmeans/mcp-awareness/compare/v0.19.0...v0.19.1
 [0.19.0]: https://github.com/cmeans/mcp-awareness/compare/v0.18.4...v0.19.0
