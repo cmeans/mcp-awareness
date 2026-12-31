@@ -381,6 +381,8 @@ If you believe you've found a security issue in `mcp-awareness`, please do **not
 - **Published Docker images** — `ghcr.io/cmeans/mcp-awareness` (GHCR) and Docker Hub, auto-built on release tags
 - **Optional embedding provider** — add `AWARENESS_EMBEDDING_PROVIDER=ollama` and `docker compose --profile embeddings up -d` to enable the vector branch of hybrid search. FTS works without it
 - **CLI tools** — `mcp-awareness-user` (user management), `mcp-awareness-agent` (register the agents, scripts and services that act for a user), `mcp-awareness-key` (keep a key in the password store of the agent's own computer), `mcp-awareness-token` (named, revocable keys for them; JWT generation), `mcp-awareness-secret` (signing secret generation), `mcp-awareness-register-schema` (seed `_system`-owned schemas at deploy time)
+- **A site for people** (off by default) — add agents, make and cancel their keys with a code from an authenticator app, and see how much each one changed. Approving what agents ask for is being built
+- **A small REST API** (off by default) — scripts, Home Assistant and phone shortcuts can save notes, reminders, statuses and alerts, and read the briefing: see [the guide](docs/rest-api.md)
 
 ### Knowledge store
 - `remember`, `learn_pattern`, `add_context`, `set_preference` with filtered retrieval
