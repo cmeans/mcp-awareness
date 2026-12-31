@@ -26,8 +26,6 @@ from __future__ import annotations
 
 import json
 import logging
-import math
-import re
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -58,13 +56,21 @@ ROUTES = {
 
 # A tool's error code: the HTTP status. Any other code is a 400.
 _STATUS = {"type_mismatch": 409}
-# Values the database or a date can't hold, such as a limit with 20 digits.
-_BAD_VALUE = (psycopg.DataError, psycopg.errors.ProgramLimitExceeded, OverflowError)
-_BAD_TEXT = re.compile("[\0\ud800-\udfff]")
+# Values the database or a date can't hold: a limit with 20 digits, half an emoji.
+_BAD_VALUE = (
+    psycopg.DataError,
+    psycopg.errors.ProgramLimitExceeded,
+    OverflowError,
+    UnicodeEncodeError,
+)
 # Sending these twice does no harm: the second replaces the first.
 _REPLACES = ("report_status", "report_alert")
 
 CallTool = Callable[[str, dict[str, Any]], Awaitable[Any]]
+
+
+class _SentTwice(Exception):
+    """A JSON object has the same field twice."""
 
 
 class RestMiddleware:
@@ -101,7 +107,7 @@ class RestMiddleware:
         if request.method == "GET":
             arguments: dict[str, Any] = dict(request.query_params)
             if len(arguments) < len(request.query_params.multi_items()):
-                return _error(400, "invalid_parameter", "Send each field only once.")
+                return _twice()
         else:
             # A web page on another site can't send this type without asking first.
             kind = request.headers.get("content-type", "").partition(";")[0].strip().lower()
@@ -113,7 +119,9 @@ class RestMiddleware:
             if body is None:
                 return _error(413, "too_large", f"At most {_BODY_MAX_BYTES} bytes.")
             try:
-                arguments = json.loads(body)
+                arguments = json.loads(body, object_pairs_hook=_fields)
+            except _SentTwice:
+                return _twice()
             except (ValueError, RecursionError):
                 return _error(400, "invalid_json", "The body isn't valid JSON.")
             if not isinstance(arguments, dict):
@@ -127,8 +135,6 @@ class RestMiddleware:
                 "invalid_parameter",
                 f"Unknown: {', '.join(unknown)[:200]}. Known: {names}.",
             )
-        if problem := _cannot_be_saved(arguments):
-            return _error(400, "invalid_parameter", problem)
         if "learned_from" in known:  # the tool's own default is a conversation
             arguments.setdefault("learned_from", "rest-api")
         return await self._run(tool, arguments)
@@ -143,7 +149,7 @@ class RestMiddleware:
                     400,
                     "invalid_parameter",
                     "The database can't hold one of these values: a number or a text is too"
-                    " large, or it has a NUL character or NaN.",
+                    " large, or it has NaN or a character that can't be saved.",
                 )
             if isinstance(exc.__cause__, psycopg.OperationalError):
                 logger.warning("REST: %s couldn't use the database", tool, exc_info=exc.__cause__)
@@ -170,6 +176,18 @@ async def _read_body(request: Request) -> bytes | None:
     return bytes(body)
 
 
+def _fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """A JSON object's fields. Python alone would keep the last of two without a word."""
+    fields = dict(pairs)
+    if len(fields) < len(pairs):
+        raise _SentTwice
+    return fields
+
+
+def _twice() -> Response:
+    return _error(400, "invalid_parameter", "Send each field only once.")
+
+
 def _json(status: int, text: str) -> Response:
     return Response(text, status_code=status, media_type="application/json")
 
@@ -179,24 +197,6 @@ def _error(status: int, code: str, message: str, retryable: bool | None = None) 
         retryable = status == 503
     error = {"code": code, "message": message, "retryable": retryable}
     return _json(status, to_reply({"status": "error", "error": error}))
-
-
-def _cannot_be_saved(arguments: dict[str, Any]) -> str | None:
-    """Why the database couldn't hold these arguments, if it couldn't."""
-    waiting: list[Any] = [arguments]
-    if isinstance(arguments.get("content"), dict | list):  # saved as JSON text, which can
-        waiting = [{**arguments, "content": None}]
-    while waiting:
-        value = waiting.pop()
-        if isinstance(value, dict):
-            waiting += [*value, *value.values()]
-        elif isinstance(value, list):
-            waiting += value
-        elif isinstance(value, float) and not math.isfinite(value):
-            return "Numbers can't be NaN or infinite."
-        elif isinstance(value, str) and _BAD_TEXT.search(value):
-            return "Text can't have a NUL character or half of a surrogate pair."
-    return None
 
 
 def _tool_error(exc: ToolError) -> Response:

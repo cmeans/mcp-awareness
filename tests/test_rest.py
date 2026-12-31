@@ -23,6 +23,7 @@ import random
 from collections.abc import AsyncIterator, Callable
 from datetime import timedelta
 from typing import Any
+from unittest.mock import patch
 
 import httpx2
 import psycopg
@@ -150,6 +151,10 @@ async def test_what_is_refused(api: httpx2.AsyncClient, store: PostgresStore) ->
         json_type = {"Content-Type": "application/json; charset=utf-8"}
         assert _code(await api.post(path, content=body, headers=json_type), 400) == "invalid_json"
     assert _code(await api.post(path, json=[note]), 400) == "invalid_json"
+    for twice in ('"description": "e"', '"content": {"a": 1, "a": 2}'):
+        body = json.dumps(note)[:-1] + f", {twice}}}"
+        reply = await api.post(path, content=body, headers=json_type)
+        assert _code(reply, 400) == "invalid_parameter" and "once" in reply.text
     form = await api.post(path, content=json.dumps(note), headers={"Content-Type": "text/plain"})
     assert _code(form, 415) == "unsupported_media_type"
     big = {**note, "content": "x" * rest._BODY_MAX_BYTES}
@@ -190,6 +195,9 @@ async def test_arguments_that_dont_fit(api: httpx2.AsyncClient) -> None:
     [
         ("notes", {"source": "a\0b"}),
         ("notes", {"tags": ["\ud800"]}),
+        ("notes", {"source": "\ud800"}),
+        ("notes", {"logical_key": "\ud800"}),
+        ("alerts", {"alert_id": "\ud800"}),
         ("notes", {"content": "a\0"}),
         ("status", {"metrics": {"a\0": 1}}),
         ("status", {"metrics": '{"x": NaN}'}),
@@ -204,7 +212,9 @@ async def test_what_cannot_be_saved(
 ) -> None:
     body = {"source": "s", "tags": [], **change}
     body |= {"metrics": {}} if address == "status" and "metrics" not in change else {}
-    body |= {"description": "d"} if address != "status" else {}
+    body |= {"description": "d"} if address in ("notes", "context") else {}
+    if address == "alerts":
+        body |= {"level": "warning", "alert_type": "threshold", "message": "m"}
     reply = await api.post(
         f"/api/v1/{address}",
         content=json.dumps(body),
@@ -306,6 +316,22 @@ async def test_a_caller_that_hangs_up() -> None:
     scope = {"type": "http", "method": "POST", "path": "/api/v1/notes", "headers": headers}
     await app({**scope, "query_string": b""}, receive, send)
     assert replies == []
+
+
+@pytest.mark.parametrize("mount", ["", "/secret"])
+async def test_the_server_runs_with_the_api(
+    connect: Any, key: str, monkeypatch: pytest.MonkeyPatch, mount: str
+) -> None:
+    """The app that the real server gets, not one put together here."""
+    connect(key, mount)
+    monkeypatch.setattr(server_mod, "TRANSPORT", "streamable-http")
+    with patch("uvicorn.Config") as config, patch("anyio.run"):
+        server_mod._run()
+    transport = httpx2.ASGITransport(app=config.call_args.args[0])
+    headers = {"Authorization": f"Bearer {key}"}
+    async with httpx2.AsyncClient(transport=transport, base_url=URL, headers=headers) as client:
+        assert (await client.get(f"{mount}/api/v1/briefing")).status_code == 200
+        assert _code(await client.get(f"{mount}/api/v1/nope"), 404) == "not_found"
 
 
 def test_every_address_has_a_tool() -> None:
