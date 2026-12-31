@@ -18,12 +18,15 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from datetime import datetime, timedelta
 from typing import Any
 
 import httpx2
 import psycopg
 import pytest
+from starlette.responses import PlainTextResponse
 
+from mcp_awareness import postgres_store
 from mcp_awareness import server as server_mod
 from mcp_awareness import site as site_mod
 from mcp_awareness.agent_keys import is_well_formed, key_hash
@@ -31,7 +34,7 @@ from mcp_awareness.postgres_store import PostgresStore
 
 from .conftest import TEST_OWNER
 from .test_codes import _notices, _sign_in
-from .test_site import SITE, Provider, _app
+from .test_site import SITE, Provider, _settings
 from .test_site import browser as browser
 from .test_site import provider as provider
 from .test_site_requests import _key as _key
@@ -56,8 +59,13 @@ async def _post(browser: httpx2.AsyncClient, path: str, **body: Any) -> tuple[in
 
 async def _add(browser: httpx2.AsyncClient, name: str = "dev-website") -> str:
     status, reply = await _post(browser, "agents", name=name, kind="ai-agent")
-    assert (status, reply) == (201, {"id": reply["id"], "name": name, "kind": "ai-agent"})
+    assert (status, reply["name"], reply["kind"], reply["keys"]) == (201, name, "ai-agent", [])
+    assert reply in await _list(browser)
     return str(reply["id"])
+
+
+def _lasts(key: dict[str, Any]) -> timedelta:
+    return datetime.fromisoformat(key["expires"]) - datetime.fromisoformat(key["created"])
 
 
 async def _list(browser: httpx2.AsyncClient) -> list[dict[str, Any]]:
@@ -75,7 +83,8 @@ async def test_an_agent_and_its_key(
 
     told = len(_notices(store))
     status, reply = await _post(browser, f"agents/{agent}/keys", days=30, code=backup[0])
-    assert (status, list(reply)) == (201, ["key"])
+    assert (status, set(reply)) == (201, {"key", "entry"})
+    entry = reply["entry"]
     key = reply["key"]
     assert is_well_formed(key)
     assert store.get_key_owner(key_hash(key)) == (TEST_OWNER, "dev-website")
@@ -89,16 +98,19 @@ async def test_an_agent_and_its_key(
     (listed,) = await _list(browser)
     assert (listed["id"], listed["kind"], listed["disabled"]) == (agent, "ai-agent", None)
     (shown,) = listed["keys"]
+    assert shown["last_used"] and shown == {**entry, "last_used": shown["last_used"]}
+    assert _lasts(shown) == timedelta(days=30)
     assert set(shown) == {"id", "state", "created", "expires", "canceled", "last_used"}
     assert (shown["id"], shown["state"], shown["canceled"]) == (key.split("_")[1], "working", None)
 
     times = set()
     for _ in range(2):  # twice is fine, and keeps the first time
-        assert await _post(browser, f"keys/{shown['id']}/cancel") == (204, None)
-        times.add((await _list(browser))[0]["keys"][0]["canceled"])
+        status, reply = await _post(browser, f"keys/{shown['id']}/cancel")
+        assert (status, reply) == (200, (await _list(browser))[0]["keys"][0])
+        assert reply["state"] == "canceled"
+        times.add(reply["canceled"])
     assert len(times) == 1 and None not in times
     assert store.get_key_owner(key_hash(key)) is None
-    assert (await _list(browser))[0]["keys"][0]["state"] == "canceled"
 
 
 async def test_off_and_on_again(
@@ -107,12 +119,10 @@ async def test_off_and_on_again(
     agent = await _add(browser)
     _, reply = await _post(browser, f"agents/{agent}/keys", days=365, code=backup[0])
     key = key_hash(reply["key"])
-    assert await _post(browser, f"agents/{agent}/disable") == (204, None)
+    off = await _post(browser, f"agents/{agent}/disable")
+    assert off == (200, (await _list(browser))[0]) and off[1]["disabled"]
     assert store.get_key_owner(key) is None
-    since = (await _list(browser))[0]["disabled"]
-    assert since
-    assert await _post(browser, f"agents/{agent}/disable") == (204, None)
-    assert (await _list(browser))[0]["disabled"] == since
+    assert await _post(browser, f"agents/{agent}/disable") == off
 
     # No new key while it's off, and that doesn't use up a code.
     status, reply = await _post(browser, f"agents/{agent}/keys", days=30, code=backup[1])
@@ -120,9 +130,17 @@ async def test_off_and_on_again(
     status, reply = await _post(browser, f"agents/{agent}/enable", code="nope")
     assert (status, reply["error"]["code"]) == (403, "wrong_code")
     assert store.get_key_owner(key) is None
-    assert await _post(browser, f"agents/{agent}/enable", code=backup[1]) == (204, None)
+    on = await _post(browser, f"agents/{agent}/enable", code=backup[1])
+    assert on == (200, (await _list(browser))[0]) and on[1]["disabled"] is None
     assert store.get_key_owner(key) == (TEST_OWNER, "dev-website")
-    assert any("'dev-website' was turned on again" in notice for notice in _notices(store))
+    notices = _notices(store)
+    assert any("'dev-website' was turned on again" in notice for notice in notices)
+
+    # Asking again is fine, whatever the code: it isn't looked at, or used up.
+    for code in ("nope", backup[2]):
+        assert (await _post(browser, f"agents/{agent}/enable", code=code))[0] == 200
+    assert _notices(store) == notices
+    assert (await _post(browser, f"agents/{agent}/keys", days=30, code=backup[2]))[0] == 201
 
 
 async def test_no_key_without_the_right_code(
@@ -138,7 +156,38 @@ async def test_no_key_without_the_right_code(
     assert (await _post(browser, path, days=30, code=backup[0]))[0] == 429
     assert (await _list(browser))[0]["keys"] == []
     # Stopping an agent still works then.
-    assert (await _post(browser, f"agents/{agent}/disable"))[0] == 204
+    assert (await _post(browser, f"agents/{agent}/disable"))[0] == 200
+
+
+async def test_no_key_without_telling_the_user(
+    browser: httpx2.AsyncClient,
+    backup: list[str],
+    store: PostgresStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The key and its notice are saved together, or not at all."""
+    agent = await _add(browser)
+
+    def fail(*_: Any) -> None:
+        raise psycopg.OperationalError("down")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(server_mod.store, "_add_notice", fail)
+        assert (await _post(browser, f"agents/{agent}/keys", days=30, code=backup[0]))[0] == 503
+    assert (await _list(browser))[0]["keys"] == []
+    # Nor was the code used up.
+    assert (await _post(browser, f"agents/{agent}/keys", days=30, code=backup[0]))[0] == 201
+
+
+async def test_the_order(browser: httpx2.AsyncClient, backup: list[str]) -> None:
+    """Agents by name, and each one's keys newest first."""
+    for name in ("b", "c", "a"):
+        agent = await _add(browser, name)
+    for days, code in zip((365, 90), backup, strict=False):
+        await _post(browser, f"agents/{agent}/keys", days=days, code=code)
+    listed = await _list(browser)
+    assert [entry["name"] for entry in listed] == ["a", "b", "c"]
+    assert [_lasts(key).days for key in listed[0]["keys"]] == [90, 365]
 
 
 async def test_an_expired_key(
@@ -166,6 +215,22 @@ async def test_names_and_kinds(browser: httpx2.AsyncClient, provider: Provider) 
     assert await _list(browser) == []
 
 
+async def test_too_many_agents(
+    browser: httpx2.AsyncClient,
+    provider: Provider,
+    store: PostgresStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(postgres_store, "MAX_AGENTS", 1)
+    store.add_agent("someone-else", "theirs", "script")  # doesn't count
+    await _sign_in(browser, provider)
+    assert (await browser.get("/site/me")).json()["agents"] is True
+    await _add(browser)
+    for name, code in (("another", "too_many_agents"), ("dev-website", "name_taken")):
+        status, reply = await _post(browser, "agents", name=name, kind="script")
+        assert (status, reply["error"]["code"]) == (409, code)
+
+
 async def test_without_codes(
     browser: httpx2.AsyncClient,
     provider: Provider,
@@ -175,26 +240,32 @@ async def test_without_codes(
     await _sign_in(browser, provider)
     agent = await _add(browser)
     for call in ("keys", "enable"):
+        if call == "enable":
+            await _post(browser, f"agents/{agent}/disable")
         status, reply = await _post(browser, f"agents/{agent}/{call}", days=30, code="123456")
         assert (status, reply["error"]["code"]) == (409, "codes_not_set_up")
 
     monkeypatch.setattr(server_mod, "SITE_CODES_KEY", "")
     monkeypatch.setattr(server_mod, "PUBLIC_URL", "https://awareness.example.com/")
-    transport = httpx2.ASGITransport(app=_app(provider, monkeypatch))
+    _settings(provider, monkeypatch)
+    monkeypatch.setattr(server_mod, "MOUNT_PATH", "/secret/")
+    inner = PlainTextResponse("reached")
+    transport = httpx2.ASGITransport(app=server_mod._wrap_with_site(inner, inner))
     async with httpx2.AsyncClient(transport=transport, base_url=SITE) as client:
         await _sign_in(client, provider)
         status, reply = await _post(client, f"agents/{agent}/keys", days=30, code="123456")
         assert (status, reply["error"]["code"]) == (409, "codes_not_set_up")
         listed = (await client.get("/site/agents")).json()
-    assert listed["mcp_url"] == "https://awareness.example.com/mcp"
+    assert listed["mcp_url"] == "https://awareness.example.com/secret/mcp"
     assert (await browser.get("/site/agents")).json()["mcp_url"] is None
 
 
 async def test_somebody_elses(
     browser: httpx2.AsyncClient, backup: list[str], store: PostgresStore
 ) -> None:
-    agent = store.add_agent("someone-else", "theirs", "script")
-    assert agent is not None
+    _, added = store.add_agent("someone-else", "theirs", "script")
+    assert added is not None
+    agent = added["id"]
     with store._pool.connection() as conn:
         conn.execute(
             "INSERT INTO agent_keys (id, key_hash, owner_id, agent_id, expires)"
@@ -222,7 +293,9 @@ async def test_who_may_ask(
     browser: httpx2.AsyncClient, provider: Provider, store: PostgresStore
 ) -> None:
     """Signed out, or from another site: nothing is shown or changed."""
-    agent = store.add_agent(TEST_OWNER, "mine", "script")
+    _, added = store.add_agent(TEST_OWNER, "mine", "script")
+    assert added is not None
+    agent = added["id"]
     calls = ("agents", f"agents/{agent}/keys", f"agents/{agent}/enable")
     calls += (f"agents/{agent}/disable", "keys/0123456789ab/cancel")
     assert (await browser.get("/site/agents")).status_code == 401

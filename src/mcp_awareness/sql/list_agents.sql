@@ -2,7 +2,7 @@
 /* mode: literal */
 /* A user's agents with their keys, newest key first. Never the keys themselves, nor their
    hashes. "state" is what a request with the key would get if its agent is on.
-   Params: owner_id
+   Params: owner_id, agent id twice (null for all of them)
 */
 SELECT a.id, a.name, a.kind, a.created, a.disabled,
        COALESCE(
@@ -21,6 +21,6 @@ SELECT a.id, a.name, a.kind, a.created, a.disabled,
            '[]'
        ) AS keys
 FROM agents a LEFT JOIN agent_keys k ON k.owner_id = a.owner_id AND k.agent_id = a.id
-WHERE a.owner_id = %s
+WHERE a.owner_id = %s AND (%s::text IS NULL OR a.id = %s)
 GROUP BY a.id
 ORDER BY a.name

@@ -304,7 +304,8 @@ The server can already list a person's agents and make keys for them on the site
 
 - **Making a key takes a code**, and so does turning an agent on again. The key lasts 30, 90 or 365 days and is shown once.
 - **Canceling a key or turning an agent off takes no code**, so that it's quick.
-- **The user is told** in their next briefing when a key is made or an agent is turned on.
+- **The user is told** in their next briefing when a key is made or an agent is turned on again. That notice is saved together with the key, so there's never one without the other.
+- **At most 100 agents** for each person.
 - Set `AWARENESS_PUBLIC_URL` so that the page can show the address that agents connect to.
 
 ## User provisioning

@@ -535,20 +535,28 @@ class Store(Protocol):
         """A user's registered agents by name, each with its keys (never the keys themselves)."""
         ...
 
-    def add_agent(self, owner_id: str, name: str, kind: str) -> str | None:
-        """Register an agent: its id, or None if the user has one with this name."""
+    def add_agent(
+        self, owner_id: str, name: str, kind: str
+    ) -> tuple[Refused | None, dict[str, Any] | None]:
+        """Register an agent: (why not, the agent as in get_agents)."""
         ...
 
-    def disable_agent(self, owner_id: str, agent_id: str) -> bool:
-        """Turn an agent off, and so all its keys. False if there's no such agent."""
+    def disable_agent(self, owner_id: str, agent_id: str) -> dict[str, Any] | None:
+        """Turn an agent off, and so all its keys. Returns the agent; None if there isn't one."""
         ...
 
     def enable_agent(
-        self, owner_id: str, agent_id: str, check: Callable[[dict[str, Any]], Refused | None]
-    ) -> tuple[Refused | None, str]:
-        """Turn an agent on again if *check* accepts the user's code: (why not, its name).
+        self,
+        owner_id: str,
+        agent_id: str,
+        check: Callable[[dict[str, Any]], Refused | None],
+        notice: Callable[[str], Entry],
+    ) -> tuple[Refused | None, dict[str, Any] | None]:
+        """Turn an agent on again if *check* accepts the user's code.
 
-        *check* gets the user's codes, as in change_codes. Never call this from a tool.
+        *check* gets the user's codes, as in change_codes. It isn't asked if the agent is on
+        already. *notice* gives the entry that tells the user, from the agent's name; it's saved
+        with the change. Returns why not, and the agent. Never call this from a tool.
         """
         ...
 
@@ -558,22 +566,27 @@ class Store(Protocol):
         agent_id: str,
         days: int,
         check: Callable[[dict[str, Any]], Refused | None],
-    ) -> tuple[Refused | None, str, str]:
-        """Make a key if *check* accepts the user's code: (why not, the agent's name, the key).
+        notice: Callable[[str], Entry],
+    ) -> tuple[Refused | None, dict[str, Any] | None, str]:
+        """Make a key if *check* accepts the user's code: (why not, the key's entry, the key).
 
-        The key isn't stored, so this is the only time it's seen. Never call this from a tool.
+        The entry is as in get_agents, plus the agent's name as "agent". The key isn't stored, so
+        this is the only time it's seen. *notice* is as in enable_agent. Never call this from a
+        tool.
         """
         ...
 
-    def cancel_agent_key(self, owner_id: str, key_id: str) -> bool:
-        """Cancel a key for good. False if there's no such key."""
+    def cancel_agent_key(self, owner_id: str, key_id: str) -> dict[str, Any] | None:
+        """Cancel a key for good. Returns its entry; None if there's no such key."""
         ...
 
     def get_codes_state(self, owner_id: str) -> dict[str, Any]:
         """codes_set_up, and approvals_locked_until (or None)."""
         ...
 
-    def change_codes(self, owner_id: str, work: Callable[[dict[str, Any]], T]) -> T:
+    def change_codes(
+        self, owner_id: str, work: Callable[[dict[str, Any]], T], notice: Entry | None = None
+    ) -> T:
         """Run *work* on a user's codes with the row locked, and save what it changed."""
         ...
 

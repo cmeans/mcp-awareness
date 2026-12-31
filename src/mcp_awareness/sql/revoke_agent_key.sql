@@ -5,4 +5,4 @@
 */
 UPDATE agent_keys SET revoked = COALESCE(revoked, now())
 WHERE owner_id = %s AND id = %s
-RETURNING id
+RETURNING agent_id
