@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Highlights
 - **Replies use fewer tokens.** Lists are almost a quarter smaller, and four tools no longer send the old versions of each entry unless you ask for them.
 - **An agent's key can live in your computer's password store.** `mcp-awareness-key` keeps it there and hands it to Claude Code, on macOS, Windows and Linux.
-- **You can see who uses your server.** `get_stats` shows how many calls each agent or app made.
+- **You can see who uses your server.** `get_stats` shows how many calls each agent or app made, if they sign in with a named key or OAuth.
 - **The site has its page.** The site is still off by default. People can set up an authenticator app there and answer requests, but so far there's nothing to approve except a test.
 - **If you use Claude.ai, disconnect and reconnect Awareness after upgrading,** because six tools changed. [The steps](https://github.com/cmeans/mcp-awareness/releases/tag/v0.21.0) are short.
 
@@ -22,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_stats` also shows how many calls each agent or app made, so you can find out what is using the server. An agent shows up by name if it has its own named key. ([#603](https://github.com/cmeans/mcp-awareness/pull/603))
 - The server side of the site can also list what agents asked a person to approve, and take their answer: approve, with a code, or decline. ([#608](https://github.com/cmeans/mcp-awareness/pull/608))
 - The site, which is off by default, has its page: people can set up their codes and answer requests in a browser. It comes with the Docker image. In a checkout, `scripts/fetch-page.py` gets it. ([#618](https://github.com/cmeans/mcp-awareness/pull/618))
-- `mcp-awareness-key` keeps an agent's key in your computer's password store (macOS, Windows or Linux) and hands it to Claude Code when it connects, so no key is written in a settings file. Install it with `mcp-awareness-server[keys]`; see [the guide](https://github.com/cmeans/mcp-awareness/blob/main/docs/auth-setup.md#mcp-awareness-key). ([#602](https://github.com/cmeans/mcp-awareness/pull/602))
+- `mcp-awareness-key` keeps an agent's key in your computer's password store (macOS, Windows or Linux) and hands it to Claude Code when it connects, so no key is written in a settings file. [The guide](https://github.com/cmeans/mcp-awareness/blob/main/docs/auth-setup.md#mcp-awareness-key) says how to install it. ([#602](https://github.com/cmeans/mcp-awareness/pull/602))
 
 ### Changed
 - Replies use fewer tokens. They no longer have extra spacing, which was almost a quarter of each list, and accents and other alphabets are sent as they are. `search`, `get_intentions`, `get_related` and `get_deleted` leave out the old versions of each entry. To see them, use `get_knowledge(include_history="true")`, plus `entry_type` for an intention or a record, or `get_deleted(include_history="true")` for the trash. ([#615](https://github.com/cmeans/mcp-awareness/pull/615))
