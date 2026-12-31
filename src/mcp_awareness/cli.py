@@ -644,7 +644,7 @@ def _user_export(dsn: str, args: argparse.Namespace) -> None:
             {k: v.isoformat() for k, v in session.items()} for session in cur.fetchall()
         ]
 
-        # Whether codes for approving are set up (never what makes them)
+        # Whether codes for the site are set up (never what makes them)
         cur.execute(
             "SELECT 1 FROM one_time_codes WHERE owner_id = %s AND secret IS NOT NULL",
             (args.user_id,),
@@ -708,7 +708,7 @@ def _user_delete(dsn: str, args: argparse.Namespace) -> None:
 
 
 def _user_reset_codes(dsn: str, args: argparse.Namespace) -> None:
-    """Remove a user's codes for approving, and sign them out of the site."""
+    """Remove a user's codes for the site, and sign them out of it."""
     import psycopg
 
     with psycopg.connect(dsn) as conn, conn.cursor() as cur:
@@ -759,7 +759,7 @@ def user_main() -> None:
     # reset-codes
     rc = sub.add_parser(
         "reset-codes",
-        help="Remove a user's codes for approving on the site (check first that it's them)",
+        help="Remove a user's codes for the site (check first that it's them)",
     )
     rc.add_argument("user_id", help="User ID")
 

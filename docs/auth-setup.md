@@ -63,7 +63,7 @@ AWARENESS_DEFAULT_OWNER=                  # fallback owner for stdio/unauthentic
    claude mcp add --transport http awareness https://your-host/mcp --header "Authorization: Bearer <key>"
    ```
 
-That applies to this folder only, and writes the key into Claude Code's settings file. To keep keys in your computer's password store instead, or if several agents work in the same folder, use [`mcp-awareness-key`](#mcp-awareness-key).
+That writes the key into Claude Code's settings file. It applies to this folder or, in a git repository, to the whole repository, its worktrees included. If several agents work in the same folder or repository, or to keep keys in your computer's password store instead, use [`mcp-awareness-key`](#mcp-awareness-key).
 
 **Claude Code** — by signing in as you, with an OAuth client from your provider. Agents that share a sign-in look like one. It asks for the client secret:
 ```bash
@@ -204,6 +204,8 @@ A key is stored for one agent at one server. If Claude Code is connecting to ano
 claude mcp add-json --scope user awareness '{"type": "http", "url": "https://your-host/mcp", "headersHelper": "mcp-awareness-key headers --agent dev-website"}'
 ```
 
+That's for all your folders. If you added Awareness with `claude mcp add` before, that entry still wins in its folder or repository, so Claude Code keeps connecting the old way there. Run `claude mcp remove awareness -s local` in it.
+
 On Windows, where the shells treat quotes differently, put it into `%USERPROFILE%\.claude.json` yourself, under `mcpServers`:
 
 ```json
@@ -232,7 +234,7 @@ mcp-awareness-user set-password alice
 # List active users
 mcp-awareness-user list
 
-# Remove someone's codes for approving on the site, if they lost them (make sure it's them)
+# Remove someone's codes for the site, if they lost them (make sure it's them)
 mcp-awareness-user reset-codes alice
 
 # Export user data as JSON (GDPR)
