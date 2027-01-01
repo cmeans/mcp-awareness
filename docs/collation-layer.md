@@ -232,9 +232,9 @@ def is_suppressed(alert, suppressions) -> bool:
             if s.escalation_override:
                 # Check if conditions warrant breaking through
                 if alert.level_exceeds(s.suppress_level):
-                    return False  # Escalated — don't suppress
+                    continue  # Escalated — this one doesn't cover it, but another may
                 if alert.has_worsened_significantly(s.original_value):
-                    return False  # Worsened — don't suppress
+                    continue  # Worsened
             return True  # Suppressed
     return False  # No matching suppression
 ```

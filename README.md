@@ -337,7 +337,7 @@ The server exposes 32 MCP tools. Clients that support MCP resources also get 6 r
 | `add_context` | Store temporal knowledge that auto-expires (default 30 days). Use for current events, milestones, or temporary states that will become stale. |
 | `learn_pattern` | Record an if/then operational rule with conditions/effects for alert matching. Use only when there's a clear "when X happens, expect Y" relationship. |
 | `set_preference` | Set a portable presentation preference (e.g., `alert_verbosity`, `check_frequency`). Upserts by key + scope. |
-| `suppress_alert` | Suppress alerts by source/tags/metric. Time-limited with escalation override — critical alerts can break through. |
+| `suppress_alert` | Suppress alerts by source/tags/metric, or all of them with `everything=true`. Time-limited with escalation override — critical alerts can break through. |
 | `remind` | Create a todo, reminder, or planned action. Optional `deliver_at` timestamp for time-based surfacing. Intentions have a lifecycle: pending → fired → active → completed. |
 | `update_intention` | Transition an intention state: pending → fired → active → completed/snoozed/cancelled. |
 | `acted_on` | Log that you took action because of an entry. Tags inherited from the entry. |

@@ -969,11 +969,66 @@ class TestSuppressAlertTool:
 
     @pytest.mark.anyio
     async def test_suppress_alert_global(self) -> None:
-        result = await server_mod.suppress_alert(reason="silence everything")
-        data = json.loads(result)
-        assert data["status"] == "ok"
+        nas: dict[str, Any] = {"source": "nas", "tags": ["x"]}
+        await server_mod.report_status(**nas, metrics={})
+        await server_mod.report_alert(
+            **nas, alert_id="a", level="warning", alert_type="structural", message="m"
+        )
+        assert json.loads(await server_mod.get_briefing())["attention_needed"] is True
+        result = await server_mod.suppress_alert(reason="a quiet night", everything=True)
+        assert json.loads(result)["status"] == "ok"
         supps = _store().get_active_suppressions(TEST_OWNER, "any-source")
         assert len(supps) == 1  # global suppression matches any source
+        assert json.loads(await server_mod.get_briefing())["attention_needed"] is False
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize(
+        ("given", "problem"),
+        [
+            ({}, "Name what to suppress"),
+            ({"source": " ", "tags": [], "metric": ""}, "Name what to suppress"),
+            ({"tags": [""]}, "A tag is blank"),
+            ({"source": "nas", "tags": ["disk", " "]}, "A tag is blank"),
+            ({"everything": True, "tags": [""]}, "A tag is blank"),
+            ({"everything": True, "source": "nas"}, "can't be combined"),
+            ({"everything": True, "tags": ["disk"]}, "can't be combined"),
+            ({"everything": True, "metric": "cpu_pct"}, "can't be combined"),
+        ],
+        ids=str,
+    )
+    async def test_hides_everything_only_when_asked(
+        self, given: dict[str, Any], problem: str
+    ) -> None:
+        """It used to hide every warning if nothing was named (#645)."""
+        with pytest.raises(ToolError) as exc_info:
+            await server_mod.suppress_alert(**given)
+        error = _parse_tool_error(exc_info)["error"]
+        assert error["code"] == "invalid_parameter"
+        assert problem in error["message"] and "Nothing was suppressed" in error["message"]
+        assert _store().count_active_suppressions(TEST_OWNER) == 0
+
+    @pytest.mark.anyio
+    async def test_names_match_exactly(self) -> None:
+        """Alerts are stored with their names as given, spaces included."""
+        nas: dict[str, Any] = {"source": "nas ", "tags": ["x"]}
+        await server_mod.report_status(**nas, metrics={})
+        await server_mod.report_alert(
+            **nas,
+            alert_id="a",
+            level="warning",
+            alert_type="structural",
+            message="m",
+            metric=" cpu",
+        )
+        await server_mod.suppress_alert(source="nas ", metric=" cpu")
+        assert json.loads(await server_mod.get_briefing())["attention_needed"] is False
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize("one", [{"source": "nas"}, {"tags": ["disk"]}, {"metric": "cpu_pct"}])
+    async def test_one_name_is_enough(self, one: dict[str, Any]) -> None:
+        """Some clients fill in every argument, so blank ones don't count."""
+        await server_mod.suppress_alert(**{"source": "", "tags": [], "metric": "", **one})
+        assert _store().count_active_suppressions(TEST_OWNER) == 1
 
 
 class TestAddContextTool:
