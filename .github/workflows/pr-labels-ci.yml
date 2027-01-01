@@ -25,8 +25,9 @@ name: PR Label Automation (CI)
 # If the CI workflow in ci.yml is ever renamed, update the name here too.
 #
 # LIMITATION: workflow_run triggers always run from the default branch
-# (main), not the PR branch. Changes to this file cannot be tested
-# on a PR — they take effect only after merge.
+# (main), not the PR branch. Changes to this file take effect
+# only after merge. tests/test_label_workflows.py tests the scripts, but
+# not the trigger or the conditions.
 on:
   workflow_run:
     workflows: [CI]
@@ -34,7 +35,6 @@ on:
 
 permissions:
   pull-requests: write
-  checks: read
 
 jobs:
   # When CI passes on a PR branch, promote from Awaiting CI OR CI Failed
@@ -53,35 +53,19 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
-          RUN_ID: ${{ github.event.workflow_run.id }}
-          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
         run: |
-          # Look up the associated PR.
-          # The API can 404 after a force-push (orphaned run).
-          # Capture output only on success so 404 body doesn't leak into $PR.
-          PR=""
-          API_OUT=$(gh api "repos/$REPO/actions/runs/$RUN_ID/pull_requests" \
-            --jq '.[0].number // empty' 2>&1) && PR="$API_OUT" || true
-
-          # Fallback: pull_requests array is empty for dependabot PRs.
-          # Search by head branch instead. HEAD_BRANCH comes via env
-          # (not a direct GHA expression) because fork PR branch names
-          # are contributor-controlled and allow shell metacharacters.
-          if [ -z "$PR" ]; then
-            PR=$(gh pr list --repo "$REPO" --head "$HEAD_BRANCH" --state open \
-              --json number --jq '.[0].number // empty' 2>/dev/null) || true
-          fi
+          # Find the open PR whose head commit AND head repository match this run. Not by
+          # branch: an older commit's run would move the labels while the newest one's is
+          # still going, and a fork can choose a branch name that's already used here. An
+          # API error fails the job rather than passing as "no PR".
+          PR=$(gh pr list --repo "$REPO" --state open --limit 100 \
+            --json number,headRefOid,headRepositoryOwner,headRepository \
+            --jq '[.[] | select(.headRefOid == env.HEAD_SHA and (.headRepositoryOwner.login + "/" + .headRepository.name) == env.HEAD_REPO) | .number] | first // empty')
 
           if [ -z "$PR" ]; then
-            echo "No PR associated with this workflow run — exiting"
-            exit 0
-          fi
-
-          # A result for an older commit says nothing about this one (#507).
-          PR_HEAD=$(gh pr view "$PR" --repo "$REPO" --json headRefOid --jq .headRefOid)
-          if [ "$PR_HEAD" != "$HEAD_SHA" ]; then
-            echo "The PR has newer commits than $HEAD_SHA — exiting"
+            echo "This run's commit isn't the head of an open PR — exiting"
             exit 0
           fi
 
@@ -138,30 +122,19 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
-          RUN_ID: ${{ github.event.workflow_run.id }}
-          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
         run: |
-          PR=""
-          API_OUT=$(gh api "repos/$REPO/actions/runs/$RUN_ID/pull_requests" \
-            --jq '.[0].number // empty' 2>&1) && PR="$API_OUT" || true
-
-          # HEAD_BRANCH comes via env (not a direct GHA expression)
-          # because fork PR branch names are contributor-controlled.
-          if [ -z "$PR" ]; then
-            PR=$(gh pr list --repo "$REPO" --head "$HEAD_BRANCH" --state open \
-              --json number --jq '.[0].number // empty' 2>/dev/null) || true
-          fi
+          # Find the open PR whose head commit AND head repository match this run. Not by
+          # branch: an older commit's run would move the labels while the newest one's is
+          # still going, and a fork can choose a branch name that's already used here. An
+          # API error fails the job rather than passing as "no PR".
+          PR=$(gh pr list --repo "$REPO" --state open --limit 100 \
+            --json number,headRefOid,headRepositoryOwner,headRepository \
+            --jq '[.[] | select(.headRefOid == env.HEAD_SHA and (.headRepositoryOwner.login + "/" + .headRepository.name) == env.HEAD_REPO) | .number] | first // empty')
 
           if [ -z "$PR" ]; then
-            echo "No PR associated with this workflow run — exiting"
-            exit 0
-          fi
-
-          # A result for an older commit says nothing about this one (#507).
-          PR_HEAD=$(gh pr view "$PR" --repo "$REPO" --json headRefOid --jq .headRefOid)
-          if [ "$PR_HEAD" != "$HEAD_SHA" ]; then
-            echo "The PR has newer commits than $HEAD_SHA — exiting"
+            echo "This run's commit isn't the head of an open PR — exiting"
             exit 0
           fi
 

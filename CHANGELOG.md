@@ -26,7 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With a secret path, the address that a 401 gives for the OAuth details now answers. It used to give a 401 too. ([#665](https://github.com/cmeans/mcp-awareness/pull/665))
 
 ### Maintenance
-- A push to a PR always resets its QA Gate, results for older commits no longer move labels, and removing `Dev Active` finds the result of older runs. ([#678](https://github.com/cmeans/mcp-awareness/pull/678))
+- The PR label automation is that of awareness-canvas now: a push always resets the QA Gate, only adding `QA Approved` passes it, results for older commits move no labels, and removing `Dev Active` doesn't disturb a review. ([#678](https://github.com/cmeans/mcp-awareness/pull/678))
 
 ## [0.23.0] - 2027-01-01
 

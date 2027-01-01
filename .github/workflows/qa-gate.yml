@@ -16,17 +16,19 @@
 
 name: QA Gate
 
+# Posts a "QA Gate" status on a pull request's head commit: success once QA Approved
+# is added to that commit; pending on a new commit, a reopen and the label's removal.
+# Only the maintainer applies QA Approved by convention: this doesn't check who did.
+#
 # Trigger is `pull_request_target` so the workflow file the base branch
 # (main) ships is always what runs — a PR cannot edit this file and have
-# the edit gate-bypass its own PR. `pull_request` would run the PR's
-# merge-preview version with a write-capable GITHUB_TOKEN, letting a
-# contributor with push access flip the gate logic to always-success.
-# See feedback log entry `pull_request vs pull_request_target` and PR
-# #387 retrospective.
+# the edit gate-bypass its own PR. That's safe because it never checks out
+# or runs the PR's code: it only reads the PR and posts a commit status.
 #
-# Safe with `pull_request_target` because this workflow never checks out
-# the PR branch and never executes PR code; it only reads PR labels from
-# `github.event` and posts a commit status via the GitHub API.
+# No concurrency group: by default GitHub keeps one waiting run and cancels the rest, which
+# could drop the one run allowed to post success. Runs may overlap instead, so success
+# is checked again after it's posted. If the gate stays pending with QA Approved on,
+# remove the label and add it again.
 on:
   pull_request_target:
     branches: [main]
@@ -34,38 +36,101 @@ on:
 
 permissions:
   statuses: write
+  pull-requests: read
 
 jobs:
   qa-approved:
     runs-on: ubuntu-latest
+    timeout-minutes: 5 # a hung API call mustn't hold the gate for hours
     steps:
       - name: Set QA status
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          ACTION: ${{ github.event.action }}
-          PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
           REPO: ${{ github.repository }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR: ${{ github.event.pull_request.number }}
+          EVENT_SHA: ${{ github.event.pull_request.head.sha }}
+          ACTION: ${{ github.event.action }}
+          LABEL: ${{ github.event.label.name }}
         run: |
-          # PR_LABELS / REPO / HEAD_SHA come via env (not direct GHA
-          # expressions) so contributor-controlled values cannot be
-          # interpolated into the shell command line. JSON-encoded label
-          # array means embedded quotes/backticks are escaped.
-          #
-          # Only adding or removing a label can approve. After a push, the
-          # event still has the labels from before it: pr-labels.yml takes
-          # "QA Approved" off, but with GITHUB_TOKEN, which starts no new run
-          # of this workflow, so the new commit would stay approved (#507).
-          if [[ "$ACTION" == labeled || "$ACTION" == unlabeled ]] \
-            && echo "$PR_LABELS" | grep -q '"QA Approved"'; then
-            STATE="success"
-            DESC="QA testing completed"
-          else
-            STATE="pending"
-            DESC="Waiting for QA — add 'QA Approved' label when testing is complete"
+          set -euo pipefail
+          PENDING="Waiting for QA — add 'QA Approved' label when testing is complete"
+          post() {
+            for i in 1 2 3; do
+              gh api "repos/$REPO/statuses/$EVENT_SHA" --method POST \
+                -f state="$1" -f description="$2" -f context="QA Gate" > /dev/null && break
+              [ "$i" = 3 ] && return 1
+              sleep 5
+            done
+            echo "QA Gate: $1 on $EVENT_SHA"
+          }
+          # Sets HEAD and APPROVED (true|false: QA Approved on the PR) from the PR as
+          # it is now. Fails if gh fails or the second field isn't true or false: on
+          # an HTTP error gh prints the error's body, which mustn't be read as an
+          # answer. (A head that isn't the event's commit is handled as stale.)
+          live() {
+            local out query
+            query='[.head.sha, ([.labels[].name] | index("QA Approved") != null)] | @tsv'
+            out=$(gh api "repos/$REPO/pulls/$PR" --jq "$query") || return 1
+            read -r HEAD APPROVED <<< "$out"
+            case "$APPROVED" in true|false) ;; *) return 1 ;; esac
+          }
+
+          # A new commit can't have been approved yet (#507). The push event's label
+          # list still holds "QA Approved" for a moment, until pr-labels.yml removes
+          # it, and that removal (made with GITHUB_TOKEN) never triggers this
+          # workflow again.
+          case "$ACTION" in
+            opened|synchronize|reopened)
+              post pending "$PENDING"
+              exit 0
+              ;;
+          esac
+
+          # The approval's removal: post pending before reading anything, so a
+          # failed read can't leave an earlier success standing. (Pending on a
+          # commit that's no longer the head is harmless.)
+          if [ "$ACTION" = unlabeled ] && [ "$LABEL" = "QA Approved" ]; then
+            post pending "$PENDING"
+            exit 0
           fi
-          gh api "repos/$REPO/statuses/$HEAD_SHA" \
-            --method POST \
-            -f state="$STATE" \
-            -f description="$DESC" \
-            -f context="QA Gate"
+
+          if ! live; then
+            echo "Couldn't read the PR; not changing QA Gate"
+            exit 1
+          fi
+          if [ "$HEAD" != "$EVENT_SHA" ]; then
+            # A newer commit landed after this label event; its own run sets its status.
+            echo "Stale event: $EVENT_SHA is no longer the head ($HEAD); not changing QA Gate"
+            exit 0
+          fi
+
+          if [ "$ACTION" = labeled ] && [ "$LABEL" = "QA Approved" ]; then
+            if [ "$APPROVED" != "true" ]; then
+              echo "QA Approved was added but isn't on the PR now"
+              post pending "$PENDING"
+              exit 0
+            fi
+            post success "QA testing completed"
+            # Runs can overlap: if the label came off or a commit landed while
+            # this one ran, take the success back. A failed read takes it back
+            # too (and fails the run), since nothing else would.
+            if ! live; then
+              echo "Recheck: couldn't read the PR; taking success back"
+              post pending "$PENDING"
+              exit 1
+            fi
+            if [ "$HEAD" != "$EVENT_SHA" ] || [ "$APPROVED" != "true" ]; then
+              echo "Recheck: head $HEAD, QA Approved $APPROVED; taking success back"
+              post pending "$PENDING"
+            fi
+            exit 0
+          fi
+
+          # Any other label event can only make the gate stricter: QA Approved
+          # still on the PR right after a push isn't approval of the new commit.
+          if [ "$APPROVED" != "true" ]; then
+            echo "QA Approved isn't on the PR"
+            post pending "$PENDING"
+          else
+            echo "QA Approved present, but this $ACTION event is for '$LABEL'; not changing QA Gate"
+          fi
