@@ -168,7 +168,10 @@ CREATE TABLE IF NOT EXISTS read_totals (
     last_read  TIMESTAMPTZ NOT NULL,
     PRIMARY KEY (entry_id, owner_id, reader)
 );
+/* A server can start before the migration runs, so this counts the reads too. */
 DO $do$
+DECLARE
+    forced BOOLEAN;
 BEGIN
     IF EXISTS (
         /* reads the catalog, no entries */
@@ -178,11 +181,34 @@ BEGIN
         RETURN;
     END IF;
 
+    /* Count the reads there are. Forced row-level security would hide them from a role that
+       owns the tables but isn't a superuser. The lock keeps others from adding reads until
+       the trigger is there. */
+    LOCK TABLE reads IN ACCESS EXCLUSIVE MODE;
+    SELECT /* the catalog's; semgrep:allow awareness-sql-missing-owner-id */
+        relforcerowsecurity INTO forced FROM pg_class WHERE oid = 'reads'::regclass;
+    IF forced THEN
+        ALTER TABLE reads NO FORCE ROW LEVEL SECURITY;
+    END IF;
+    INSERT INTO read_totals (entry_id, owner_id, reader, read_count, last_read)
+    SELECT entry_id, owner_id, COALESCE(platform, ''), COUNT(*), MAX(timestamp)
+    FROM reads GROUP BY 1, 2, 3;
+    IF forced THEN
+        ALTER TABLE reads FORCE ROW LEVEL SECURITY;
+    END IF;
+
     CREATE FUNCTION count_reads() RETURNS trigger LANGUAGE plpgsql AS $fn$
         BEGIN
+            IF NOT EXISTS (SELECT owner_id FROM added) THEN
+                RETURN NULL;
+            END IF;
+            /* One at a time for each owner. 0.23.0 and earlier log a call's reads one by one,
+               in any order, so two calls could wait for each other's totals. */
+            PERFORM pg_advisory_xact_lock(hashtextextended('reads:' || o.owner_id, 0))
+            FROM (SELECT DISTINCT owner_id FROM added ORDER BY owner_id) o;
             INSERT INTO read_totals AS t (entry_id, owner_id, reader, read_count, last_read)
             SELECT entry_id, owner_id, COALESCE(platform, ''), COUNT(*), MAX(timestamp) FROM added
-            GROUP BY 1, 2, 3 ORDER BY 1, 2, 3
+            GROUP BY 1, 2, 3
             ON CONFLICT (entry_id, owner_id, reader) DO UPDATE
                 SET read_count = t.read_count + EXCLUDED.read_count,
                     last_read = GREATEST(t.last_read, EXCLUDED.last_read);

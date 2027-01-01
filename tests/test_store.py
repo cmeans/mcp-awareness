@@ -4073,3 +4073,10 @@ def test_read_cleanup_logs_errors(store, caplog, monkeypatch):
         patched.setattr(store._pool, "connection", broken)
         store._cleanup_reads()
     assert "Read cleanup failed: RuntimeError: no connection" in caplog.text
+
+
+def test_someone_elses_read_of_a_shared_entry(store):
+    """It doesn't make the entry read for its owner."""
+    shared = _readable(store, "_system")
+    store.log_read(TEST_OWNER, [shared], "search")
+    assert [e.id for e in store.get_unread("_system")] == [shared]

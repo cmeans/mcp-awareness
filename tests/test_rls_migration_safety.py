@@ -707,7 +707,7 @@ def test_reply_sizes_migration(migration_test_dsn: str) -> None:
 class TestReadTotalsMigration:
     """The migration that keeps totals of an entry's reads (#599)."""
 
-    _REVISION = "v7q8r9s0t1u2"
+    _REVISION = "0022_keep_read_totals"
     _PREVIOUS = "u6p7q8r9s0t1"
     _READ = "INSERT INTO reads (owner_id, entry_id, timestamp) VALUES (%s, 'e', %s)"
     _TOTALS = (
@@ -759,6 +759,49 @@ class TestReadTotalsMigration:
         with psycopg.connect(dsn) as conn:
             assert conn.execute("SELECT to_regclass('read_totals')").fetchone() == (None,)
             conn.execute(self._READ, ("alice", "2026-01-05"))  # no trigger left behind
+
+    def test_server_started_before_the_migration(self, migration_test_dsn: str) -> None:
+        """It counts the reads before it deletes old ones, and the migration keeps that."""
+        dsn = migration_test_dsn
+        _upgrade_to(dsn, self._PREVIOUS)
+        with psycopg.connect(dsn) as conn:
+            conn.execute(
+                "INSERT INTO entries (id, owner_id, type, source, created)"
+                " VALUES ('e', 'alice', 'note', 's', now())"
+            )
+            for day in ("2026-01-01", "2026-01-02"):
+                conn.execute(self._READ, ("alice", day))
+        store = PostgresStore(dsn)
+        store._cleanup_reads()
+        assert store.get_reads("alice") == []
+        store._pool.close()
+        _upgrade_to(dsn, self._REVISION)
+        with psycopg.connect(dsn) as conn:
+            assert conn.execute(self._TOTALS).fetchall() == [("alice", 2, "2026-01-02")]
+            forced = "SELECT relname FROM pg_class WHERE relforcerowsecurity ORDER BY 1"
+            assert {("reads",), ("read_totals",)} <= set(conn.execute(forced).fetchall())
+
+    def test_the_release_before_cant_deadlock(self, migration_test_dsn: str) -> None:
+        """It logs reads one by one, so two calls can do it in opposite orders."""
+        dsn = migration_test_dsn
+        _upgrade_to(dsn, self._REVISION)
+        log = "INSERT INTO reads (owner_id, entry_id) VALUES ('alice', %s)"
+        with psycopg.connect(dsn) as first, psycopg.connect(dsn) as second:
+            for entry_id in ("a", "b"):
+                first.execute(
+                    "INSERT INTO entries (id, owner_id, type, source, created)"
+                    " VALUES (%s, 'alice', 'note', 's', now())",
+                    (entry_id,),
+                )
+            first.commit()
+            first.execute(log, ("a",))
+            second.execute("SET lock_timeout = '300ms'")
+            second.commit()
+            # It waits at its first read already, and holds nothing the other one needs.
+            with pytest.raises(psycopg.errors.LockNotAvailable):
+                second.execute(log, ("b",))
+            second.rollback()
+            first.execute(log, ("b",))
 
     def test_same_as_a_new_database(self, migration_test_dsn: str, pg_dsn: str) -> None:
         _upgrade_to(migration_test_dsn, self._REVISION)

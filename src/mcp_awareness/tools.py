@@ -1709,6 +1709,8 @@ async def get_unread(since: str | None = None, limit: int | None = None) -> str:
     Expired entries are included: 'expires' says when.
     Only calls that return full entries count as reads, so an entry that is
     only ever scanned with mode='list' is unread.
+    An agent's repeated read of an entry within an hour isn't logged, so an entry
+    read minutes ago can look unread if since is less than an hour or two back.
     since: optional — only consider reads after this timestamp, so
     'unread in the last 30 days' is possible even if something was read
     6 months ago.
