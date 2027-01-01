@@ -637,8 +637,12 @@ class PostgresStore:
         language: str | None = None,
         limit: int | None = None,
         offset: int | None = None,
+        include_expired: bool = False,
     ) -> list[Entry]:
-        """Get knowledge entries (patterns, context, preferences, notes)."""
+        """Get knowledge entries (patterns, context, preferences, notes).
+
+        Expired entries are left out unless include_expired is set.
+        """
         if entry_type is not None:
             clauses: list[psql.Composable] = [psql.SQL("type = %s")]
             params: list[Any] = [entry_type.value]
@@ -677,6 +681,8 @@ class PostgresStore:
         if language is not None:
             clauses.append(psql.SQL("language = %s::regconfig"))
             params.append(language)
+        if not include_expired:
+            clauses.append(psql.SQL("(expires IS NULL OR expires > now())"))
         where = psql.SQL(" AND ").join(clauses)
         # Push LIMIT/OFFSET to SQL unless include_history="only" (post-filter changes count)
         sql_limit = limit if include_history != "only" else None
@@ -1608,6 +1614,7 @@ class PostgresStore:
         until: datetime | None = None,
         limit: int = 10,
         ids: list[str] | None = None,
+        include_expired: bool = False,
     ) -> SearchResults:
         """Hybrid search: vector + FTS fused via Reciprocal Rank Fusion.
 
@@ -1649,6 +1656,8 @@ class PostgresStore:
         if ids is not None:
             clauses.append(psql.SQL("e.id = ANY(%s)"))
             filter_params.append(list(ids))
+        if not include_expired:
+            clauses.append(psql.SQL("(e.expires IS NULL OR e.expires > now())"))
         where = psql.SQL(" AND ").join(clauses)
         # At least the caller's limit, so one branch alone can fill it (#428), and
         # never fewer than 50.
@@ -1715,6 +1724,7 @@ class PostgresStore:
         until: datetime | None = None,
         limit: int = 10,
         ids: list[str] | None = None,
+        include_expired: bool = False,
     ) -> list[tuple[Entry, float]]:
         """hybrid_search, as (entry, rrf_score) pairs."""
         results = self.hybrid_search(
@@ -1730,6 +1740,7 @@ class PostgresStore:
             until=until,
             limit=limit,
             ids=ids,
+            include_expired=include_expired,
         )
         return [(hit.entry, hit.score) for hit in results.hits]
 

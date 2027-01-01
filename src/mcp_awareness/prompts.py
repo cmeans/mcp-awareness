@@ -87,7 +87,7 @@ async def agent_instructions() -> str:
 @_srv.mcp.prompt(
     name="project_context",
     description=(
-        "Get everything awareness knows about a project — knowledge entries, "
+        "Get what awareness knows about a project — current knowledge entries, "
         "status, active alerts, and relevant patterns. Pass the repo name "
         "(e.g., 'mcp-awareness') to get a composed project briefing."
     ),
@@ -244,7 +244,9 @@ async def catchup(hours: int = 24) -> str:
     """Compose a catchup summary of recently updated entries."""
     since = now_utc() - timedelta(hours=hours)
     oid = _srv._owner_id()
-    recent = _srv.store.get_knowledge(oid, include_history="true", since=since)
+    recent = _srv.store.get_knowledge(
+        oid, include_history="true", since=since, include_expired=True
+    )
     recent_alerts = _srv.store.get_active_alerts(oid, since=since)
 
     parts: list[str] = [f"# Catchup — last {hours} hours"]
@@ -275,6 +277,8 @@ async def catchup(hours: int = 24) -> str:
                     desc = desc[:150] + "..."
                 has_changelog = "changelog" in e.data
                 marker = " [updated]" if has_changelog else " [new]"
+                if e.is_expired():
+                    marker += " [expired]"
                 parts.append(f"- {desc}{marker}")
 
     return "\n".join(parts)
