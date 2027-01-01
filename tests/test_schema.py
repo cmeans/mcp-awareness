@@ -18,6 +18,8 @@
 
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from mcp_awareness.schema import (
     Entry,
     EntryType,
@@ -25,6 +27,7 @@ from mcp_awareness.schema import (
     now_utc,
     parse_iso,
     severity_rank,
+    shorten,
 )
 
 
@@ -247,6 +250,42 @@ def test_to_list_dict_intention_includes_goal_state():
     assert d["goal"] == "Pick up milk"
     assert d["state"] == "pending"
     assert "data" not in d
+
+
+@pytest.mark.parametrize(
+    ("text", "short", "cut"),
+    [
+        ("Two\nlines", "Two\nlines", False),
+        ("a" * 200, "a" * 200, False),
+        ("a" * 100 + "\n" * 90 + "b" * 50, "a" * 100 + " " + "b" * 50, False),
+        ("a" * 190 + " " + "b" * 50, "a" * 190 + "…", True),
+        ("a" * 199 + " b", "a" * 199 + "…", True),
+        ("牛" * 300, "牛" * 199 + "…", True),
+        (None, "", False),
+        (5, "5", False),
+        ("short " + "a" * 300, "short " + "a" * 193 + "…", True),
+        ("a" * 150 + " " + "b" * 300, "a" * 150 + "…", True),
+        ("a" * 149 + " " + "b" * 300, "a" * 149 + " " + "b" * 49 + "…", True),
+    ],
+)
+def test_shorten(text: object, short: str, cut: bool) -> None:
+    assert shorten(text) == (short, cut)
+    assert len(short) <= 200
+
+
+def test_to_list_dict_shortens_a_long_goal() -> None:
+    entry = Entry(
+        id=make_id(),
+        type=EntryType.INTENTION,
+        source="s",
+        tags=[],
+        created=now_utc(),
+        expires=None,
+        data={"goal": "word " * 100, "state": "fired"},
+    )
+    assert entry.to_list_dict()["goal_cut"] is True
+    assert len(entry.to_list_dict()["goal"]) <= 200
+    assert entry.to_dict()["data"]["goal"] == "word " * 100
 
 
 def test_to_list_dict_preference_includes_key_value_scope():

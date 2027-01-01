@@ -122,13 +122,14 @@ def _check_unsupported_language(text: str, resolved: str) -> None:
 @_timed
 async def get_briefing() -> str:
     """Get the awareness briefing. Call this at conversation start.
-    Returns a compact summary (~200 tokens all-clear, ~500 with issues).
+    Returns a compact summary (~200 tokens all-clear, more with issues or reminders).
     If attention_needed is true, mention the suggested_mention or compose
     your own from the source headlines. If false, nothing to report.
     Pre-filtered through patterns and suppressions — no further processing needed.
     Also fires any pending intentions whose `deliver_at` has passed and
-    surfaces currently-fired intentions inline in the briefing. A follow-up
-    `get_intentions(state='fired')` is redundant after this call.
+    lists currently-fired intentions, at most 10, each with the start of its
+    goal. If one has `goal_cut`, read it in full before acting on it:
+    `get_intentions(entry_id=...)`.
     This tool always returns structured JSON. If you receive an unstructured
     error, the failure is in the transport or platform layer, not in awareness."""
     return to_reply(generate_briefing(_srv.store, _srv._owner_id()))
@@ -257,7 +258,7 @@ async def get_knowledge(
     mode: omit for full entries, 'list' for metadata only (id, type, source,
     description, tags, created, updated, read_count, last_read, logical_key,
     expires, created_by and updated_by if there are any, plus short type-specific
-    fields: goal/state for intentions, key/value/scope for preferences,
+    fields: goal (shortened)/state for intentions, key/value/scope for preferences,
     metric/suppress_level for suppressions, schema_ref/schema_version
     for records — no content or changelog). Use
     'list' to orient before pulling full entries. Only full entries count as
@@ -1563,7 +1564,8 @@ async def get_deleted(
     Returns entries with their IDs so they can be restored via restore_entry.
     If the user turned on auto_cleanup, they're removed for good after 30 days.
     since: ISO 8601 timestamp — only return entries deleted after this time.
-    mode: omit for full entries, 'list' for metadata only.
+    mode: omit for full entries, 'list' for metadata only. In the list, an
+        intention's long goal is shortened (`goal_cut`); full entries have all of it.
     include_history: 'true' to include each entry's change history in full entries;
         omit or 'false' to leave it out.
     Use limit/offset for pagination."""
@@ -1782,8 +1784,8 @@ async def remind(
         transitions it via update_intention(state='fired') (or 'active'/'completed'
         /'cancelled'/'snoozed') when ready to act.
     `get_briefing` is the trigger that both fires due intentions and surfaces
-    fired ones — no separate read is needed to see your own handoff once it
-    auto-fires.
+    fired ones. It shows the first 200 characters of a goal, so start with what it's
+    about. get_intentions(entry_id=...) returns all of it.
     constraints: optional preferences or requirements (e.g., 'organic, budget-conscious').
     urgency: 'low', 'normal', or 'high'. High-urgency intentions surface more prominently.
     recurrence: reserved for future use. Currently only one-shot intentions are supported.
@@ -1828,21 +1830,26 @@ async def get_intentions(
     tags: list[str] | None = None,
     mode: str | None = None,
     limit: int | None = None,
+    entry_id: str | None = None,
 ) -> str:
-    """Get intentions, optionally filtered by state, source, or tags.
+    """Get intentions, optionally filtered by state, source, tags, or ID.
     Valid states: 'pending', 'fired', 'active', 'completed', 'snoozed', 'cancelled'.
-    Fired intentions are already included in `get_briefing`'s output; use
-    this tool to drill into other states ('active', 'pending', 'snoozed') or
-    to filter by source/tags. Pending intentions without `deliver_at` are
-    not auto-fired by `get_briefing` — surface them via state='pending'
-    when you want to act on the open-ended backlog.
-    mode: omit for full entries, 'list' for metadata only. For earlier states, use
+    `get_briefing` lists up to 10 fired intentions, with long goals shortened.
+    entry_id: only this intention, to read its whole goal. Use the other filters
+    for other states ('active', 'pending', 'snoozed') or a source or tags.
+    Pending intentions without `deliver_at` are not auto-fired by `get_briefing` —
+    surface them via state='pending' when you want to act on the open-ended backlog.
+    mode: omit for full entries, 'list' for metadata only, with long goals
+    shortened (`goal_cut`). For earlier states, use
     get_knowledge(entry_type='intention', include_history='true').
     This tool always returns structured JSON."""
-    if limit is None:
-        limit = DEFAULT_QUERY_LIMIT
+    pv = _validate_pagination(limit, None)
+    if isinstance(pv, str):
+        _error_response("invalid_parameter", pv, retryable=False, param="limit", value=limit)
+    limit, _ = pv
+    assert limit is not None  # _validate_pagination guarantees a default
     entries = _srv.store.get_intentions(
-        _srv._owner_id(), state=state, source=source, tags=tags, limit=limit + 1
+        _srv._owner_id(), state=state, source=source, tags=tags, limit=limit + 1, entry_id=entry_id
     )
     if mode == "list":
         page = _paginate([e.to_list_dict() for e in entries], limit, None)

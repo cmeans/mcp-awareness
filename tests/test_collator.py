@@ -16,6 +16,7 @@
 
 """Tests for collation logic: suppression evaluation, pattern matching, briefing generation."""
 
+import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
@@ -1220,6 +1221,138 @@ class TestGenerateBriefing:
         assert len(briefing["fired_intentions"]) == 10
         assert "15 intentions ready" in briefing["summary"]
         assert "10 intentions ready" not in briefing["summary"]
+
+    def test_briefing_shortens_long_goals(self, store):
+        """The list and the mention stay short, and say how to get the rest."""
+        for i in range(12):
+            entry = Entry(
+                id=make_id(),
+                type=EntryType.INTENTION,
+                source="personal",
+                tags=["handoff"],
+                created=now_utc(),
+                expires=None,
+                data={
+                    "goal": "Buy milk"
+                    if i == 0
+                    else f"Handoff {i}.\n\n" + "All the details. " * 200,
+                    "state": "fired",
+                    "urgency": {0: "high", 1: "high"}.get(i, "normal"),
+                },
+            )
+            store.add(TEST_OWNER, entry)
+
+        briefing = generate_briefing(store, TEST_OWNER)
+        fired = briefing["fired_intentions"]
+        by_goal = {one["goal"][:10]: one for one in fired}
+        assert "goal_cut" not in by_goal["Buy milk"]
+        long = by_goal["Handoff 1."]
+        assert long["goal_cut"] is True
+        assert long["goal"].startswith("Handoff 1. All the details. All")
+        assert all(len(one["goal"]) <= 200 for one in fired)
+        assert "get_intentions(entry_id=" in briefing["fired_intentions_note"]
+        assert "2 more aren't shown" in briefing["fired_intentions_note"]
+        mention = briefing["suggested_mention"]
+        assert mention == f"INTENTION: {fired[0]['goal']} (11 more intentions ready)"
+        assert len(json.dumps(briefing)) < 6000
+
+    def test_briefing_always_tells_the_servers_own_notices(self, store):
+        """They're first, whole, and in the mention, however many others are more urgent."""
+        notice = "Tell the user: a key was made. " + "a-long-name " * 30 + "If not, act at once."
+        for i in range(14):
+            store.add(
+                TEST_OWNER,
+                Entry(
+                    id=make_id(),
+                    type=EntryType.INTENTION,
+                    source="awareness-server" if i < 2 else "project",
+                    tags=[],
+                    created=now_utc(),
+                    expires=None,
+                    data={
+                        "goal": f"{notice} {i}" if i < 2 else f"Handoff {i}",
+                        "state": "fired",
+                        "urgency": "high",
+                    },
+                ),
+            )
+        briefing = generate_briefing(store, TEST_OWNER)
+        first = [one["goal"] for one in briefing["fired_intentions"][:2]]
+        assert sorted(first) == [f"{notice} 0", f"{notice} 1"]
+        mention = briefing["suggested_mention"]
+        assert all(goal in mention for goal in first)
+        assert mention.count("Handoff") == 1
+        assert mention.endswith("(11 more intentions ready)")
+
+    def test_the_servers_notices_leave_room_for_others(self, store):
+        """Nobody has to close the notices, so they pile up. Reminders still show."""
+
+        def add(source: str, goal: str, urgency: str) -> None:
+            data = {"goal": goal, "state": "fired", "urgency": urgency}
+            store.add(
+                TEST_OWNER,
+                Entry(
+                    id=make_id(),
+                    type=EntryType.INTENTION,
+                    source=source,
+                    tags=[],
+                    created=now_utc(),
+                    expires=None,
+                    data=data,
+                ),
+            )
+
+        for i in range(12):
+            add("awareness-server", f"Notice {i}", "high")
+        add("personal", "Take the medicine", "high")
+        briefing = generate_briefing(store, TEST_OWNER)
+        goals = [one["goal"] for one in briefing["fired_intentions"]]
+        assert len(goals) == 10
+        assert goals[-1] == "Take the medicine"
+        assert "Take the medicine" in briefing["suggested_mention"]
+        assert "3 more aren't shown" in briefing["fired_intentions_note"]
+
+        for i in range(8):
+            add("personal", f"Later {i}", "low")
+        goals = [one["goal"] for one in generate_briefing(store, TEST_OWNER)["fired_intentions"]]
+        assert [goal.startswith("Notice") for goal in goals] == [True] * 5 + [False] * 5
+        assert goals[5] == "Take the medicine"
+
+    @pytest.mark.parametrize(("length", "cut"), [(600, False), (601, True)])
+    def test_the_servers_notices_have_a_limit_too(self, store, length, cut):
+        store.add(
+            TEST_OWNER,
+            Entry(
+                id=make_id(),
+                type=EntryType.INTENTION,
+                source="awareness-server",
+                tags=[],
+                created=now_utc(),
+                expires=None,
+                data={"goal": "n" * length, "state": "fired"},
+            ),
+        )
+        (one,) = generate_briefing(store, TEST_OWNER)["fired_intentions"]
+        assert len(one["goal"]) == 600
+        assert ("goal_cut" in one) is cut
+
+    def test_briefing_has_no_note_when_everything_is_shown(self, store):
+        for goal in ("Buy milk", "Call the dentist"):
+            store.add(
+                TEST_OWNER,
+                Entry(
+                    id=make_id(),
+                    type=EntryType.INTENTION,
+                    source="personal",
+                    tags=[],
+                    created=now_utc(),
+                    expires=None,
+                    data={"goal": goal, "state": "fired"},
+                ),
+            )
+        briefing = generate_briefing(store, TEST_OWNER)
+        assert "fired_intentions_note" not in briefing
+        assert briefing["suggested_mention"].endswith("(1 more intention ready)")
 
     def test_briefing_no_intentions_when_none_pending(self, store):
         """Briefing doesn't include intentions when none exist."""
