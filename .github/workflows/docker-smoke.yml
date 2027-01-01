@@ -32,6 +32,10 @@ on:
     branches: [main]
     paths:
       - "Dockerfile"
+      - "docker-entrypoint.sh"
+      - "seed_demo.py"
+      - "seed-demo.sql"
+      - "alembic/**"
       - "pyproject.toml"
       - "uv.lock"
       - ".dockerignore"
@@ -100,6 +104,24 @@ jobs:
             head -1 ./docker-entrypoint.sh | grep -qE "^#!/.*\b(bash|sh)\b"
             echo "docker-entrypoint.sh: executable with valid shebang"
           '
+
+      # As with a managed database: the account isn't a superuser, so row-level security
+      # applies to everything the image does when it starts (#601).
+      - name: Start smoke — a new database with an ordinary account
+        run: |
+          docker network create smoke
+          docker run -d --name smoke-pg --network smoke -e POSTGRES_PASSWORD=smoke pgvector/pgvector:pg17
+          for _ in $(seq 30); do docker exec smoke-pg pg_isready -q -h 127.0.0.1 && break; sleep 1; done
+          docker exec smoke-pg psql -U postgres -v ON_ERROR_STOP=1 \
+            -c "CREATE ROLE ordinary LOGIN PASSWORD 'smoke'" -c "CREATE DATABASE smoke OWNER ordinary"
+          docker exec smoke-pg psql -U postgres -d smoke -v ON_ERROR_STOP=1 -c "CREATE EXTENSION vector"
+          docker run -d --name smoke-app --network smoke -p 127.0.0.1:8420:8420 \
+            -e AWARENESS_TRANSPORT=streamable-http -e AWARENESS_HOST=0.0.0.0 \
+            -e AWARENESS_DATABASE_URL=postgresql://ordinary:smoke@smoke-pg/smoke mcp-awareness:pr-smoke
+          for _ in $(seq 60); do curl -fsS http://127.0.0.1:8420/health && break; sleep 1; done
+          docker logs smoke-app
+          curl -fsS http://127.0.0.1:8420/health
+          docker logs smoke-app 2>&1 | grep -q "Demo data loaded"
 
       # The image must hold exactly the runtime versions in uv.lock, plus the
       # project itself. An offline dry run of `uv pip sync` against the locked

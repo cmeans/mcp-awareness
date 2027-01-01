@@ -962,12 +962,8 @@ class TestGenerateBriefing:
         """The data seeded into an empty database works, and its pattern can match."""
         seed = (Path(__file__).parent.parent / "seed-demo.sql").read_text()
         with store._pool.connection() as conn:
+            conn.execute("SELECT set_config('app.current_user', %s, true)", (TEST_OWNER,))
             conn.execute(seed)
-            row = conn.execute(
-                "UPDATE entries SET owner_id = %s WHERE id LIKE 'demo-%%' RETURNING id",
-                (TEST_OWNER,),
-            ).fetchone()
-        assert row
         assert generate_briefing(store, TEST_OWNER)["evaluation"]["alerts_checked"] == 1
         pattern = store.get_patterns(TEST_OWNER, "mcp-awareness")[0]
         assert set(pattern.data["conditions"]) <= set(PATTERN_CONDITIONS)
