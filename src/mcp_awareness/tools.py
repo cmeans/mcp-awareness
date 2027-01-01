@@ -122,12 +122,12 @@ def _check_unsupported_language(text: str, resolved: str) -> None:
 @_timed
 async def get_briefing() -> str:
     """Get the awareness briefing. Call this at conversation start.
-    Returns a compact summary (~200 tokens all-clear, more with issues or reminders).
+    Returns a compact summary (~200 tokens all-clear, ~500 with issues or reminders).
     If attention_needed is true, mention the suggested_mention or compose
     your own from the source headlines. If false, nothing to report.
     Pre-filtered through patterns and suppressions — no further processing needed.
     Also fires any pending intentions whose `deliver_at` has passed and
-    lists currently-fired intentions, at most 10, each with the start of its
+    lists currently-fired intentions, at most 5, each with the start of its
     goal. If one has `goal_cut`, read it in full before acting on it:
     `get_intentions(entry_id=...)`.
     This tool always returns structured JSON. If you receive an unstructured
@@ -1784,7 +1784,7 @@ async def remind(
         transitions it via update_intention(state='fired') (or 'active'/'completed'
         /'cancelled'/'snoozed') when ready to act.
     `get_briefing` is the trigger that both fires due intentions and surfaces
-    fired ones. It shows the first 200 characters of a goal, so start with what it's
+    fired ones. It shows the first 100 characters of a goal, so start with what it's
     about. get_intentions(entry_id=...) returns all of it.
     constraints: optional preferences or requirements (e.g., 'organic, budget-conscious').
     urgency: 'low', 'normal', or 'high'. High-urgency intentions surface more prominently.
@@ -1834,7 +1834,7 @@ async def get_intentions(
 ) -> str:
     """Get intentions, optionally filtered by state, source, tags, or ID.
     Valid states: 'pending', 'fired', 'active', 'completed', 'snoozed', 'cancelled'.
-    `get_briefing` lists up to 10 fired intentions, with long goals shortened.
+    `get_briefing` lists up to 5 fired intentions, with long goals shortened.
     entry_id: only this intention, to read its whole goal. Use the other filters
     for other states ('active', 'pending', 'snoozed') or a source or tags.
     Pending intentions without `deliver_at` are not auto-fired by `get_briefing` —

@@ -29,13 +29,16 @@ from datetime import UTC, datetime
 from typing import Any
 
 from . import caller
-from .schema import SERVER_SOURCE, SHORT_GOAL, Entry, severity_rank, shorten, to_iso
+from .schema import SERVER_SOURCE, Entry, severity_rank, shorten, to_iso
 from .store import Store
 
 _URGENCY_RANK = {"low": 0, "normal": 1, "high": 2}
-_MAX_FIRED_IN_BRIEFING = 10
+# Every session reads the briefing, so it's meant to take about 500 tokens when there are
+# reminders (#677): a few of them, and only the start of each.
+_MAX_FIRED_IN_BRIEFING = 5
 # How many of those the server's own notices leave to the others, if there are that many.
-_KEPT_FOR_OTHERS = 5
+_KEPT_FOR_OTHERS = 3
+_GOAL = 100
 # The server's own notices say at the end what to do, so they get more room.
 _NOTICE_GOAL = 600
 
@@ -431,7 +434,6 @@ def generate_briefing(store: Store, owner_id: str) -> dict[str, Any]:
         )
     )
     if all_fired:
-        # Every session reads the briefing, so it says only what each one is about.
         notices = [i for i in all_fired if i.source == SERVER_SOURCE]
         others = all_fired[len(notices) :]
         room = _MAX_FIRED_IN_BRIEFING - min(len(others), _KEPT_FOR_OTHERS)
@@ -439,29 +441,26 @@ def generate_briefing(store: Store, owner_id: str) -> dict[str, Any]:
         for i in (notices[:room] + others)[:_MAX_FIRED_IN_BRIEFING]:
             goal, cut = shorten(
                 i.data.get("goal", i.data.get("description", "")),
-                _NOTICE_GOAL if i.source == SERVER_SOURCE else SHORT_GOAL,
+                _NOTICE_GOAL if i.source == SERVER_SOURCE else _GOAL,
             )
             one = {
                 "id": i.id,
                 "goal": goal,
                 "source": i.source,
-                "tags": i.tags,
                 "urgency": i.data.get("urgency", "normal"),
-                "updated": to_iso(i.updated or i.created),
+                "updated": to_iso((i.updated or i.created).replace(microsecond=0)),
             }
             shown.append(one | {"goal_cut": True} if cut else one)
         briefing["fired_intentions"] = shown
         notes = []
         if any("goal_cut" in one for one in shown):
             notes.append(
-                "Goals with goal_cut are shortened. Before acting on one, read it in full:"
-                " get_intentions(entry_id='<id>'). If your tool has no entry_id, use"
-                " state='fired' with its source and tags."
+                "goal_cut: before acting on one, read it in full:"
+                " get_intentions(entry_id='<id>'), or by state and source."
             )
         if len(all_fired) > len(shown):
             notes.append(
-                f"{len(all_fired) - len(shown)} more aren't shown:"
-                " get_intentions(state='fired', mode='list')."
+                f"{len(all_fired) - len(shown)} more: get_intentions(state='fired', mode='list')."
             )
         if notes:
             briefing["fired_intentions_note"] = " ".join(notes)
