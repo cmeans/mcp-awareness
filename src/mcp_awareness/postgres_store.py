@@ -962,23 +962,37 @@ class PostgresStore:
         cur.execute(_load_sql("soft_delete_by_id"), (now, trash_expires, owner_id, entry_id))
         return cur.rowcount > 0
 
-    def soft_delete_by_tags(self, owner_id: str, tags: list[str]) -> int:
+    def soft_delete_by_tags(
+        self,
+        owner_id: str,
+        tags: list[str],
+        source: str | None = None,
+        entry_type: EntryType | None = None,
+    ) -> int:
         """Soft-delete all entries matching ALL given tags (AND logic).
 
-        Returns the number of trashed entries.
+        ``source`` and ``entry_type`` narrow it further. Returns the number of trashed entries.
         """
         if not tags:
             return 0
         now = datetime.now(UTC)
         trash_expires = now + timedelta(days=TRASH_RETENTION_DAYS)
         # AND: entry must contain every tag — use @> for each
-        tag_clauses = psql.SQL(" AND ").join(psql.SQL("tags @> %s::jsonb") for _ in tags)
+        clauses = [psql.SQL("tags @> %s::jsonb") for _ in tags]
         params: list[Any] = [now, trash_expires, owner_id]
         params.extend(json.dumps([t]) for t in tags)
+        if source is not None:
+            clauses.append(psql.SQL("source = %s"))
+            params.append(source)
+        if entry_type is not None:
+            clauses.append(psql.SQL("type = %s"))
+            params.append(entry_type.value)
         with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             self._set_rls_context(cur, owner_id)
             cur.execute(
-                psql.SQL(_load_sql("soft_delete_by_tags")).format(tag_clauses=tag_clauses),
+                psql.SQL(_load_sql("soft_delete_by_tags")).format(
+                    filters=psql.SQL(" AND ").join(clauses)
+                ),
                 tuple(params),
             )
             affected = cur.rowcount

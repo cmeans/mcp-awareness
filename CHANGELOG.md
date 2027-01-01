@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `add_context` and `set_preference` take `learned_from`. They used to ignore it. Entries saved through the REST API's `/context` say `rest-api` there. ([#643](https://github.com/cmeans/mcp-awareness/pull/643))
+
+### Changed
+- The tools now refuse arguments they don't have, and say which ones they do have. Before, they ignored them, so a misspelled filter returned or deleted more than was asked for. If one of your apps adds arguments of its own, as older versions of n8n do, its calls now fail: update the app. ([#643](https://github.com/cmeans/mcp-awareness/pull/643))
+
+### Fixed
+- `delete_entry` uses all the filters it's given. With tags, it ignored the source and the type, so it could delete entries from other sources. It now refuses an empty filter, and an ID together with filters. `restore_entry` refuses an ID together with tags. ([#643](https://github.com/cmeans/mcp-awareness/pull/643))
+
 ## [0.22.1] - 2026-12-31
 
 ### Highlights

@@ -37,7 +37,7 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from .helpers import to_reply
+from .helpers import to_reply, unknown_arguments
 
 logger = logging.getLogger(__name__)
 
@@ -126,15 +126,10 @@ class RestMiddleware:
                 return _error(400, "invalid_json", "The body isn't valid JSON.")
             if not isinstance(arguments, dict):
                 return _error(400, "invalid_json", "The body has to be a JSON object.")
-        # The tool would ignore a name it doesn't know, so a typo would go unnoticed.
+        # call_tool refuses these too, but with an error that _tool_error can't read.
         known = self._arguments_of(tool)
-        if unknown := sorted(set(arguments) - known):
-            names = ", ".join(sorted(known)) or "none"
-            return _error(
-                400,
-                "invalid_parameter",
-                f"Unknown: {', '.join(unknown)[:200]}. Known: {names}.",
-            )
+        if problem := unknown_arguments(arguments, known):
+            return _error(400, "invalid_parameter", problem.message)
         if "learned_from" in known:  # the tool's own default is a conversation
             arguments.setdefault("learned_from", "rest-api")
         return await self._run(tool, arguments)
