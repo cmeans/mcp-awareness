@@ -20,6 +20,8 @@ import os
 
 import psycopg
 
+from mcp_awareness.owners import default_owner
+
 
 def main() -> None:
     url = os.environ.get("AWARENESS_DATABASE_URL", "")
@@ -34,14 +36,18 @@ def main() -> None:
 
     conn = psycopg.connect(url)
     try:
-        count = conn.execute("SELECT COUNT(*) FROM entries").fetchone()[0]  # type: ignore[index]
-        if count == 0:
+        # Counting wouldn't do: row-level security can hide entries, and then a database
+        # with entries looks empty. The size of the table can't be hidden.
+        size = conn.execute("SELECT pg_relation_size('entries')").fetchone()[0]  # type: ignore[index]
+        if size == 0:
             print("First run detected — seeding demo data...")
+            # The entries get this owner. Row-level security takes no others.
+            conn.execute("SELECT set_config('app.current_user', %s, true)", (default_owner(),))
             conn.execute(open(seed_path).read())
             conn.commit()
             print("Demo data loaded. Ask your AI to use the getting-started prompt!")
         else:
-            print(f"Database has {count} entries, skipping seed.")
+            print("The database has been used before, skipping the demo data.")
     finally:
         conn.close()
 

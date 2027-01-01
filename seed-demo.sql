@@ -1,11 +1,13 @@
 -- mcp-awareness demo seed data
 -- Runs once on first startup when the database is empty.
+-- seed_demo.py sets app.current_user: the user who gets the entries.
 -- Everything here is true about the demo instance itself — no fake data.
 
 -- ── Status: this instance ───────────────────────────────────────────────────
 
-INSERT INTO entries (id, type, source, created, updated, tags, data, logical_key)
+INSERT INTO entries (owner_id, id, type, source, created, updated, tags, data, logical_key)
 VALUES (
+  current_setting('app.current_user'),
   'demo-status-001',
   'status',
   'mcp-awareness',
@@ -17,8 +19,9 @@ VALUES (
 
 -- ── Alert: welcome ──────────────────────────────────────────────────────────
 
-INSERT INTO entries (id, type, source, created, updated, tags, data)
+INSERT INTO entries (owner_id, id, type, source, created, updated, tags, data)
 VALUES (
+  current_setting('app.current_user'),
   'demo-alert-001',
   'alert',
   'mcp-awareness',
@@ -29,8 +32,9 @@ VALUES (
 
 -- ── Notes: what awareness is and how to use it ──────────────────────────────
 
-INSERT INTO entries (id, type, source, created, updated, tags, data, logical_key)
+INSERT INTO entries (owner_id, id, type, source, created, updated, tags, data, logical_key)
 VALUES (
+  current_setting('app.current_user'),
   'demo-note-001',
   'note',
   'mcp-awareness',
@@ -40,8 +44,9 @@ VALUES (
   'what-is-awareness'
 );
 
-INSERT INTO entries (id, type, source, created, updated, tags, data, logical_key)
+INSERT INTO entries (owner_id, id, type, source, created, updated, tags, data, logical_key)
 VALUES (
+  current_setting('app.current_user'),
   'demo-note-002',
   'note',
   'mcp-awareness',
@@ -51,8 +56,9 @@ VALUES (
   'tools-overview'
 );
 
-INSERT INTO entries (id, type, source, created, updated, tags, data, logical_key)
+INSERT INTO entries (owner_id, id, type, source, created, updated, tags, data, logical_key)
 VALUES (
+  current_setting('app.current_user'),
   'demo-note-003',
   'note',
   'mcp-awareness',
@@ -62,8 +68,9 @@ VALUES (
   'cross-platform-sync'
 );
 
-INSERT INTO entries (id, type, source, created, updated, tags, data, logical_key)
+INSERT INTO entries (owner_id, id, type, source, created, updated, tags, data, logical_key)
 VALUES (
+  current_setting('app.current_user'),
   'demo-note-004',
   'note',
   'mcp-awareness',
@@ -73,8 +80,9 @@ VALUES (
   'what-to-store'
 );
 
-INSERT INTO entries (id, type, source, created, updated, tags, data, logical_key)
+INSERT INTO entries (owner_id, id, type, source, created, updated, tags, data, logical_key)
 VALUES (
+  current_setting('app.current_user'),
   'demo-note-005',
   'note',
   'mcp-awareness',
@@ -86,8 +94,9 @@ VALUES (
 
 -- ── Context: time-limited entries (show TTL in action) ──────────────────────
 
-INSERT INTO entries (id, type, source, created, updated, expires, tags, data)
+INSERT INTO entries (owner_id, id, type, source, created, updated, expires, tags, data)
 VALUES (
+  current_setting('app.current_user'),
   'demo-context-001',
   'context',
   'mcp-awareness',
@@ -99,8 +108,9 @@ VALUES (
 
 -- ── Preferences ─────────────────────────────────────────────────────────────
 
-INSERT INTO entries (id, type, source, created, updated, tags, data, logical_key)
+INSERT INTO entries (owner_id, id, type, source, created, updated, tags, data, logical_key)
 VALUES (
+  current_setting('app.current_user'),
   'demo-pref-001',
   'preference',
   'mcp-awareness',
@@ -112,8 +122,9 @@ VALUES (
 
 -- ── Patterns (show the intelligence layer) ──────────────────────────────────
 
-INSERT INTO entries (id, type, source, created, updated, tags, data, logical_key)
+INSERT INTO entries (owner_id, id, type, source, created, updated, tags, data, logical_key)
 VALUES (
+  current_setting('app.current_user'),
   'demo-pattern-001',
   'pattern',
   'mcp-awareness',
@@ -125,8 +136,9 @@ VALUES (
 
 -- ── Custom prompts ──────────────────────────────────────────────────────────
 
-INSERT INTO entries (id, type, source, created, updated, tags, data, logical_key)
+INSERT INTO entries (owner_id, id, type, source, created, updated, tags, data, logical_key)
 VALUES (
+  current_setting('app.current_user'),
   'demo-prompt-001',
   'note',
   'custom-prompt',
@@ -136,8 +148,9 @@ VALUES (
   'daily-standup'
 );
 
-INSERT INTO entries (id, type, source, created, updated, tags, data, logical_key)
+INSERT INTO entries (owner_id, id, type, source, created, updated, tags, data, logical_key)
 VALUES (
+  current_setting('app.current_user'),
   'demo-prompt-002',
   'note',
   'custom-prompt',
@@ -149,8 +162,9 @@ VALUES (
 
 -- ── Onboarding prompt (the self-populating magic) ───────────────────────────
 
-INSERT INTO entries (id, type, source, created, updated, tags, data, logical_key)
+INSERT INTO entries (owner_id, id, type, source, created, updated, tags, data, logical_key)
 VALUES (
+  current_setting('app.current_user'),
   'demo-prompt-003',
   'note',
   'custom-prompt',
@@ -162,8 +176,9 @@ VALUES (
 
 -- ── Awareness prompt entries (so agent_instructions works) ──────────────────
 
-INSERT INTO entries (id, type, source, created, updated, tags, data, logical_key)
+INSERT INTO entries (owner_id, id, type, source, created, updated, tags, data, logical_key)
 VALUES (
+  current_setting('app.current_user'),
   'demo-awareness-001',
   'note',
   'awareness-prompt',
@@ -173,6 +188,7 @@ VALUES (
   'prompt-entry-1'
 ),
 (
+  current_setting('app.current_user'),
   'demo-awareness-002',
   'note',
   'awareness-prompt',
@@ -182,6 +198,7 @@ VALUES (
   'prompt-entry-2'
 ),
 (
+  current_setting('app.current_user'),
   'demo-awareness-003',
   'note',
   'awareness-prompt',
@@ -191,6 +208,7 @@ VALUES (
   'prompt-entry-3'
 ),
 (
+  current_setting('app.current_user'),
   'demo-awareness-004',
   'note',
   'awareness-prompt',
