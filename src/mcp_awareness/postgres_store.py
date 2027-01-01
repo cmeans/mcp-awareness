@@ -69,7 +69,8 @@ TOOL_CALL_RETENTION_DAYS = 90
 READ_RETENTION_DAYS = 7
 # The same caller reading the same entry again within this time isn't logged.
 READ_REPEAT = timedelta(hours=1)
-# How many reads one cleanup deletes at most: this many batches, each in its own transaction.
+# How many of a user's reads one cleanup deletes at most: this many batches, each in its own
+# transaction.
 _READ_CLEANUP_BATCHES = 10
 _READ_CLEANUP_BATCH = 5000
 
