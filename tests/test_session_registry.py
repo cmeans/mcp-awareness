@@ -1663,6 +1663,87 @@ class TestIntegrationWithMCPServer:
             _owner_ctx.reset(token)
 
     @pytest.mark.anyio
+    async def test_the_limit_is_only_for_clients_with_sessions(
+        self, session_store: SessionStore
+    ) -> None:
+        """Calls from newer clients, which have no sessions, aren't refused (#648)."""
+        import httpx2
+        from mcp.server.mcpserver import MCPServer
+        from mcp.server.streamable_http import TransportSecuritySettings
+
+        mcp = MCPServer("test-session")
+
+        @mcp.tool()
+        def ping() -> str:
+            """A simple test tool."""
+            return "pong"
+
+        app = mcp.streamable_http_app(
+            json_response=True,
+            transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
+        )
+        mw = SessionRegistryMiddleware(
+            app, session_store, node_name="test-node", max_sessions_per_owner=1
+        )
+        version = "2026-07-28"
+        about = {
+            "io.modelcontextprotocol/protocolVersion": version,
+            "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "0.1"},
+            "io.modelcontextprotocol/clientCapabilities": {},
+        }
+        call = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "ping", "arguments": {}, "_meta": about},
+        }
+        accept = {"accept": "application/json, text/event-stream"}
+        newer = {"mcp-method": "tools/call", "mcp-name": "ping"}
+        opening = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": {"name": "test", "version": "0.1"},
+            },
+        }
+
+        from mcp_awareness.server import _owner_ctx
+
+        token = _owner_ctx.set("test-owner")
+        try:
+            async with (
+                mcp.session_manager.run(),
+                httpx2.AsyncClient(
+                    transport=httpx2.ASGITransport(app=mw),
+                    base_url="http://testserver",
+                    headers=accept,
+                ) as client,
+            ):
+                assert (await client.post("/mcp", json=opening)).status_code == 200
+                # The user has as many sessions as allowed now.
+                assert (await client.post("/mcp", json=opening)).status_code == 429
+                for older in ({}, {"mcp-protocol-version": "2025-11-25"}):
+                    reply = await client.post("/mcp", json=call, headers=newer | older)
+                    assert reply.status_code == 429
+
+                headers = newer | {"mcp-protocol-version": version}
+                reply = await client.post("/mcp", json=call, headers=headers)
+                assert reply.status_code == 200, reply.text
+                assert reply.json()["result"]["content"][0]["text"] == "pong"
+                assert "mcp-session-id" not in reply.headers
+                assert session_store.count_active("test-owner") == 1
+
+                # The SDK goes by the first of two versions, so this one would open a session.
+                two = [*newer.items(), ("mcp-protocol-version", "2025-11-25")]
+                two.append(("mcp-protocol-version", version))
+                assert (await client.post("/mcp", json=call, headers=two)).status_code == 429
+        finally:
+            _owner_ctx.reset(token)
+
+    @pytest.mark.anyio
     async def test_cross_node_reinit(self, session_store: SessionStore) -> None:
         """Simulate cross-node recovery: register session, start fresh MCPServer, verify re-init."""
         import httpx2

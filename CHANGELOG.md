@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Signing in works with providers whose issuer ends in a slash, such as Auth0. Every sign-in used to fail with them, to the server and to the site. ([#665](https://github.com/cmeans/mcp-awareness/pull/665))
 - If the OAuth provider was down when the server started, signing in works again once the provider is back. With some providers, or with the OAuth proxy on, it took a restart. Until the provider is back, the proxy answers 503. ([#665](https://github.com/cmeans/mcp-awareness/pull/665))
 - With a secret path, the address that a 401 gives for the OAuth details now answers. It used to give a 401 too. ([#665](https://github.com/cmeans/mcp-awareness/pull/665))
+- If the server stores sessions (`AWARENESS_SESSION_DATABASE_URL`), a user's open sessions no longer block calls from newer clients, which don't use sessions. They got a 429 once the user had 10 sessions open. ([#676](https://github.com/cmeans/mcp-awareness/pull/676))
 
 ## [0.23.0] - 2027-01-01
 
