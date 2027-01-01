@@ -6,8 +6,8 @@
    A migration that changes a policy or adds a table changes this too
    (tests/test_server_made_database.py compares the two kinds of database).
    One transaction per table, so that it can't get into a deadlock with a running server. That
-   needs a connection in autocommit mode. entries comes last: once it has its policies, the
-   command takes the database for a finished one.
+   needs a connection in autocommit mode. entries comes last: once it has row-level
+   security, the command takes the database for a finished one.
    No params.
 */
 DO $do$

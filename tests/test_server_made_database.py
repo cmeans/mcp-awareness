@@ -124,9 +124,12 @@ def test_ends_up_like_a_migrated_database(dsn: str, migrate: Callable[[], str]) 
     assert "The server made" not in migrate()
 
 
-@pytest.mark.parametrize("left", ["no version", "no rows", "stamped"])
+@pytest.mark.parametrize("left", ["no version", "no rows", "stamped", "a policy"])
 def test_finishes_what_is_missing(dsn: str, migrate: Callable[[], str], left: str) -> None:
-    """After it stopped halfway, ``--downgrade base``, or ``--stamp``, the old advice."""
+    """After it stopped halfway, ``--downgrade base``, or ``--stamp``, the old advice.
+
+    A migration in 0.18.0 then makes a policy, without turning row-level security on.
+    """
     migrate()
     migrated = _describe(dsn)
     with psycopg.connect(dsn) as conn:
@@ -134,7 +137,8 @@ def test_finishes_what_is_missing(dsn: str, migrate: Callable[[], str], left: st
             conn.execute("DROP TABLE alembic_version")
         elif left == "no rows":
             conn.execute("DELETE FROM alembic_version")
-        conn.execute("DROP POLICY owner_isolation ON entries")
+        if left != "a policy":
+            conn.execute("DROP POLICY owner_isolation ON entries")
         conn.execute("DROP POLICY owner_insert ON entries")
         conn.execute("DROP POLICY cleanup_lookup ON entries")
         conn.execute("ALTER TABLE entries NO FORCE ROW LEVEL SECURITY")
@@ -142,6 +146,26 @@ def test_finishes_what_is_missing(dsn: str, migrate: Callable[[], str], left: st
         conn.execute("DROP POLICY owner_insert ON actions")
     assert "The server made this database" in migrate()
     assert _describe(dsn) == migrated
+
+
+def test_stamped_by_a_server_before_0_17(
+    dsn: str, migrate: Callable[[], str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The migrations add what it lacks, and only then it can be completed."""
+    migrate()
+    migrated = _describe(dsn)
+    with monkeypatch.context() as patch:
+        patch.setattr("sys.argv", ["mcp-awareness-migrate", "--downgrade", "j5e6f7g8h9i0"])
+        main()
+    with psycopg.connect(dsn) as conn:
+        for table, policy in conn.execute("SELECT tablename, policyname FROM pg_policies"):
+            conn.execute(f"DROP POLICY {policy} ON {table}")
+        for (table,) in conn.execute("SELECT tablename FROM pg_tables WHERE rowsecurity"):
+            conn.execute(f"ALTER TABLE {table} NO FORCE ROW LEVEL SECURITY")
+            conn.execute(f"ALTER TABLE {table} DISABLE ROW LEVEL SECURITY")
+    assert "The server made this database" in migrate()
+    assert _describe(dsn) == migrated
+    assert "The server made" not in migrate()
 
 
 def test_an_address_as_sqlalchemy_writes_it(
@@ -194,6 +218,33 @@ def test_waits_without_holding_other_tables(dsn: str) -> None:
         running.result(30)
     assert seen
     assert holds == (0,)
+
+
+def test_entries_comes_last(dsn: str) -> None:
+    """Row-level security on it says that the database is finished."""
+    _start_server(dsn)._pool.close()
+    unfinished = (
+        "SELECT relname FROM pg_class WHERE relkind = 'r' AND NOT relrowsecurity"
+        " AND relnamespace = 'public'::regnamespace AND relname <> ALL(%s)"
+    )
+    waiting = "SELECT 1 FROM pg_locks WHERE NOT granted AND relation = 'entries'::regclass"
+    others = ["users", "oauth_clients"]
+    with (
+        psycopg.connect(dsn) as busy,
+        psycopg.connect(dsn, autocommit=True) as watch,
+        ThreadPoolExecutor(1) as pool,
+    ):
+        busy.execute("SELECT 1 FROM entries")
+        running = pool.submit(complete_if_made_by_server, dsn, lambda: None)
+        for _ in range(200):
+            if seen := watch.execute(waiting).fetchone():
+                break
+            time.sleep(0.05)
+        left = watch.execute(unfinished, (others,)).fetchall()
+        busy.rollback()
+        running.result(30)
+    assert seen
+    assert left == [("entries",)]
 
 
 def test_made_by_a_server_before_0_22(dsn: str) -> None:

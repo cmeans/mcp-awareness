@@ -43,8 +43,10 @@ _COMPLETE_LOCK = 5530553
 def _tables_from_server(conn: psycopg.Connection[Any]) -> bool:
     """Whether the server made the tables, and the migrations' part is still missing.
 
-    Then there's no version, or ``--stamp`` wrote one, which older versions recommended. A
-    migrated database that has the column ``tsv`` has had policies since an earlier migration.
+    Then there's no version, or ``--stamp`` wrote one, which older versions recommended. In
+    a migrated database that has the column ``tsv``, an earlier migration turned row-level
+    security on. Its policies don't tell: a migration in 0.18.0 makes one without turning
+    it on.
     """
     found = conn.execute(
         "SELECT to_regclass('entries') IS NOT NULL, to_regclass('alembic_version') IS NOT NULL"
@@ -57,7 +59,7 @@ def _tables_from_server(conn: psycopg.Connection[Any]) -> bool:
     return (
         _has_tsv(conn)
         and not conn.execute(
-            "SELECT 1 FROM pg_policy WHERE polrelid = 'entries'::regclass"
+            "SELECT 1 FROM pg_class WHERE oid = 'entries'::regclass AND relrowsecurity"
         ).fetchone()
     )
 
@@ -158,8 +160,15 @@ def main() -> None:
     elif args.downgrade:
         command.downgrade(alembic_cfg, args.downgrade)
     else:
-        complete_if_made_by_server(database_url, lambda: command.stamp(alembic_cfg, "head"))
+
+        def stamp() -> None:
+            command.stamp(alembic_cfg, "head")
+
+        complete_if_made_by_server(database_url, stamp)
         command.upgrade(alembic_cfg, "head")
+        # Once more, for a server older than 0.17.0 whose database was marked with
+        # --stamp: only the migrations can add what it lacks before it can be completed.
+        complete_if_made_by_server(database_url, stamp)
         print("Migrations complete.")
 
 
