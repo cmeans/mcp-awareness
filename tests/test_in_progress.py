@@ -469,6 +469,7 @@ def test_connected_agents_leave_room_for_calls(run: Callable[..., _Running]) -> 
         AWARENESS_MOUNT_PATH="/s",
         AWARENESS_MAX_CONCURRENT_PER_OWNER="1",
         AWARENESS_MAX_STREAMS_PER_OWNER="4",
+        COLUMNS="400",  # so the log doesn't wrap its lines
     )
     token = jwt.encode({"sub": TEST_OWNER, "exp": time.time() + 600}, _SECRET, "HS256")
     server.client.headers["authorization"] = f"Bearer {token}"
@@ -484,4 +485,5 @@ def test_connected_agents_leave_room_for_calls(run: Callable[..., _Running]) -> 
     ) as reply:
         assert (reply.status_code, reply.headers["retry-after"]) == (429, "1")
         assert "Too many agents connected" in reply.read().decode()
+    assert "has 4 listening streams open" in server.log.read_text()
     server.stop()
