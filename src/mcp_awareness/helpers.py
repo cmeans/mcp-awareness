@@ -28,9 +28,9 @@ import functools
 import json
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Iterable
 from datetime import UTC, datetime
-from typing import Any, NoReturn
+from typing import Any, NamedTuple, NoReturn
 
 from .schema import EntryType
 
@@ -176,6 +176,22 @@ def _parse_entry_type(entry_type: str | None) -> EntryType | None:
     except ValueError:
         _validate_enum(entry_type, "entry_type", _VALID_ENTRY_TYPES)
         raise  # pragma: no cover — unreachable, _validate_enum always raises
+
+
+class UnknownArguments(NamedTuple):
+    names: str  # cut short: they can be anything
+    message: str
+
+
+def unknown_arguments(arguments: Iterable[str], known: Collection[str]) -> UnknownArguments | None:
+    """What to say about the names in ``arguments`` that aren't ``known``, if there are any."""
+    unknown = sorted(set(arguments) - set(known))
+    if not unknown:
+        return None
+    names = ", ".join(unknown)[:200]
+    return UnknownArguments(
+        names, f"Unknown: {names}. Known: {', '.join(sorted(known)) or 'none'}."
+    )
 
 
 def _validate_pagination(

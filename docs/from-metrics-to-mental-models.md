@@ -264,7 +264,8 @@ async def add_context(
     source: str,
     tags: list[str],
     description: str,      # "sdb was replaced, RAID rebuilt March 15"
-    expires_days: int = 30
+    expires_days: int = 30,
+    learned_from: str = "conversation"
 ) -> str:
     """Record historical context that any agent should know about.
     Auto-expires after specified duration."""
@@ -280,7 +281,8 @@ Agent-level preferences that are still portable.
 async def set_preference(
     key: str,              # "alert_verbosity", "check_frequency"
     value: str,            # "one_sentence_warnings", "first_turn_only"
-    scope: str = "global"  # "global" or source-specific
+    scope: str = "global", # "global" or source-specific
+    learned_from: str = "conversation"
 ) -> str:
     """Set a presentation preference. Portable across agent platforms."""
     ...
