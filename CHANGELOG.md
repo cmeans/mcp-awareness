@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- The REST API describes itself with OpenAPI. `/docs` and `/redoc` show every call, and you can try them on `/docs` with your key. `/openapi.json` is for tools that make a client. Anyone who can reach the server can read these three without a key; they don't show any entries. They're there only if the REST API is on. ([#663](https://github.com/cmeans/mcp-awareness/pull/663))
+- The REST API can list what's saved (`GET /api/v1/knowledge`) and your reminders (`GET /api/v1/reminders`). The other calls work as before. ([#663](https://github.com/cmeans/mcp-awareness/pull/663))
 - When you turn sign-in on, `mcp-awareness-user claim <user>` gives a user the entries saved before. Until now they seemed to be gone. The server's log says so if there are any. [The guide](https://github.com/cmeans/mcp-awareness/blob/main/docs/auth-setup.md#enabling-auth-on-an-existing-instance) has the steps. ([#657](https://github.com/cmeans/mcp-awareness/pull/657))
 
 ### Fixed

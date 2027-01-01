@@ -23,7 +23,7 @@ import logging
 import pathlib
 import time
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from functools import partial
 from typing import Any
 
@@ -346,6 +346,7 @@ class AuthMiddleware:
         mount_path: str = "",
         require_verified_email: bool = True,
         ip_headers: list[str] | None = None,
+        public_paths: Iterable[str] = (),
     ) -> None:
         self.app = app
         self._ip_headers = ip_headers
@@ -361,6 +362,7 @@ class AuthMiddleware:
         if prefix:
             self._public_paths |= {f"{prefix}{HEALTH_PATH}", f"{prefix}{LIVENESS_PATH}"}
             self._health_paths.add(f"{prefix}{HEALTH_PATH}")
+        self._public_paths |= {f"{prefix}{path}" for path in public_paths}
         self.jwt_secret = jwt_secret
         self.algorithm = algorithm
         self.oauth_validator = oauth_validator

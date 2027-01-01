@@ -103,7 +103,8 @@ src/mcp_awareness/
 ├── caller.py          # Who is making the request, for recording who changed an entry
 ├── approvals.py       # What the user can be asked to approve; no tool may approve
 ├── site.py            # The site for people: its own address, browser sign-in (OpenID Connect), session cookie
-├── rest.py            # The REST API: /api/v1/ calls that run the MCP tools, for scripts
+├── rest.py            # The REST API (FastAPI, with the MCP app mounted in it): /api/v1/ calls that run the MCP tools, and their OpenAPI description. After changing a call or its tool, run scripts/write-openapi.py
+├── api_docs/          # The pages at /docs and /redoc, and the files they load
 ├── codes.py           # One-time codes for the site (keys, approving): authenticator app and backup codes
 ├── key_store.py       # mcp-awareness-key: an agent's key in its computer's password store (no database)
 ├── failed_keys.py     # Slows down an address that keeps sending named keys that don't work

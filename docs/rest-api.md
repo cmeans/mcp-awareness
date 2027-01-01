@@ -1,17 +1,29 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later | Copyright (C) 2026 Chris Means -->
 # REST API
 
-For things that don't speak MCP: scripts, scheduled jobs, phone shortcuts, Home Assistant. They send and get plain JSON.
+AI agents connect through MCP. Everything else can use this API: it sends and gets plain JSON.
 
-**It can still change** until the beta ends. After that, whatever would break a script gets a new address, `/api/v2`.
+**It can still change** until the beta ends. After that, whatever would break a program gets a new address, `/api/v2`.
 
 ## Turning it on
 
 Set `AWARENESS_REST_ENABLED=true`. It also needs `AWARENESS_AUTH_REQUIRED=true`, so that only someone with a key gets in.
 
-Give each script its own key, so you can cancel one without touching the others: see [named keys](auth-setup.md#mcp-awareness-token). The key can do all that an agent can do with your entries, through this API and through MCP. Keep it where you keep passwords.
+Give each program its own key, so you can cancel one without touching the others: see [named keys](auth-setup.md#mcp-awareness-token). The key can do all that an agent can do with your entries, through this API and through MCP. Keep it where you keep passwords.
 
-**A key stops working after 90 days** unless you choose another time when you make it, for example with `--expires 365d`. The script then gets a 401 until you give it a new key.
+**A key stops working after 90 days** unless you choose another time when you make it, for example with `--expires 365d`. The program then gets a 401 until you give it a new key.
+
+## The full description
+
+The server describes the API itself, next to it: with the address from below, that's `https://example.com/my-secret/docs`.
+
+| Address | What it is |
+|---|---|
+| `/docs` | Every call and field. Choose *Authorize*, paste a key, and you can try the calls there. They're real: what you save is saved |
+| `/redoc` | The same, easier to read, without trying |
+| `/openapi.json` | The same as OpenAPI 3.1, for tools that make a client for your language. It's [in the repo](openapi.json) too |
+
+Anyone who can reach the server can read these without a key. They show what the calls look like, never your entries. They work without internet access.
 
 ## Calls
 
@@ -25,6 +37,8 @@ The address starts like the one your agents use, with `/api/v1` in place of `/mc
 | `POST /status` | Says how a system is doing | `source`, `tags`, `metrics` | `report_status` |
 | `POST /alerts` | Reports a problem, or that it's over | `source`, `tags`, `alert_id`, `level`, `alert_type`, `message` | `report_alert` |
 | `GET /alerts` | Lists the open alerts | | `get_alerts` |
+| `GET /knowledge` | Lists what's saved, the newest first | | `get_knowledge` |
+| `GET /reminders` | Lists reminders and things to do | | `get_intentions` |
 | `GET /briefing` | What needs attention now | | `get_briefing` |
 
 The most useful fields you can add:
@@ -40,7 +54,11 @@ The most useful fields you can add:
 | `expires_days` | context | How many days to keep it |
 | `ttl_sec` | status | Report again within this many seconds, or the system shows as out of date. 120 unless you set it |
 | `details`, `diagnostics`, `metric` | alerts | More about the problem, and what it's about, like `cpu_pct` |
-| `source`, `since`, `limit`, `offset`, `mode` | `GET /alerts` | Which alerts to list, and how many. `mode=list` is shorter |
+| `source`, `limit`, `mode` | `GET` calls that list | Which to list, and how many. `mode=list` is shorter |
+| `since`, `offset` | `GET /alerts`, `GET /knowledge` | Only what changed after this time; how many to leave out first, for the next page |
+| `tags` | `GET /knowledge`, `GET /reminders` | Only what has all of these. Send it once per tag: `tags=nas&tags=disk` |
+| `hint` | `GET /knowledge` | Words to sort each page by, the closest first |
+| `state` | `GET /reminders` | Like `pending` or `completed` |
 
 In an alert, `level` is `warning` or `critical`, and `alert_type` is `threshold`, `structural` or `baseline`.
 

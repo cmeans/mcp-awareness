@@ -1242,8 +1242,13 @@ def _wrap_with_auth(app: Any) -> Any:
         )
     from mcp_awareness.middleware import AuthMiddleware
 
+    public_paths: frozenset[str] = frozenset()
+    if REST_ENABLED:
+        from mcp_awareness.rest import PUBLIC_PATHS as public_paths
+
     return AuthMiddleware(
         app,
+        public_paths=public_paths,
         jwt_secret=JWT_SECRET,
         algorithm=JWT_ALGORITHM,
         oauth_validator=oauth_validator,
@@ -1323,22 +1328,27 @@ def _wrap_with_site(app: Any, auth: Any) -> Any:
     )
 
 
-def _wrap_with_rest(app: Any) -> Any:
-    """Serve the REST API next to the MCP endpoint, if it's turned on."""
+def _schema_of(tool_name: str) -> dict[str, Any]:
+    """The JSON Schema of a tool's arguments."""
+    tool = mcp._tool_manager.get_tool(tool_name)
+    assert tool is not None
+    return tool.parameters
+
+
+def _wrap_with_rest(app: Any, lifespan: Any = None) -> Any:
+    """Serve the REST API next to the MCP endpoint, if it's turned on.
+
+    *lifespan* starts and stops what the MCP endpoint needs.
+    """
     if not REST_ENABLED:
         return app
     if not AUTH_REQUIRED:
         # Without a key to show, any program that reaches the server could write entries.
         raise ValueError("AWARENESS_REST_ENABLED also needs AWARENESS_AUTH_REQUIRED=true")
-    from mcp_awareness.rest import RestMiddleware
+    from mcp_awareness.rest import make_app
 
-    def arguments_of(name: str) -> set[str]:
-        tool = mcp._tool_manager.get_tool(name)
-        assert tool is not None
-        return set(tool.parameters["properties"])
-
-    logger.info("REST API: enabled")
-    return RestMiddleware(app, mcp.call_tool, arguments_of)
+    logger.info("REST API: enabled, described at /docs")
+    return make_app(app, mcp.call_tool, _schema_of, mount_path=MOUNT_PATH, lifespan=lifespan)
 
 
 def _wrap_with_session_registry(app: Any) -> Any:
@@ -1406,9 +1416,10 @@ def _run() -> None:
             WellKnownMiddleware,
         )
 
-        inner_app = _streamable_http_app()
-        inner_app = _wrap_with_session_registry(inner_app)
-        logged_app: _ASGIApp = McpRequestLogger(_wrap_with_rest(inner_app))
+        mcp_app = _streamable_http_app()
+        inner_app = _wrap_with_session_registry(mcp_app)
+        rest_app = _wrap_with_rest(inner_app, lambda _: mcp_app.router.lifespan_context(mcp_app))
+        logged_app: _ASGIApp = McpRequestLogger(rest_app)
         app: _ASGIApp = SecretPathMiddleware(
             logged_app, MOUNT_PATH, _public_health_check if AUTH_REQUIRED else _health_check
         )
@@ -1430,9 +1441,10 @@ def _run() -> None:
     elif TRANSPORT == "streamable-http":
         from mcp_awareness.middleware import HealthMiddleware, McpRequestLogger
 
-        inner_app = _streamable_http_app()
-        inner_app = _wrap_with_session_registry(inner_app)
-        mcp_logged: Any = McpRequestLogger(_wrap_with_rest(inner_app))
+        mcp_app = _streamable_http_app()
+        inner_app = _wrap_with_session_registry(mcp_app)
+        rest_app = _wrap_with_rest(inner_app, lambda _: mcp_app.router.lifespan_context(mcp_app))
+        mcp_logged: Any = McpRequestLogger(rest_app)
         health_app: Any = HealthMiddleware(mcp_logged, _health_check)
 
         if OAUTH_ISSUER:

@@ -247,7 +247,7 @@ See the [Auth Setup Guide](docs/auth-setup.md) for complete configuration instru
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `AWARENESS_REST_ENABLED` | `false` | When `true`, scripts can use the [REST API](docs/rest-api.md) at `/api/v1/`, next to `/mcp`. Needs `AWARENESS_AUTH_REQUIRED=true`. |
+| `AWARENESS_REST_ENABLED` | `false` | When `true`, the server also has the [REST API](docs/rest-api.md) at `/api/v1/`, next to `/mcp`, and describes it at `/docs`, `/redoc` and `/openapi.json`, which anyone can read without a key. Needs `AWARENESS_AUTH_REQUIRED=true`. |
 | `AWARENESS_APPROVALS` | `false` | When `true`, adds three tools with which an agent can ask the user to approve something: `request_approval`, `get_approval_requests` and `cancel_approval_request`. The user answers on the site (`AWARENESS_SITE_URL`). For trying it out: the only action so far is a test that changes nothing. |
 | `AWARENESS_SITE_URL` | _(empty)_ | The address of the site, where people manage their agents and keys and approve requests, for example `https://my.example.com`. It needs an address of its own. Empty: no site. People sign in there first: see the [Auth Setup Guide](docs/auth-setup.md#the-site). |
 | `AWARENESS_SITE_CLIENT_ID` | _(required for the site)_ | The site's client ID at your sign-in provider |
@@ -383,7 +383,7 @@ If you believe you've found a security issue in `mcp-awareness`, please do **not
 - **Optional embedding provider** — add `AWARENESS_EMBEDDING_PROVIDER=ollama` and `docker compose --profile embeddings up -d` to enable the vector branch of hybrid search. FTS works without it
 - **CLI tools** — `mcp-awareness-user` (user management), `mcp-awareness-agent` (register the agents, scripts and services that act for a user), `mcp-awareness-key` (keep a key in the password store of the agent's own computer), `mcp-awareness-token` (named, revocable keys for them; JWT generation), `mcp-awareness-secret` (signing secret generation), `mcp-awareness-register-schema` (seed `_system`-owned schemas at deploy time)
 - **A site for people** (off by default) — add agents, make and cancel their keys with a code from an authenticator app, and see how much each one changed. Approving what agents ask for is being built
-- **A small REST API** (off by default) — scripts, Home Assistant and phone shortcuts can save notes, reminders, statuses and alerts, and read the briefing: see [the guide](docs/rest-api.md)
+- **A small REST API** (off by default) — AI agents connect through MCP; everything else can save and read entries with plain JSON, described with OpenAPI: see [the guide](docs/rest-api.md)
 
 ### Knowledge store
 - `remember`, `learn_pattern`, `add_context`, `set_preference` with filtered retrieval
@@ -493,7 +493,7 @@ Read the full vision: **[What Knowledge Becomes When It's Ambient](docs/vision.m
 - [Case Studies](docs/case-studies.md) — real-world examples of awareness in practice, with agent attribution
 - [Vision](docs/vision.md) — what knowledge becomes when it's ambient: silence, estate planning, place memory, intentions, and the progression from personal to community
 - [Auth Setup Guide](docs/auth-setup.md) — JWT authentication, OAuth 2.1, CLI tools, user provisioning, provider configuration
-- [REST API](docs/rest-api.md) — plain JSON for scripts, Home Assistant and phone shortcuts
+- [REST API](docs/rest-api.md) — for everything that doesn't connect through MCP
 - [Deployment Guide](docs/deployment-guide.md) — demo install, secure deployment with Cloudflare Tunnel + WAF, client configuration
 - [From Metrics to Mental Models](docs/from-metrics-to-mental-models.md) — core spec: three-layer detection model, API design, data schema
 - [Collation Layer](docs/collation-layer.md) — briefing resource, token optimization, escalation logic

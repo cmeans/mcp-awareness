@@ -18,10 +18,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import random
+import re
 from collections.abc import AsyncIterator, Callable
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
@@ -40,6 +43,12 @@ from .conftest import TEST_OWNER
 
 pytestmark = pytest.mark.anyio
 URL = "https://awareness.example.com"
+# The copies that api_docs/THIRD_PARTY.txt describes, unchanged.
+FILES = {
+    "redoc.standalone.js": "dcaf76612bc4a3fbcc923a8966dee2f6146a5f32e5ce1b6f02dd60cbbf89500b",
+    "swagger-ui-bundle.js": "b164c5a22535e40dae08c00271674a67e437ec195098c55fcedf8ffac7ac3c88",
+    "swagger-ui.css": "7eb9f5a125e4bc9b3f0b71869b66d1a3d7c501f972f53d44ef91c2ae6c5bda5e",
+}
 
 
 def _notice(name: str) -> Entry:
@@ -315,7 +324,7 @@ async def test_a_caller_that_hangs_up() -> None:
     async def call_tool(name: str, arguments: dict[str, Any]) -> None:
         raise AssertionError(name)
 
-    app = rest.RestMiddleware(PlainTextResponse("mcp"), call_tool, lambda name: set())
+    app = rest.make_app(PlainTextResponse("mcp"), call_tool, server_mod._schema_of)
     headers = [(b"content-type", b"application/json")]
     scope = {"type": "http", "method": "POST", "path": "/api/v1/notes", "headers": headers}
     await app({**scope, "query_string": b""}, receive, send)
@@ -342,3 +351,131 @@ def test_every_address_has_a_tool() -> None:
     for methods in rest.ROUTES.values():
         for tool in methods.values():
             assert server_mod.mcp._tool_manager.get_tool(tool) is not None
+
+
+async def test_reading_what_is_saved(api: httpx2.AsyncClient) -> None:
+    for name, tags in (("one", ["a"]), ("two", ["a", "b"]), ("three", ["b"])):
+        note = {"source": name, "tags": tags, "description": name}
+        assert (await api.post("/api/v1/notes", json=note)).status_code == 200
+    other = {"source": "s", "tags": [], "description": "four", "learned_from": "claude.ai"}
+    assert (await api.post("/api/v1/notes", json=other)).status_code == 200
+
+    async def found(query: str) -> list[str]:
+        reply = await api.get(f"/api/v1/knowledge?{query}")
+        assert reply.status_code == 200, reply.text
+        assert set(reply.json()) == set(rest.Listed.model_fields)
+        return [entry["source"] for entry in reply.json()["entries"]]
+
+    # Whoever saved them: what a POST adds by itself would be a filter here. "test" is the
+    # notice about the key.
+    assert await found("") == ["s", "three", "two", "one", "test"]
+    assert await found("tags=a") == ["two", "one"]
+    assert await found("tags=a&tags=b") == ["two"]
+    assert await found("learned_from=claude.ai") == ["s"]
+    assert await found("limit=1&offset=1&include_expired=true") == ["three"]
+    assert _code(await api.get("/api/v1/knowledge?limit=1&limit=2"), 400) == "invalid_parameter"
+    assert _code(await api.get("/api/v1/knowledge?tag=a"), 400) == "invalid_parameter"
+
+
+async def test_reading_reminders(api: httpx2.AsyncClient) -> None:
+    for goal, tags in (("milk", ["shop"]), ("call", [])):
+        body = {"source": "s", "tags": tags, "goal": goal}
+        assert (await api.post("/api/v1/reminders", json=body)).status_code == 200
+    reply = (await api.get("/api/v1/reminders?state=pending&tags=shop")).json()
+    assert [entry["data"]["goal"] for entry in reply["entries"]] == ["milk"]
+    assert _code(await api.get("/api/v1/reminders?limit=x"), 400) == "invalid_parameter"
+
+
+@pytest.mark.parametrize("mount", ["", "/secret"])
+async def test_the_description_is_open_to_anyone(connect: Any, mount: str) -> None:
+    async with connect(mount=mount) as client:
+        for address in rest.PUBLIC_PATHS:
+            reply = await client.get(mount + address)
+            assert reply.status_code == 200, address
+        description = (await client.get(f"{mount}/openapi.json")).json()
+        assert description.get("servers") == ([{"url": mount}] if mount else None)
+        for address in ("/mcp", "/api/v1/briefing", "/docs/", "/docs/x", "/api-docs/", "/openapi"):
+            assert (await client.get(mount + address)).status_code == 401, address
+        if mount:
+            assert (await client.get("/docs")).status_code == 404
+    async with connect(REST_ENABLED=False) as client:
+        assert (await client.get("/docs")).status_code == 401
+
+
+async def test_the_pages_load_nothing_from_elsewhere(connect: Any) -> None:
+    async with connect() as client:
+        for page in ("/docs", "/redoc"):
+            reply = await client.get(page)
+            policy = reply.headers["content-security-policy"]
+            assert "default-src 'none'" in policy and "http" not in policy
+            loaded = re.findall(r'(?:src|href|spec-url)="([^"]+)"', reply.text)
+            assert loaded and all(f"/{file}" in rest.PUBLIC_PATHS for file in loaded)
+        plain = await client.get("/api-docs/start.js", headers={"Accept-Encoding": "identity"})
+        small = await client.get("/api-docs/start.js", headers={"Accept-Encoding": "gzip"})
+        assert "content-encoding" not in plain.headers and plain.text == small.text
+        assert small.headers["content-encoding"] == "gzip"
+    for name, checksum in FILES.items():
+        assert hashlib.sha256((rest._PAGES / name).read_bytes()).hexdigest() == checksum, name
+
+
+def test_the_description_in_the_repo_is_current() -> None:
+    file = Path(__file__).parent.parent / "docs" / "openapi.json"
+    made = rest.described(server_mod._schema_of)
+    assert file.read_text(encoding="utf-8") == made, (
+        "The REST API's description changed. If that's meant, run:"
+        " uv run python scripts/write-openapi.py"
+    )
+    # Every field that's explained is one that some tool has.
+    used = {
+        name
+        for methods in rest.ROUTES.values()
+        for tool in methods.values()
+        for field in server_mod._schema_of(tool)["properties"]
+        for name in (field, f"{tool}.{field}")
+    }
+    assert set(rest._FIELDS) <= used
+
+
+async def test_the_examples_work(api: httpx2.AsyncClient) -> None:
+    for address, methods in rest.ROUTES.items():
+        if "POST" in methods:
+            example = rest._CALLS[methods["POST"]][2]
+            reply = await api.post(f"/api/v1/{address}", json=example)
+            assert reply.status_code == 200, reply.text
+
+
+async def test_mcp_sessions_work_next_to_the_api(
+    connect: Any, key: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The MCP endpoint has to be started, and nothing does that for a mounted app."""
+    connect(key)
+    monkeypatch.setattr(server_mod, "TRANSPORT", "streamable-http")
+    with patch("uvicorn.Config") as config, patch("anyio.run"):
+        server_mod._run()
+    app = config.call_args.args[0]
+    inside: Any = app
+    while not hasattr(inside, "router"):
+        inside = inside.app
+    headers = {
+        "Authorization": f"Bearer {key}",
+        "Accept": "application/json, text/event-stream",
+    }
+    hello = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "test", "version": "1"},
+        },
+    }
+    transport = httpx2.ASGITransport(app=app)
+    async with (
+        inside.router.lifespan_context(inside),
+        httpx2.AsyncClient(transport=transport, base_url=URL, headers=headers) as client,
+    ):
+        reply = await client.post("/mcp", json=hello)
+        assert reply.status_code == 200, reply.text
+        assert "mcp-awareness" in reply.text and reply.headers["mcp-session-id"]
+        assert (await client.get("/api/v1/briefing")).status_code == 200

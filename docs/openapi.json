@@ -1,0 +1,1654 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Awareness",
+    "description": "Save to Awareness and read from it with plain JSON. AI agents connect through MCP; everything else can use this API.\n\nEvery call needs a key: `Authorization: Bearer awareness_…`.\n\n[The guide](https://github.com/cmeans/mcp-awareness/blob/main/docs/rest-api.md) says how to get a key, and has examples.",
+    "version": "1"
+  },
+  "paths": {
+    "/api/v1/alerts": {
+      "get": {
+        "tags": [
+          "Read"
+        ],
+        "summary": "List the open alerts",
+        "operationId": "get_alerts",
+        "security": [
+          {
+            "key": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "It worked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Listed"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Something in the request is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failed"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "There's no key, or it doesn't work.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refused"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests at once. Wait, then try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refused"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something broke on the server.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failed"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server can't do it right now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failed"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "source",
+            "in": "query",
+            "description": "Only from this source.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "description": "Only what changed after this. An ISO 8601 time, like `2027-01-15T09:00:00-06:00`.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "mode",
+            "in": "query",
+            "description": "`list` leaves out the longer fields.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "At most this many.",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "Leave out this many first, to get the next page.",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "Save"
+        ],
+        "summary": "Report a problem, or that it's over",
+        "description": "When it's over, send the same again with `resolved` set to true.",
+        "operationId": "post_alerts",
+        "security": [
+          {
+            "key": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "It worked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Saved"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Something in the request is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failed"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "There's no key, or it doesn't work.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refused"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "It clashes with an entry you have.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failed"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "It's more than 4 MB.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failed"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "It wasn't sent as JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failed"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests at once. Wait, then try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refused"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something broke on the server.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failed"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server can't do it right now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failed"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "source": {
+                    "type": "string",
+                    "description": "What or where it's about, like `nas`."
+                  },
+                  "tags": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "description": "Words to find it by."
+                  },
+                  "alert_id": {
+                    "type": "string",
+                    "description": "A name for this problem, the same each time it's reported."
+                  },
+                  "level": {
+                    "type": "string",
+                    "description": "`warning` or `critical`."
+                  },
+                  "alert_type": {
+                    "type": "string",
+                    "description": "`threshold`, `structural` or `baseline`."
+                  },
+                  "message": {
+                    "type": "string",
+                    "description": "The problem, in words."
+                  },
+                  "details": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": true,
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "More about the problem."
+                  },
+                  "diagnostics": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": true,
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "What was seen when it was found."
+                  },
+                  "resolved": {
+                    "default": false,
+                    "type": "boolean",
+                    "description": "True when it's over."
+                  },
+                  "metric": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "What it's about, like `cpu_pct`."
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "source",
+                  "tags",
+                  "alert_id",
+                  "level",
+                  "alert_type",
+                  "message"
+                ],
+                "example": {
+                  "source": "nas",
+                  "tags": [
+                    "nas"
+                  ],
+                  "alert_id": "disk-space",
+                  "level": "warning",
+                  "alert_type": "threshold",
+                  "message": "The disk is 91% full"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/briefing": {
+      "get": {
+        "tags": [
+          "Read"
+        ],
+        "summary": "What needs attention now",
+        "description": "This also marks reminders that are due as delivered.",
+        "operationId": "get_briefing",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "It worked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Briefing"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Something in the request is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failed"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "There's no key, or it doesn't work.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refused"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests at once. Wait, then try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refused"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something broke on the server.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failed"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server can't do it right now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failed"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "key": []
+          }
+        ]
+      }
+    },
+    "/api/v1/context": {
+      "post": {
+        "tags": [
+          "Save"
+        ],
+        "summary": "Save something for a while",
+        "description": "It expires after `expires_days`.",
+        "operationId": "post_context",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "source": {
+                    "type": "string",
+                    "description": "What or where it's about, like `nas`."
+                  },
+                  "tags": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "description": "Words to find it by."
+                  },
+                  "description": {
+                    "type": "string",
+                    "description": "What to save, or a summary of `content`."
+                  },
+                  "expires_days": {
+                    "type": "integer",
+                    "description": "How many days to keep it.",
+                    "default": 30
+                  },
+                  "learned_from": {
+                    "type": "string",
+                    "description": "What saved it.",
+                    "default": "rest-api"
+                  },
+                  "language": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "The text's language as an ISO 639-1 code, like `fr`. Found out if left out."
+                  },
+                  "related_ids": {
+                    "anyOf": [
+                      {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "The ids of up to 50 entries this one is linked to."
+                  }
+                },
+                "additionalProperties": false,
+                "type": "object",
+                "required": [
+                  "source",
+                  "tags",
+                  "description"
+                ],
+                "example": {
+                  "source": "nas",
+                  "tags": [
+                    "nas"
+                  ],
+                  "description": "Rebuilding the array"
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "It worked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Saved"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Something in the request is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failed"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "There's no key, or it doesn't work.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refused"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "It clashes with an entry you have.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failed"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "It's more than 4 MB.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failed"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "It wasn't sent as JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failed"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests at once. Wait, then try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refused"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something broke on the server.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failed"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server can't do it right now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failed"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "key": []
+          }
+        ]
+      }
+    },
+    "/api/v1/knowledge": {
+      "get": {
+        "tags": [
+          "Read"
+        ],
+        "summary": "List what's saved",
+        "description": "The newest first. Without `entry_type`, these are notes, patterns, context and preferences.",
+        "operationId": "get_knowledge",
+        "security": [
+          {
+            "key": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "It worked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Listed"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Something in the request is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failed"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "There's no key, or it doesn't work.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refused"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests at once. Wait, then try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refused"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something broke on the server.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failed"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server can't do it right now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failed"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "source",
+            "in": "query",
+            "description": "Only from this source.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "tags",
+            "in": "query",
+            "description": "Only what has all of these. Send it once per tag.",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "name": "entry_type",
+            "in": "query",
+            "description": "`note`, `pattern`, `context`, `preference`, `intention`, `schema`, `record`, `status`, `alert` or `suppression`.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "include_history",
+            "in": "query",
+            "description": "`true` adds earlier versions; `only` lists just entries that have some.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "description": "Only what changed after this. An ISO 8601 time, like `2027-01-15T09:00:00-06:00`.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "until",
+            "in": "query",
+            "description": "Only what changed before this. An ISO 8601 time, like `2027-01-15T09:00:00-06:00`.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "learned_from",
+            "in": "query",
+            "description": "Only what was saved by this.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "created_after",
+            "in": "query",
+            "description": "Only what was saved after this. An ISO 8601 time, like `2027-01-15T09:00:00-06:00`.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "created_before",
+            "in": "query",
+            "description": "Only what was saved before this. An ISO 8601 time, like `2027-01-15T09:00:00-06:00`.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "hint",
+            "in": "query",
+            "description": "Puts the entries closest to these words first, within the page.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "mode",
+            "in": "query",
+            "description": "`list` leaves out the longer fields.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "At most this many.",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "Leave out this many first, to get the next page.",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "language",
+            "in": "query",
+            "description": "Only in this language, as an ISO 639-1 code, like `fr`.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "include_expired",
+            "in": "query",
+            "description": "True to list expired entries too.",
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          }
+        ]
+      }
+    },
+    "/api/v1/notes": {
+      "post": {
+        "tags": [
+          "Save"
+        ],
+        "summary": "Save something for good",
+        "operationId": "post_notes",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "source": {
+                    "type": "string",
+                    "description": "What or where it's about, like `nas`."
+                  },
+                  "tags": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "description": "Words to find it by."
+                  },
+                  "description": {
+                    "type": "string",
+                    "description": "What to save, or a summary of `content`."
+                  },
+                  "content": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "additionalProperties": true,
+                        "type": "object"
+                      },
+                      {
+                        "items": {},
+                        "type": "array"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "The full text, or any JSON."
+                  },
+                  "content_type": {
+                    "type": "string",
+                    "description": "The MIME type of `content`.",
+                    "default": "text/plain"
+                  },
+                  "learned_from": {
+                    "type": "string",
+                    "description": "What saved it.",
+                    "default": "rest-api"
+                  },
+                  "logical_key": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "A name for the note. Sending the same `source` and `logical_key` again replaces the note instead of adding another."
+                  },
+                  "language": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "The text's language as an ISO 639-1 code, like `fr`. Found out if left out."
+                  },
+                  "related_ids": {
+                    "anyOf": [
+                      {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "The ids of up to 50 entries this one is linked to."
+                  }
+                },
+                "additionalProperties": false,
+                "type": "object",
+                "required": [
+                  "source",
+                  "tags",
+                  "description"
+                ],
+                "example": {
+                  "source": "nas",
+                  "tags": [
+                    "nas"
+                  ],
+                  "description": "Replaced the disk in bay 2"
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "It worked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Saved"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Something in the request is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failed"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "There's no key, or it doesn't work.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refused"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "It clashes with an entry you have.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failed"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "It's more than 4 MB.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failed"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "It wasn't sent as JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failed"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests at once. Wait, then try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refused"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something broke on the server.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failed"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server can't do it right now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failed"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "key": []
+          }
+        ]
+      }
+    },
+    "/api/v1/reminders": {
+      "get": {
+        "tags": [
+          "Read"
+        ],
+        "summary": "List reminders and things to do",
+        "operationId": "get_reminders",
+        "security": [
+          {
+            "key": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "It worked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Listed"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Something in the request is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failed"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "There's no key, or it doesn't work.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refused"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests at once. Wait, then try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refused"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something broke on the server.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failed"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server can't do it right now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failed"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "state",
+            "in": "query",
+            "description": "`pending`, `fired`, `active`, `completed`, `snoozed` or `cancelled`.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "description": "Only from this source.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "tags",
+            "in": "query",
+            "description": "Only what has all of these. Send it once per tag.",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "name": "mode",
+            "in": "query",
+            "description": "`list` leaves out the longer fields.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "At most this many.",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "Save"
+        ],
+        "summary": "Add a reminder or something to do",
+        "description": "Without `deliver_at`, it never comes up by itself.",
+        "operationId": "post_reminders",
+        "security": [
+          {
+            "key": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "It worked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Saved"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Something in the request is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failed"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "There's no key, or it doesn't work.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refused"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "It clashes with an entry you have.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failed"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "It's more than 4 MB.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failed"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "It wasn't sent as JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failed"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests at once. Wait, then try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refused"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something broke on the server.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failed"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server can't do it right now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failed"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "goal": {
+                    "type": "string",
+                    "description": "What needs to happen."
+                  },
+                  "source": {
+                    "type": "string",
+                    "description": "What or where it's about, like `nas`."
+                  },
+                  "tags": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "description": "Words to find it by."
+                  },
+                  "deliver_at": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "When to bring it up. An ISO 8601 time, like `2027-01-15T09:00:00-06:00`."
+                  },
+                  "constraints": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Anything to keep in mind, like `under $50`."
+                  },
+                  "urgency": {
+                    "default": "normal",
+                    "type": "string",
+                    "description": "`low`, `normal` or `high`."
+                  },
+                  "recurrence": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Not used yet."
+                  },
+                  "learned_from": {
+                    "default": "rest-api",
+                    "type": "string",
+                    "description": "What saved it."
+                  },
+                  "language": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "The text's language as an ISO 639-1 code, like `fr`. Found out if left out."
+                  },
+                  "related_ids": {
+                    "anyOf": [
+                      {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "The ids of up to 50 entries this one is linked to."
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "goal",
+                  "source",
+                  "tags"
+                ],
+                "example": {
+                  "source": "home",
+                  "tags": [
+                    "home"
+                  ],
+                  "goal": "Change the furnace filter",
+                  "deliver_at": "2027-01-15T09:00:00-06:00"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/status": {
+      "post": {
+        "tags": [
+          "Save"
+        ],
+        "summary": "Say how a system is doing",
+        "description": "Each report replaces the one before from the same `source`.",
+        "operationId": "post_status",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "source": {
+                    "type": "string",
+                    "description": "What or where it's about, like `nas`."
+                  },
+                  "tags": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "description": "Words to find it by."
+                  },
+                  "metrics": {
+                    "additionalProperties": true,
+                    "type": "object",
+                    "description": "The values to report."
+                  },
+                  "inventory": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": true,
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "What the system has or runs."
+                  },
+                  "ttl_sec": {
+                    "type": "integer",
+                    "description": "Report again within this many seconds, or the system shows as out of date.",
+                    "default": 120
+                  }
+                },
+                "additionalProperties": false,
+                "type": "object",
+                "required": [
+                  "source",
+                  "tags",
+                  "metrics"
+                ],
+                "example": {
+                  "source": "nas",
+                  "tags": [
+                    "nas"
+                  ],
+                  "metrics": {
+                    "cpu_pct": 12
+                  }
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "It worked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Saved"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Something in the request is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failed"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "There's no key, or it doesn't work.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refused"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "It clashes with an entry you have.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failed"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "It's more than 4 MB.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failed"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "It wasn't sent as JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failed"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests at once. Wait, then try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refused"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something broke on the server.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failed"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server can't do it right now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failed"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "key": []
+          }
+        ]
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Briefing": {
+        "properties": {
+          "attention_needed": {
+            "type": "boolean",
+            "title": "Attention Needed"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "attention_needed"
+        ],
+        "title": "Briefing",
+        "description": "What needs attention."
+      },
+      "Failed": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "examples": [
+              "error"
+            ]
+          },
+          "error": {
+            "$ref": "#/components/schemas/Problem"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "error"
+        ],
+        "title": "Failed",
+        "description": "The call didn't work."
+      },
+      "Listed": {
+        "properties": {
+          "entries": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Entries"
+          },
+          "limit": {
+            "type": "integer",
+            "title": "Limit"
+          },
+          "offset": {
+            "type": "integer",
+            "title": "Offset"
+          },
+          "has_more": {
+            "type": "boolean",
+            "title": "Has More",
+            "description": "True if there's another page."
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "entries",
+          "limit",
+          "offset",
+          "has_more"
+        ],
+        "title": "Listed",
+        "description": "A page of entries."
+      },
+      "Problem": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "retryable": {
+            "type": "boolean",
+            "title": "Retryable",
+            "description": "True if sending it again may work and does no harm."
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "code",
+          "message",
+          "retryable"
+        ],
+        "title": "Problem",
+        "description": "What went wrong."
+      },
+      "Refused": {
+        "properties": {
+          "error": {
+            "type": "string",
+            "title": "Error"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "title": "Refused",
+        "description": "The sign-in check, which comes before the API, refused the call."
+      },
+      "Saved": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "examples": [
+              "ok"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "title": "Id",
+            "description": "The entry's id."
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "status",
+          "id"
+        ],
+        "title": "Saved",
+        "description": "It was saved."
+      }
+    },
+    "securitySchemes": {
+      "key": {
+        "type": "http",
+        "description": "A key: `awareness_…`",
+        "scheme": "bearer"
+      }
+    }
+  }
+}
