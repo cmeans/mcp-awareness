@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - When you turn sign-in on, `mcp-awareness-user claim <user>` gives a user the entries saved before. Until now they seemed to be gone. The server's log says so if there are any. [The guide](https://github.com/cmeans/mcp-awareness/blob/main/docs/auth-setup.md#enabling-auth-on-an-existing-instance) has the steps. ([#657](https://github.com/cmeans/mcp-awareness/pull/657))
+- The Docker image also runs on ARM machines, such as Macs with Apple Silicon and the Raspberry Pi. Until now, the demo and the Compose files stopped there with `no matching manifest`. ([#675](https://github.com/cmeans/mcp-awareness/pull/675))
 
 ### Changed
 - **Upgrading changes the database.** Run `mcp-awareness-migrate`; the Docker image does it for you. Not during a backup: saving and reading wait until both are done.

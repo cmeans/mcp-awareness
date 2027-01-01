@@ -48,7 +48,12 @@ permissions:
 
 jobs:
   docker-smoke:
-    runs-on: ubuntu-latest
+    # Both kinds of machine the image is published for, each on a real one (#564).
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -63,8 +68,8 @@ jobs:
           push: false
           load: true
           tags: mcp-awareness:pr-smoke
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=${{ matrix.runner }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.runner }}
 
       # Note: the image's ENTRYPOINT is ./docker-entrypoint.sh which runs
       # migrations requiring AWARENESS_DATABASE_URL. For import smokes we
