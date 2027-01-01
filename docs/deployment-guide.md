@@ -346,7 +346,7 @@ sequenceDiagram
     Collator->>Store: Read sources, alerts, suppressions, patterns
     Store-->>Collator: Raw entries
     Note over Collator: Apply suppressions<br/>Apply patterns<br/>Evaluate escalation<br/>Compose summary
-    Collator-->>Server: Briefing JSON (~200-500 tokens)
+    Collator-->>Server: Briefing JSON (~200 tokens if all clear)
     Server-->>CF: Tool result
     CF-->>You: Agent mentions alert (or stays silent if all clear)
 

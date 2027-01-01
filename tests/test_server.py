@@ -3830,6 +3830,27 @@ class TestIntentionTools:
         assert body["error"]["code"] == "not_found"
 
     @pytest.mark.anyio
+    async def test_one_intention_in_full(self) -> None:
+        """What the briefing says to call for a goal that it shortened."""
+        goal = "All the details. " * 50
+        for text in (goal, "Another one"):
+            await server_mod.remind(
+                goal=text,
+                source="s",
+                tags=["t"],
+                learned_from="test",
+                deliver_at="2026-01-01T00:00Z",
+            )
+        fired = json.loads(await server_mod.get_briefing())["fired_intentions"]
+        short = next(one for one in fired if "goal_cut" in one)
+        found = json.loads(await server_mod.get_intentions(entry_id=short["id"]))["entries"]
+        assert [one["data"]["goal"] for one in found] == [goal]
+        for other in ({"entry_id": "no-such-id"}, {"entry_id": ""}):
+            assert json.loads(await server_mod.get_intentions(**other))["entries"] == []
+        found = await server_mod.get_intentions(entry_id=short["id"], state="completed")
+        assert json.loads(found)["entries"] == []
+
+    @pytest.mark.anyio
     async def test_briefing_surfaces_fired_intentions(self) -> None:
         from datetime import timedelta
 

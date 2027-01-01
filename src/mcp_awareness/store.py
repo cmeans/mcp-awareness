@@ -387,8 +387,9 @@ class Store(Protocol):
         source: str | None = None,
         tags: list[str] | None = None,
         limit: int | None = None,
+        entry_id: str | None = None,
     ) -> list[Entry]:
-        """Get intention entries, optionally filtered by state, source, or tags."""
+        """Get intention entries, optionally filtered by state, source, tags, or ID."""
         ...
 
     def update_intention_state(
