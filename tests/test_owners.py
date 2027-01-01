@@ -360,7 +360,7 @@ class TestClaim:
         self, claim_db: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         old = _add(claim_db, "awareness", type="alert", data={"alert_id": "a"}, age=5)
-        _add(claim_db, "alice", type="alert", data={"alert_id": "a"})
+        new = _add(claim_db, "alice", type="alert", data={"alert_id": "a"})
         when = "SELECT expires FROM entries WHERE id = %s"
         claim_db.execute("UPDATE entries SET expires = now() + interval '3 days'")
         before = claim_db.execute(when, (old,)).fetchone()
@@ -374,6 +374,9 @@ class TestClaim:
             (old,),
         )
         assert caller.fetchall() == [("server",)]
+        # Not beside the newer one.
+        assert server_mod.store.restore_by_id("alice", old).not_restored[0].other_id == new
+        server_mod.store.soft_delete_by_id("alice", new)
         server_mod.store.restore_by_id("alice", old)
         assert claim_db.execute(when, (old,)).fetchone() == before
 
