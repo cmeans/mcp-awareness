@@ -24,8 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Signing in works with providers whose issuer ends in a slash, such as Auth0. Every sign-in used to fail with them, to the server and to the site. ([#665](https://github.com/cmeans/mcp-awareness/pull/665))
 - If the OAuth provider was down when the server started, signing in works again once the provider is back. With some providers, or with the OAuth proxy on, it took a restart. Until the provider is back, the proxy answers 503. ([#665](https://github.com/cmeans/mcp-awareness/pull/665))
 - With a secret path, the address that a 401 gives for the OAuth details now answers. It used to give a 401 too. ([#665](https://github.com/cmeans/mcp-awareness/pull/665))
-- An entry restored from the trash after its expiry date stays. With `auto_cleanup` on, it was deleted for good within seconds; without it, it was there but left out of searches. Now it comes back without an expiry date, and the reply says so. ([#679](https://github.com/cmeans/mcp-awareness/pull/679))
-- `restore_entry` says why an entry can't come back, and names the other entry: if its `logical_key` was used again, it failed with a raw database error, and if a record's schema was deleted, the record came back but couldn't be changed. By tags, the other entries are restored. ([#679](https://github.com/cmeans/mcp-awareness/pull/679))
+- An entry restored from the trash after its expiry date stays. With `auto_cleanup` on, it was deleted for good within seconds. Now it comes back without an expiry date, and the reply says so. ([#679](https://github.com/cmeans/mcp-awareness/pull/679))
+- `restore_entry` says why an entry can't come back, and names the other entry: if its `logical_key` was used again, it failed with a raw database error, and if a record's schema was deleted, the record came back but couldn't be changed. By tags, the other entries are restored. An alert or a preference stays in the trash if there's a newer one: both used to be active then, so an old setting could take effect again. ([#679](https://github.com/cmeans/mcp-awareness/pull/679))
 
 ## [0.23.0] - 2027-01-01
 

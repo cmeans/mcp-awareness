@@ -40,12 +40,13 @@ class NotRestored(NamedTuple):
     """An entry that stays in the trash, and why.
 
     - logical_key_in_use: other_id is the entry that has its source and logical_key now.
+    - replaced: other_id is the same alert, or the same preference, reported or set again.
     - schema_not_found: its schema, named by schema, was deleted; other_id is that one if
       it's in the trash.
     - suppression_ended: without its end date it would hide alerts for good."""
 
     entry_id: str
-    reason: Literal["logical_key_in_use", "schema_not_found", "suppression_ended"]
+    reason: Literal["logical_key_in_use", "replaced", "schema_not_found", "suppression_ended"]
     other_id: str | None = None
     schema: str | None = None
 

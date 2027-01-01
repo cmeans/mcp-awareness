@@ -1148,56 +1148,100 @@ class PostgresStore:
 
         Each gets its expiry date back, unless that has passed.
         """
+        attempt = 1
+        while True:
+            try:
+                return self._try_restore(owner_id, which, params)
+            except (psycopg.errors.UniqueViolation, psycopg.errors.DeadlockDetected):
+                # Someone else just used a logical_key, or changed the same entries. Nothing
+                # was restored; the next try sees what they did.
+                if attempt == 3:
+                    raise
+                attempt += 1
+
+    def _try_restore(self, owner_id: str, which: psql.Composable, params: list[str]) -> Restored:
         result = Restored([], [], [])
         with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             self._set_rls_context(cur, owner_id)
             cur.execute(
                 psql.SQL(_load_sql("entries_to_restore")).format(which=which), (owner_id, *params)
             )
-            rows = cur.fetchall()
-            schemas = {
+            rows = []
+            for row in cur.fetchall():
+                if row["past_expiry"] and row["type"] == EntryType.SUPPRESSION:
+                    result.not_restored.append(NotRestored(row["id"], "suppression_ended"))
+                else:
+                    rows.append(row)
+
+            # Schemas first, because records need theirs.
+            schemas = [row for row in rows if row["type"] == EntryType.SCHEMA]
+            self._restore_rows(cur, owner_id, schemas, result)
+
+            needs = {
                 row["id"]: compose_schema_logical_key(row["schema_ref"], row["schema_version"])
                 for row in rows
-                if row["type"] == EntryType.RECORD and row["schema_ref"]
+                if row["type"] == EntryType.RECORD and row["schema_ref"] and row["schema_version"]
             }
-            # So no schema is deleted meanwhile; see upsert_by_logical_key.
-            for lock in sorted({_schema_lock_key(key) for key in schemas.values()}):
-                cur.execute("SELECT pg_advisory_xact_lock_shared(%s)", (lock,))
+            missing: dict[str, str | None] = {}
+            # Locked, so none is deleted meanwhile; see upsert_by_logical_key.
+            for key in sorted(set(needs.values()), key=_schema_lock_key):
+                cur.execute("SELECT pg_advisory_xact_lock_shared(%s)", (_schema_lock_key(key),))
+                cur.execute(_load_sql("find_schema"), (key, owner_id, owner_id))
+                if cur.fetchone() is None:
+                    cur.execute(_load_sql("find_deleted_schema"), (owner_id, key))
+                    deleted = cur.fetchone()
+                    missing[key] = deleted["id"] if deleted else None
+            others = []
             for row in rows:
-                problem = self._restore_one(cur, owner_id, row, schemas.get(row["id"]))
-                if problem:
-                    result.not_restored.append(problem)
-                    continue
-                result.ids.append(row["id"])
-                if row["past_expiry"]:
-                    result.expiry_removed.append(row["id"])
+                needed = needs.get(row["id"])
+                if needed in missing:
+                    result.not_restored.append(
+                        NotRestored(row["id"], "schema_not_found", missing[needed], needed)
+                    )
+                elif row["type"] != EntryType.SCHEMA:
+                    others.append(row)
+            self._restore_rows(cur, owner_id, others, result)
         return result
 
     @staticmethod
-    def _restore_one(
-        cur: psycopg.Cursor[dict[str, Any]], owner_id: str, row: dict[str, Any], schema: str | None
-    ) -> NotRestored | None:
-        entry_id = row["id"]
-        if row["past_expiry"] and row["type"] == EntryType.SUPPRESSION:
-            return NotRestored(entry_id, "suppression_ended")
-        if schema:
-            cur.execute(_load_sql("find_schema"), (schema, owner_id, owner_id))
-            if cur.fetchone() is None:
-                cur.execute(_load_sql("find_deleted_schema"), (owner_id, schema))
-                deleted = cur.fetchone()
-                return NotRestored(
-                    entry_id, "schema_not_found", deleted["id"] if deleted else None, schema
+    def _restore_rows(
+        cur: psycopg.Cursor[dict[str, Any]],
+        owner_id: str,
+        rows: list[dict[str, Any]],
+        result: Restored,
+    ) -> None:
+        """Restore these entries, except those whose place is taken, by a live one or by
+        another of them."""
+        if not rows:
+            return
+        cur.execute(_load_sql("find_replacements"), (owner_id, [row["id"] for row in rows]) * 3)
+        replaced = {row["id"]: row["live_id"] for row in cur.fetchall()}
+        places: dict[tuple[str, ...], str] = {}
+        ids = []
+        for row in rows:
+            place: tuple[str, ...] | None = None
+            if row["logical_key"] is not None:
+                place = ("logical_key", row["source"], row["logical_key"])
+            elif row["type"] == EntryType.ALERT and row["alert_id"]:
+                place = ("alert", row["source"], row["alert_id"])
+            elif row["type"] == EntryType.PREFERENCE and row["key"]:
+                place = ("preference", row["key"], row["scope"])
+            other = replaced.get(row["id"]) or (places.get(place) if place else None)
+            if other:
+                reason: Literal["logical_key_in_use", "replaced"] = (
+                    "logical_key_in_use" if row["logical_key"] is not None else "replaced"
                 )
-        try:
-            with cur.connection.transaction():  # a savepoint: the others can still come back
-                cur.execute(_load_sql("restore_by_id"), (owner_id, entry_id))
-        except psycopg.errors.UniqueViolation:
-            cur.execute(
-                _load_sql("find_by_logical_key"), (owner_id, row["source"], row["logical_key"])
-            )
-            other = cur.fetchone()
-            return NotRestored(entry_id, "logical_key_in_use", other["id"] if other else None)
-        return None
+                result.not_restored.append(NotRestored(row["id"], reason, other))
+                continue
+            if place:
+                places[place] = row["id"]
+            ids.append(row["id"])
+        cur.execute(_load_sql("restore_entries"), (owner_id, ids))
+        restored = {row["id"] for row in cur.fetchall()}
+        result.ids.extend(entry_id for entry_id in ids if entry_id in restored)
+        result.expiry_removed.extend(
+            row["id"] for row in rows if row["past_expiry"] and row["id"] in restored
+        )
 
     # ------------------------------------------------------------------
     # Read / action tracking

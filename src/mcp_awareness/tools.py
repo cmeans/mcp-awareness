@@ -1528,6 +1528,12 @@ def _why_not_restored(entry: NotRestored) -> dict[str, Any]:
             " To get this one back, delete the other one first. Ask the user which to keep."
         )
         why["live_entry_id"] = entry.other_id
+    elif entry.reason == "replaced":
+        why["message"] = (
+            "The same alert was reported again, or the same preference set again, and both"
+            " can't be active. To get this one back, delete the other one first."
+        )
+        why["live_entry_id"] = entry.other_id
     elif entry.reason == "schema_not_found":
         why["message"] = f"Its schema {entry.schema} was deleted. " + (
             "Restore the schema first."
@@ -1551,8 +1557,9 @@ async def restore_entry(
     - By tags: restore all trashed entries matching ALL given tags (AND logic).
     Call get_deleted first to see what's in the trash.
     An entry whose expiry date has passed comes back without one: 'expiry_removed'
-    names it. An entry stays in the trash if its logical_key was used again, if it's
-    a record whose schema was deleted, or if it's a suppression that has ended. By
+    names it. An entry stays in the trash if its logical_key was used again, if the
+    same alert or preference exists again, if it's a record whose schema was deleted,
+    or if it's a suppression that has ended. By
     entry_id that's an error; by tags the others are restored, and 'not_restored'
     says which ones weren't, and why."""
     if entry_id is not None and tags:

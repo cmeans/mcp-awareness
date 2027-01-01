@@ -1764,6 +1764,83 @@ class TestRestoreEntryTool:
         assert {e["live_entry_id"] for e in reply["not_restored"]} == {live}
 
     @pytest.mark.anyio
+    async def test_an_old_setting_or_alert_does_not_come_back_beside_a_newer_one(self) -> None:
+        """Both were active: an old auto_cleanup=true turned the cleanup on again."""
+
+        async def prefer(value: str) -> str:
+            made = await server_mod.set_preference(key="auto_cleanup", value=value)
+            entry_id = str(json.loads(made)["id"])
+            await server_mod.update_entry(entry_id=entry_id, tags=["t"])
+            return entry_id
+
+        async def alert(alert_id: str) -> str:
+            made = await server_mod.report_alert(
+                source="nas",
+                tags=["t"],
+                alert_id=alert_id,
+                level="warning",
+                alert_type="threshold",
+                message="m",
+            )
+            return str(json.loads(made)["id"])
+
+        ids = {
+            "old": await prefer("true"),
+            "disk": await alert("disk"),
+            "fan": await alert("fan"),
+        }
+        for entry_id in ids.values():
+            await self._trash(entry_id)
+        new, disk = await prefer("false"), await alert("disk")
+        with pytest.raises(ToolError) as exc_info:
+            await server_mod.restore_entry(entry_id=ids["old"])
+        error = _parse_tool_error(exc_info)["error"]
+        assert (error["code"], error["live_entry_id"]) == ("replaced", new)
+
+        reply = json.loads(await server_mod.restore_entry(tags=["t"]))
+        assert reply["restored"] == 1
+        assert {e["entry_id"]: e["live_entry_id"] for e in reply["not_restored"]} == {
+            ids["old"]: new,
+            ids["disk"]: disk,
+        }
+        assert _store().get_entry_by_id(TEST_OWNER, ids["fan"]) is not None
+
+        # If several are in the trash, only the last one deleted comes back.
+        await self._trash(new)
+        reply = json.loads(await server_mod.restore_entry(tags=["t"]))
+        assert reply["restored"] == 1
+        assert _store().get_entry_by_id(TEST_OWNER, new) is not None
+
+    @pytest.mark.anyio
+    async def test_a_logical_key_used_while_restoring(self) -> None:
+        """The other entry isn't saved yet when the restore looks for one."""
+        about = {"source": "s", "tags": ["t"], "description": "d"}
+        old = json.loads(await server_mod.remember(**about, logical_key="k"))["id"]
+        await self._trash(old)
+        new = json.loads(await server_mod.remember(**about))["id"]
+        store = _store()
+        with concurrent.futures.ThreadPoolExecutor(1) as pool, store._pool.connection() as conn:
+            with conn.transaction():
+                conn.execute("UPDATE entries SET logical_key = 'k' WHERE id = %s", (new,))
+                restoring = pool.submit(store.restore_by_tags, TEST_OWNER, ["t"])
+                with pytest.raises(concurrent.futures.TimeoutError):
+                    restoring.result(timeout=0.5)
+            result = restoring.result(timeout=10)
+        assert result == ([], [], [(old, "logical_key_in_use", new, None)])
+
+    def test_restoring_gives_up_in_the_end(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        tries = []
+
+        def fail(*args: Any) -> None:
+            tries.append(args)
+            raise psycopg.errors.DeadlockDetected
+
+        monkeypatch.setattr(_store(), "_try_restore", fail)
+        with pytest.raises(psycopg.errors.DeadlockDetected):
+            _store().restore_by_id(TEST_OWNER, "x")
+        assert len(tries) == 3
+
+    @pytest.mark.anyio
     async def test_a_record_whose_schema_was_deleted(self) -> None:
         """It came back tied to a deleted schema, and couldn't be changed (#531)."""
         about = {"source": "s", "tags": ["t"], "description": "d"}
