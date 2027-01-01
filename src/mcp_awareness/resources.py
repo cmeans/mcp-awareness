@@ -43,8 +43,9 @@ async def briefing_resource() -> str:
     patterns and suppressions. If attention_needed is false, nothing to mention.
     If true, use suggested_mention or compose from source headlines.
     Also fires any pending intentions whose `deliver_at` has passed and
-    surfaces currently-fired intentions inline in the briefing. A follow-up
-    `get_intentions(state='fired')` is redundant after this call.
+    lists currently-fired intentions, at most 10, each with the start of its
+    goal. If one has `goal_cut`, read it in full before acting on it:
+    `get_intentions(entry_id=...)`.
     Drill into other resources only if briefing indicates issues or user asks."""
     return to_reply(generate_briefing(_srv.store, _srv._owner_id()))
 

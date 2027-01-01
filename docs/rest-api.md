@@ -25,6 +25,7 @@ The address starts like the one your agents use, with `/api/v1` in place of `/mc
 | `POST /status` | Says how a system is doing | `source`, `tags`, `metrics` | `report_status` |
 | `POST /alerts` | Reports a problem, or that it's over | `source`, `tags`, `alert_id`, `level`, `alert_type`, `message` | `report_alert` |
 | `GET /alerts` | Lists the open alerts | | `get_alerts` |
+| `GET /reminders` | Lists the reminders, or only one with `entry_id` | | `get_intentions` |
 | `GET /briefing` | What needs attention now | | `get_briefing` |
 
 The most useful fields you can add:
@@ -46,7 +47,7 @@ In an alert, `level` is `warning` or `critical`, and `alert_type` is `threshold`
 
 With `POST`, send a JSON object and the header `Content-Type: application/json`. With `GET`, put them in the address: `/alerts?source=nas&limit=5`. A `+` in a time has to be written as `%2B` there; a time ending in `Z` has none.
 
-Like the tool, `GET /briefing` also marks reminders that are due as delivered.
+Like the tool, `GET /briefing` also marks reminders that are due as delivered. It gives at most 200 characters of each one's `goal`, and `goal_cut` if there's more. For all of it: `/reminders?entry_id=<id>`.
 
 ## Examples
 

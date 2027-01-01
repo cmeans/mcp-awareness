@@ -1487,8 +1487,9 @@ class PostgresStore:
         source: str | None = None,
         tags: list[str] | None = None,
         limit: int | None = None,
+        entry_id: str | None = None,
     ) -> list[Entry]:
-        """Get intention entries, optionally filtered by state, source, or tags."""
+        """Get intention entries, optionally filtered by state, source, tags, or ID."""
         clauses: list[psql.SQL] = [psql.SQL("type = %s")]
         params: list[Any] = [EntryType.INTENTION.value]
         if state:
@@ -1501,6 +1502,9 @@ class PostgresStore:
             for t in tags:
                 clauses.append(psql.SQL("tags @> %s::jsonb"))
                 params.append(json.dumps([t]))
+        if entry_id is not None:
+            clauses.append(psql.SQL("id = %s"))
+            params.append(entry_id)
         where = psql.SQL(" AND ").join(clauses)
         return self._query_entries(owner_id, where, tuple(params), limit=limit)
 
