@@ -103,7 +103,7 @@ def now_iso() -> str:
 # entries with this source too, so it decides only how they're shown.
 SERVER_SOURCE = "awareness-server"
 
-# The most characters of an intention's goal in the briefing and in lists.
+# The most characters of an intention's goal in lists.
 SHORT_GOAL = 200
 
 

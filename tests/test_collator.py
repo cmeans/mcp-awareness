@@ -1252,6 +1252,7 @@ class TestGenerateBriefing:
         assert long["goal"].startswith("Handoff 1. All the details. All")
         assert all(len(one["goal"]) <= 100 for one in fired)
         assert "get_intentions(entry_id=" in briefing["fired_intentions_note"]
+        assert "Use state='fired' and its source." in briefing["fired_intentions_note"]
         assert "7 more: get_intentions(" in briefing["fired_intentions_note"]
         mention = briefing["suggested_mention"]
         assert mention == f"INTENTION: {fired[0]['goal']} (11 more intentions ready)"
@@ -1341,9 +1342,44 @@ class TestGenerateBriefing:
 
         for i in range(8):
             add("personal", f"Later {i}", "low")
-        goals = [one["goal"] for one in generate_briefing(store, TEST_OWNER)["fired_intentions"]]
+        briefing = generate_briefing(store, TEST_OWNER)
+        goals = [one["goal"] for one in briefing["fired_intentions"]]
         assert [goal.startswith("Notice") for goal in goals] == [True] * 2 + [False] * 3
         assert goals[2] == "Take the medicine"
+        assert "16 more, 10 of them from the server itself: " in briefing["fired_intentions_note"]
+        assert briefing["suggested_mention"].endswith(
+            "(18 more intentions ready, 10 of them from the server itself)"
+        )
+
+    def test_the_newest_of_those_due_at_once_come_first(self, store):
+        """After some days away, the newest notices are the ones to see, not the oldest."""
+        for source, kind in (("awareness-server", "Notice"), ("personal", "Task")):
+            for i in range(6):
+                created = now_utc() - timedelta(days=6 - i)
+                entry = Entry(
+                    id=make_id(),
+                    type=EntryType.INTENTION,
+                    source=source,
+                    tags=[],
+                    created=created,
+                    expires=None,
+                    data={
+                        "goal": f"{kind} {i}",
+                        "state": "pending",
+                        "deliver_at": created.isoformat(),
+                        "urgency": "normal",
+                    },
+                )
+                store.add(TEST_OWNER, entry)
+        for _ in range(2):
+            fired = generate_briefing(store, TEST_OWNER)["fired_intentions"]
+            assert [one["goal"] for one in fired] == [
+                "Notice 5",
+                "Notice 4",
+                "Task 5",
+                "Task 4",
+                "Task 3",
+            ]
 
     @pytest.mark.parametrize(("length", "cut"), [(600, False), (601, True)])
     def test_the_servers_notices_have_a_limit_too(self, store, length, cut):
