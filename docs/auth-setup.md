@@ -311,7 +311,7 @@ On the site, choose **Agents and their keys** to add an agent, make or cancel it
 - **The user is told** in their next briefing when a key is made or an agent is turned on again. That notice is saved together with the key, so there's never one without the other.
 - **The site adds at most 100 agents** for each person.
 - **For each agent, the list shows** how many entries it added, changed and deleted in the last 30 days with its own keys. An entry counts once, however often it changed. Status reports and restored entries aren't counted, nor is anything from before the server was upgraded to 0.20.0.
-- Set `AWARENESS_PUBLIC_URL` so that the page can show the address that agents connect to.
+- Set `AWARENESS_PUBLIC_URL` so that the page can show the address that agents connect to, and how to put a new key into Claude Code.
 
 ## User provisioning
 
