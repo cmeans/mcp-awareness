@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.22.1] - 2026-12-31
+
+### Highlights
+- **Updating the server no longer cuts off work in progress.** When it's stopped or restarted, it finishes the calls it's working on first. The Compose files give it up to 60 seconds for that.
+- **You can see when it's safe to stop.** The health page says how many calls the server is working on, so a deploy can wait for them.
+
 ### Added
 - `/health` says how many calls the server is working on (`calls_in_progress`), so a deploy can wait for them before it stops a server. Streams that clients keep open to hear about changes aren't counted. [The guide](https://github.com/cmeans/mcp-awareness/blob/main/docs/deployment-guide.md#stopping-and-updating-the-server) says how to use it. ([#636](https://github.com/cmeans/mcp-awareness/pull/636))
 
@@ -829,7 +835,8 @@ Initial implementation.
 - **Dockerfile** for container deployment
 - Design docs: core spec and collation layer
 
-[Unreleased]: https://github.com/cmeans/mcp-awareness/compare/v0.22.0...HEAD
+[Unreleased]: https://github.com/cmeans/mcp-awareness/compare/v0.22.1...HEAD
+[0.22.1]: https://github.com/cmeans/mcp-awareness/compare/v0.22.0...v0.22.1
 [0.22.0]: https://github.com/cmeans/mcp-awareness/compare/v0.21.0...v0.22.0
 [0.21.0]: https://github.com/cmeans/mcp-awareness/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/cmeans/mcp-awareness/compare/v0.19.1...v0.20.0
