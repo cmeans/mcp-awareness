@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later | Copyright (C) 2026 Chris Means -->
 # A REST API of its own, and a core that it shares with MCP
 
-**Status:** draft, 2027-01-01. The direction (option 2 below) is approved; this design isn't yet. Replaces the plan in #659.
+**Status:** approved by the maintainer on 2027-01-01. Replaces the plan in #659.
 
 ## Why
 
@@ -38,7 +38,7 @@ A new package, `mcp_awareness/core/`. Its functions take plain values, return en
 
 ## The API
 
-Everything Awareness stores is an entry, so there's one main address, `/api/v1/entries`.
+Everything Awareness stores is an entry, so there's one main address, `/api/v1/entries`. All addresses below start with `/api/v1`.
 
 | Call | What it does |
 |---|---|
@@ -78,7 +78,7 @@ Everything Awareness stores is an entry, so there's one main address, `/api/v1/e
 
 **Programs should ignore fields they don't know.** We can then add fields without a new version. Removing or renaming one needs `/api/v2`.
 
-### Your decisions
+### Decided with the maintainer
 
 1. **Today's seven addresses go away** when the new ones arrive. The guide says the API can still change, and we know of no program that uses it yet.
 2. **Deleting many at once isn't in the first version.** A program can list entries and delete them one by one. A mistake in a filter then can't empty an account.
@@ -89,7 +89,7 @@ Branch `feat/rest-fastapi`: FastAPI on the outside with the MCP app mounted in i
 
 ## Order of work
 
-Each step is a PR of its own, and a release can come between any two.
+Each step is a PR of its own, and a release can come between any two. Bug fixes go in between.
 
 1. **Core: reading.** One entry, lists, search. For agents nothing changes.
 2. **Core: saving, changing, deleting, restoring.** The same.
