@@ -4112,3 +4112,33 @@ def test_history_is_loaded_only_when_asked_for(store, monkeypatch):
     assert has_history(lambda: store.get_entry_by_id(TEST_OWNER, entry.id))
     assert has_history(lambda: store.get_knowledge(TEST_OWNER, include_history="true"))
     assert has_history(lambda: store.get_knowledge(TEST_OWNER, include_history="only"))
+
+
+def test_only_the_page_is_unpacked_to_leave_out_its_history(store):
+    """Not every entry that matches: with long histories, that took ten times as long (#561)."""
+    for read in (
+        lambda: store.get_knowledge(TEST_OWNER, limit=1),
+        lambda: store.get_unread(TEST_OWNER, limit=1),
+    ):
+        statements = []
+        execute = psycopg.Cursor.execute
+
+        def spy(self, query, params=None, statements=statements, execute=execute, **kwargs):
+            statements.append((query, params))
+            return execute(self, query, params, **kwargs)
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(psycopg.Cursor, "execute", spy)
+            read()
+        query, params = next(one for one in statements if "changelog" in _as_text(one[0]))
+        with store._pool.connection() as conn, conn.cursor() as cur:
+            explain = sql.SQL("EXPLAIN (VERBOSE, COSTS OFF) ") + query
+            plan = [row["QUERY PLAN"] for row in cur.execute(explain, params).fetchall()]
+        unpacking = next(i for i, line in enumerate(plan) if "'changelog'" in line)
+        limiting = next(i for i, line in enumerate(plan) if "Limit" in line)
+        assert unpacking < limiting, plan
+        assert sum("'changelog'" in line for line in plan[limiting:]) == 0, plan
+
+
+def _as_text(query) -> str:
+    return query.as_string(None) if isinstance(query, sql.Composable) else str(query)

@@ -7232,7 +7232,7 @@ class TestServerHealth:
     def test_database_errors_in_an_embed_are_not_an_embeddings_outage(
         self, provider, writes, monkeypatch, caplog
     ) -> None:
-        def timeout(*args: Any) -> Any:
+        def timeout(*args: Any, **kwargs: object) -> Any:
             raise psycopg_pool.PoolTimeout("couldn't get a connection")
 
         monkeypatch.setattr(_store(), "get_entry_by_id", timeout)
@@ -7302,12 +7302,18 @@ class TestReplySize:
     async def test_a_page_has_a_largest_size(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """So that a few calls can't use up the server's memory (#561)."""
         monkeypatch.setattr("mcp_awareness.helpers.MAX_QUERY_LIMIT", 2)
+        monkeypatch.setattr("mcp_awareness.tools.MAX_QUERY_LIMIT", 2)
         for i in range(3):
             await server_mod.remember(source="s", tags=[], description=str(i), learned_from="t")
         page = json.loads(await server_mod.get_knowledge(source="s", limit=20000))
         assert (len(page["entries"]), page["limit"], page["has_more"]) == (2, 2, True)
         rest = json.loads(await server_mod.get_knowledge(source="s", limit=20000, offset=2))
         assert (len(rest["entries"]), rest["has_more"]) == (1, False)
+        for i in range(3):
+            await server_mod.remind(source="s", tags=[], goal=str(i), learned_from="t")
+        for read in (server_mod.get_intentions, server_mod.get_unread):
+            page = json.loads(await read(limit=20000))
+            assert (len(page["entries"]), page["limit"], page["has_more"]) == (2, 2, True)
 
     @pytest.mark.anyio
     async def test_old_versions_only_when_asked_for(self) -> None:

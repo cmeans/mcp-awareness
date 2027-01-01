@@ -639,7 +639,7 @@ def _embed_entry(owner_id: str, entry: Entry) -> None:
             )
         except Exception as exc:
             try:
-                gone = store.get_entry_by_id(owner_id, entry.id) is None
+                gone = store.get_entry_by_id(owner_id, entry.id, history=False) is None
             except Exception:
                 gone = False  # the database itself is failing
             if gone:
@@ -648,7 +648,7 @@ def _embed_entry(owner_id: str, entry: Entry) -> None:
             raise _ProviderBroken(f"{_SAVING_FAILS}: {type(exc).__name__}: {exc}") from exc
         _embedding_recovered()
         saved_hash = h
-        current = store.get_entry_by_id(owner_id, entry.id)
+        current = store.get_entry_by_id(owner_id, entry.id, history=False)
 
 
 def _embed_entries(owner_id: str, entries: list[Entry]) -> set[str]:
@@ -676,7 +676,7 @@ def _do_embed(owner_id: str, entry_id: str) -> None:
             return
         if not provider.is_available():
             raise _ProviderBroken(f"{provider.model_name} is unavailable")
-        entry = store.get_entry_by_id(owner_id, entry_id)
+        entry = store.get_entry_by_id(owner_id, entry_id, history=False)
         if entry is None or _embed_entries(owner_id, [entry]):
             return
         _embedding_worked(owner_id)

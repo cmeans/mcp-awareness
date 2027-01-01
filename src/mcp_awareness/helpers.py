@@ -40,8 +40,8 @@ VALID_ALERT_TYPES = {"threshold", "structural", "baseline"}
 VALID_URGENCY = {"low", "normal", "high"}
 
 DEFAULT_QUERY_LIMIT = 100
-# The most entries on one page, so that a few calls can't use up the memory (#561).
-MAX_QUERY_LIMIT = 500
+# The most full entries in one reply, so that one call can't use up the memory (#561).
+MAX_QUERY_LIMIT = 200
 
 
 def dsn_to_sqlalchemy_url(dsn: str) -> str:

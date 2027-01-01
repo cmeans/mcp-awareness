@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Upgrading changes the database.** Run `mcp-awareness-migrate`; the Docker image does it for you. Not during a backup: saving and reading wait until both are done.
 - The log of reads no longer grows without limit. Single reads, which `get_reads` and `get_activity` show, are kept for 7 days. How often an entry was read, and when last, stays for good. When the same agent reads the same entry again within an hour, that's no longer logged, so read counts go up more slowly, and `get_unread` with a `since` in the last hour or two can list an entry that was just read. After upgrading, old reads are deleted bit by bit in the background. That doesn't make the database smaller on disk by itself, but the space gets used again. ([#662](https://github.com/cmeans/mcp-awareness/pull/662))
 - `get_reads` and `get_activity` say who read an entry, in `platform`: the agent whose key was used, or the app the user signed in with. ([#662](https://github.com/cmeans/mcp-awareness/pull/662))
-- `get_knowledge`, `get_alerts`, `get_deleted` and `get_approval_requests` return at most 500 entries at once. Ask for the rest with `offset`, as long as `has_more` is true. ([#674](https://github.com/cmeans/mcp-awareness/pull/674))
+- `get_knowledge`, `get_alerts`, `get_deleted`, `get_approval_requests`, `get_intentions` and `get_unread` return at most 200 entries at once, so that one large request can't use up the server's memory. If `has_more` is true, there are more: the first four have `offset` to get them. ([#674](https://github.com/cmeans/mcp-awareness/pull/674))
 
 ### Fixed
 - `get_knowledge` and `search` no longer return expired entries as if they were current. Nothing is lost: pass `include_expired=true` to get them too, for example for questions about the past. If only expired entries match, the reply says so with `expired_left_out`. The `awareness://knowledge` resource and the `project_context` and `agent_instructions` prompts leave them out too, and `catchup` marks them. Scans with `mode='list'` now say when an entry expires. In Claude.ai, disconnect and reconnect Awareness after upgrading to get the new option. ([#658](https://github.com/cmeans/mcp-awareness/pull/658))
@@ -26,7 +26,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - If the OAuth provider was down when the server started, signing in works again once the provider is back. With some providers, or with the OAuth proxy on, it took a restart. Until the provider is back, the proxy answers 503. ([#665](https://github.com/cmeans/mcp-awareness/pull/665))
 - With a secret path, the address that a 401 gives for the OAuth details now answers. It used to give a 401 too. ([#665](https://github.com/cmeans/mcp-awareness/pull/665))
 - Reading entries that were changed often is faster and takes less memory. The server used to load every old version of them, and then left those out. ([#674](https://github.com/cmeans/mcp-awareness/pull/674))
-- One request with a very large `limit` can no longer use up the server's memory. ([#674](https://github.com/cmeans/mcp-awareness/pull/674))
 
 ## [0.23.0] - 2027-01-01
 

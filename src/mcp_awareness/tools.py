@@ -46,6 +46,7 @@ from .collator import PATTERN_CONDITIONS, WEEKDAYS, generate_briefing, valid_hou
 from .embeddings import EmbeddingProvider, has_usable_length
 from .helpers import (
     DEFAULT_QUERY_LIMIT,
+    MAX_QUERY_LIMIT,
     VALID_ALERT_LEVELS,
     VALID_ALERT_TYPES,
     VALID_URGENCY,
@@ -149,7 +150,7 @@ async def get_alerts(
     since: ISO 8601 timestamp — only return alerts updated after this time.
     mode: omit for full entries, 'list' for metadata only.
     Use limit/offset for pagination (e.g., limit=10, offset=0 for first page).
-    A page has at most 500 entries; has_more says if there are more.
+    A page has at most 200 entries; has_more says if there are more.
     This tool always returns structured JSON. If you receive an unstructured
     error, the failure is in the transport or platform layer, not in awareness."""
     pv = _validate_pagination(limit, offset)
@@ -264,7 +265,7 @@ async def get_knowledge(
     'list' to orient before pulling full entries. Only full entries count as
     reads.
     Use limit/offset for pagination (e.g., limit=10, offset=0 for first page).
-    A page has at most 500 entries; has_more says if there are more.
+    A page has at most 200 entries; has_more says if there are more.
     language: optional ISO 639-1 code to filter entries by their stored language
     (e.g., language='fr' returns only French entries). Useful for "show me all
     entries in language X" queries.
@@ -1568,7 +1569,7 @@ async def get_deleted(
     mode: omit for full entries, 'list' for metadata only.
     include_history: 'true' to include each entry's change history in full entries;
         omit or 'false' to leave it out.
-    Use limit/offset for pagination, at most 500 entries at once."""
+    Use limit/offset for pagination, at most 200 entries at once."""
     if include_history is not None:
         _validate_enum(include_history, "include_history", {"true", "false"})
     pv = _validate_pagination(limit, offset)
@@ -1716,11 +1717,13 @@ async def get_unread(since: str | None = None, limit: int | None = None) -> str:
     since: optional — only consider reads after this timestamp, so
     'unread in the last 30 days' is possible even if something was read
     6 months ago.
-    limit: max entries to return (default 100).
+    limit: max entries to return (default 100, at most 200). has_more says if there
+    are more; they come up once you've read or deleted these.
     Returns entry metadata (list mode format).
     This tool always returns structured JSON."""
     if limit is None:
         limit = DEFAULT_QUERY_LIMIT
+    limit = min(limit, MAX_QUERY_LIMIT)
     since_dt = _validate_timestamp(since, "since")
     entries = _srv.store.get_unread(_srv._owner_id(), since=since_dt, limit=limit + 1)
     page = _paginate([e.to_list_dict() for e in entries], limit, None)
@@ -1840,9 +1843,12 @@ async def get_intentions(
     when you want to act on the open-ended backlog.
     mode: omit for full entries, 'list' for metadata only. For earlier states, use
     get_knowledge(entry_type='intention', include_history='true').
+    limit: at most 200 (default 100). If has_more is true, narrow it with the filters, or
+    page through get_knowledge(entry_type='intention').
     This tool always returns structured JSON."""
     if limit is None:
         limit = DEFAULT_QUERY_LIMIT
+    limit = min(limit, MAX_QUERY_LIMIT)
     entries = _srv.store.get_intentions(
         _srv._owner_id(), state=state, source=source, tags=tags, limit=limit + 1
     )
