@@ -445,6 +445,8 @@ Self-hosters persist real data — knowledge, intentions, alerts, embeddings. Se
 
 ### Upgrading
 
+Run `mcp-awareness-migrate` after installing the new version. The Docker image does it when it starts. It also works if you never ran it before and the server made the tables itself, from version 0.17.0 on. It then turns on row-level security, so a backup with the server's own database account may stop working ([why, and what to do](docs/backup.md#restore)).
+
 When upgrading to a release with hybrid retrieval (Layer 1), running `mcp-awareness-migrate` applies two migrations:
 
 1. **Schema migration** — adds `language` (regconfig) and `tsv` (generated tsvector) columns to the entries table, plus GIN and partial indexes. Fast (DDL only).
