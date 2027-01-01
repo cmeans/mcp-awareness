@@ -89,15 +89,19 @@ Branch `feat/rest-fastapi`: FastAPI on the outside with the MCP app mounted in i
 
 ## Order of work
 
-Each step is a PR of its own, and a release can come between any two. Bug fixes go in between.
+**When:** after the sign-in and other listed bugs and the limits per user (#649), and before testers start using REST. If they come sooner, REST stays off for them.
 
-1. **Core: reading.** One entry, lists, search. For agents nothing changes.
-2. **Core: saving, changing, deleting, restoring.** The same.
-3. **The new REST API for entries,** on FastAPI with its description. Today's calls go.
-4. **The rest of the table:** search, briefing, trash, history, related, tags, sources, stats.
-5. **Later, when someone needs it:** the log of actions, deleting many at once, changes as they happen.
+**How:** one capability at a time, all the way through: its part of the core, its address, and its tool moved onto the core, in one PR. Every step is useful by itself, and we can stop or release after any of them. Only the rules that REST needs move; the other tools stay as they are.
 
-Steps 1 and 2 touch the places where #642, #614 and #664 would be fixed. Those stay PRs of their own, so that these steps really change nothing.
+**First version**
+1. Read one entry, and list entries. With FastAPI and the OpenAPI description
+2. Save entries
+3. Change, delete and restore them
+4. Search, and the briefing. Today's seven calls go
+
+**Then, in the order people need them:** trash, history, related entries, tags, sources, statistics, the log of actions, deleting many at once, and being told of changes as they happen. The shape above has room for all of them, so adding one breaks nobody.
+
+Steps 1 to 3 touch the places where #642, #614 and #664 would be fixed. Those stay PRs of their own, so that a step changes nothing for agents.
 
 ## Risks
 
@@ -106,4 +110,4 @@ Steps 1 and 2 touch the places where #642, #614 and #664 would be fixed. Those s
 | Something changes for agents without anyone noticing | The tools' tests stay as they are; one capability at a time |
 | The two sides drift apart in what they allow | Rules only in the core; its tests don't go through MCP or REST |
 | The core becomes a copy of the tools | It returns entries, never text or JSON |
-| Paging with `after` needs new queries | Measured on a copy the size of the live database before step 3 |
+| Paging with `after` needs new queries | Measured on a copy the size of the live database in step 1 |
