@@ -16,6 +16,7 @@
 
 """Tests for collation logic: suppression evaluation, pattern matching, briefing generation."""
 
+import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
@@ -1255,7 +1256,7 @@ class TestGenerateBriefing:
         mention = briefing["suggested_mention"]
         assert mention == f"INTENTION: {fired[0]['goal']} (11 more intentions ready)"
 
-    def test_briefing_with_many_long_handoffs_is_about_500_tokens(self, store):
+    def test_briefing_with_many_long_handoffs_stays_short(self, store):
         """Every session reads it, so what's added to it costs everyone (#677)."""
         for i in range(10):
             data = {
@@ -1273,8 +1274,11 @@ class TestGenerateBriefing:
                 data=data,
             )
             store.add(TEST_OWNER, entry)
-        # About four characters to a token
-        assert len(to_reply(generate_briefing(store, TEST_OWNER))) <= 2100
+        briefing = generate_briefing(store, TEST_OWNER)
+        for one in briefing["fired_intentions"]:
+            assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\dZ", one["updated"])
+        # About 650 tokens: IDs and times take more of them than words do
+        assert len(to_reply(briefing)) <= 2050
 
     def test_briefing_always_tells_the_servers_own_notices(self, store):
         """They're first, whole, and in the mention, however many others are more urgent."""
@@ -1330,7 +1334,10 @@ class TestGenerateBriefing:
         assert len(goals) == 5
         assert goals[-1] == "Take the medicine"
         assert "Take the medicine" in briefing["suggested_mention"]
-        assert "8 more: get_intentions(" in briefing["fired_intentions_note"]
+        assert (
+            "8 more, 8 of them from the server itself: get_intentions("
+            in briefing["fired_intentions_note"]
+        )
 
         for i in range(8):
             add("personal", f"Later {i}", "low")

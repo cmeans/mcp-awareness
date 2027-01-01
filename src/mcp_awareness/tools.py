@@ -122,7 +122,7 @@ def _check_unsupported_language(text: str, resolved: str) -> None:
 @_timed
 async def get_briefing() -> str:
     """Get the awareness briefing. Call this at conversation start.
-    Returns a compact summary (~200 tokens all-clear, ~500 with issues or reminders).
+    Returns a compact summary (~200 tokens all-clear, ~650 with many reminders).
     If attention_needed is true, mention the suggested_mention or compose
     your own from the source headlines. If false, nothing to report.
     Pre-filtered through patterns and suppressions — no further processing needed.

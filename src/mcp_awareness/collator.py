@@ -33,7 +33,7 @@ from .schema import SERVER_SOURCE, Entry, severity_rank, shorten, to_iso
 from .store import Store
 
 _URGENCY_RANK = {"low": 0, "normal": 1, "high": 2}
-# Every session reads the briefing, so it's meant to take about 500 tokens when there are
+# Every session reads the briefing, so it has to stay short when there are many
 # reminders (#677): a few of them, and only the start of each.
 _MAX_FIRED_IN_BRIEFING = 5
 # How many of those the server's own notices leave to the others, if there are that many.
@@ -448,7 +448,7 @@ def generate_briefing(store: Store, owner_id: str) -> dict[str, Any]:
                 "goal": goal,
                 "source": i.source,
                 "urgency": i.data.get("urgency", "normal"),
-                "updated": to_iso((i.updated or i.created).replace(microsecond=0)),
+                "updated": (i.updated or i.created).astimezone(UTC).strftime("%Y-%m-%dT%H:%MZ"),
             }
             shown.append(one | {"goal_cut": True} if cut else one)
         briefing["fired_intentions"] = shown
@@ -456,11 +456,14 @@ def generate_briefing(store: Store, owner_id: str) -> dict[str, Any]:
         if any("goal_cut" in one for one in shown):
             notes.append(
                 "goal_cut: before acting on one, read it in full:"
-                " get_intentions(entry_id='<id>'), or by state and source."
+                " get_intentions(entry_id='<id>'). No entry_id? Use state and source."
             )
         if len(all_fired) > len(shown):
+            hidden = len(notices) - sum(one["source"] == SERVER_SOURCE for one in shown)
+            which = f", {hidden} of them from the server itself" if hidden else ""
             notes.append(
-                f"{len(all_fired) - len(shown)} more: get_intentions(state='fired', mode='list')."
+                f"{len(all_fired) - len(shown)} more{which}:"
+                " get_intentions(state='fired', mode='list')."
             )
         if notes:
             briefing["fired_intentions_note"] = " ".join(notes)

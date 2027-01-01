@@ -39,7 +39,7 @@ from .helpers import _timed, to_reply
 @_timed
 async def briefing_resource() -> str:
     """Compact awareness briefing — the ONLY resource to read at conversation start.
-    ~200 tokens when all clear, ~500 with issues or reminders. Pre-filtered through
+    ~200 tokens when all clear, ~650 with many reminders. Pre-filtered through
     patterns and suppressions. If attention_needed is false, nothing to mention.
     If true, use suggested_mention or compose from source headlines.
     Also fires any pending intentions whose `deliver_at` has passed and

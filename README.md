@@ -32,7 +32,7 @@ This morning, you drafted a plan with Claude on your phone during a commute. Bac
 
 Tell one AI about your infrastructure, your preferences, or a design decision — and every AI knows it. Correct a mistake on your phone, and your desktop assistant never repeats it. That cross-platform continuity works today.
 
-The store also provides ambient awareness: a collation engine applies learned patterns and suppressions, and your AI receives a compact briefing (~200 tokens if all is clear, ~500 with issues or reminders) at the start of each conversation. If something needs attention, it says so. If not, silence — and that silence is the product.
+The store also provides ambient awareness: a collation engine applies learned patterns and suppressions, and your AI receives a compact briefing (~200 tokens if all is clear, ~650 with many reminders) at the start of each conversation. If something needs attention, it says so. If not, silence — and that silence is the product.
 
 <br clear="both">
 
@@ -83,7 +83,7 @@ Over time, your awareness store becomes a living estate document — financial a
 
 ### Ambient awareness
 
-Your AI receives a compact briefing (~200 tokens if all is clear, ~500 with issues or reminders) at the start of each conversation. The collation engine applies learned patterns and active suppressions, then decides what to surface. If something needs attention, it mentions it. Otherwise, silence — and that silence is the product, confirming that everything was checked and nothing needs you.
+Your AI receives a compact briefing (~200 tokens if all is clear, ~650 with many reminders) at the start of each conversation. The collation engine applies learned patterns and active suppressions, then decides what to surface. If something needs attention, it mentions it. Otherwise, silence — and that silence is the product, confirming that everything was checked and nothing needs you.
 
 For infrastructure monitoring, three layers of detection apply:
 
@@ -132,7 +132,7 @@ flowchart TB
         direction LR
         Store["Store\n(Postgres + pgvector)"]
         Collator["Collator\n• patterns\n• suppressions\n• intentions"]
-        Briefing["Briefing\n~200-500 tokens"]
+        Briefing["Briefing\n~200-650 tokens"]
         Store --> Collator --> Briefing
     end
 
@@ -311,7 +311,7 @@ The server exposes 32 MCP tools. Clients that support MCP resources also get 6 r
 
 | Tool | Description |
 |------|-------------|
-| `get_briefing` | Compact awareness summary (~200 tokens all-clear, ~500 with issues or reminders). Call at conversation start. Pre-filtered through patterns and suppressions. |
+| `get_briefing` | Compact awareness summary (~200 tokens all-clear, ~650 with many reminders). Call at conversation start. Pre-filtered through patterns and suppressions. |
 | `get_alerts` | Active alerts, optionally filtered by source. Drill-down from briefing. |
 | `get_status` | Full status for a specific source including metrics and inventory. |
 | `get_knowledge` | Knowledge entries: patterns, context, preferences and notes, or any other type named in `entry_type` (such as `record`). Filter by source, tags, entry_type, since/until, created_after/created_before, learned_from. Expired entries are left out unless `include_expired` is true. `hint` param re-ranks each page of results by semantic similarity (within the page, not across all results). |

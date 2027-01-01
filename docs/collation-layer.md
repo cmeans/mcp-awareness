@@ -36,7 +36,7 @@ Edge Processes (NAS daemon, calendar processor, CI/CD watcher, etc.)
 │  │  Raw Store   │───▶│  Collator    │───▶│  Briefing      │  │
 │  │              │    │  (background) │    │  Cache         │  │
 │  │  • status    │    │              │    │                │  │
-│  │  • alerts    │    │  • Scans raw │    │  ~200 tokens   │  │
+│  │  • alerts    │    │  • Scans raw │    │ ~200-650 tokens│  │
 │  │  • knowledge │    │    store     │    │  Pre-digested  │  │
 │  │  • inventory │    │  • Applies   │    │  Always fresh  │  │
 │  │  • history   │    │    patterns  │    │                │  │
@@ -66,7 +66,7 @@ Edge Processes (NAS daemon, calendar processor, CI/CD watcher, etc.)
 
 **Design constraints:**
 - Target: under 200 tokens when nothing is wrong
-- Under 500 tokens when there are active issues
+- About 650 tokens when there are many reminders; more with many sources or notices from the server
 - Never includes raw metrics — only conclusions
 - References drill-down resources for details the agent can fetch if needed
 
@@ -293,7 +293,7 @@ The awareness service needs to be reachable by edge processes (writing) and MCP 
 With the collation layer, the resource hierarchy becomes:
 
 ```
-awareness://briefing              ← Agent reads THIS on every turn (~200 tokens)
+awareness://briefing              ← Agent reads THIS on every turn (~200-650 tokens)
     │
     ├── awareness://alerts            ← Drill-down: all active alerts (if briefing says attention needed)
     │   └── awareness://alerts/{src}  ← Drill-down: alerts from specific source
