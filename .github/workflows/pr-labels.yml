@@ -118,9 +118,18 @@ jobs:
           # total_count: 0 for this repo's ci.yml even when matching runs
           # exist (suspected stale internal index). Unfiltered listings hit
           # a different code path and return correct results. See #406.
-          CI_CONCLUSION=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?per_page=50" \
-            --jq '.workflow_runs[] | select(.head_sha == env.HEAD_SHA) | .conclusion // empty' \
-            2>/dev/null | head -1) || true
+          #
+          # Newest first. One page covers only some hours on a busy day, and
+          # Dev Active can come off much later than that (#507).
+          CI_CONCLUSION=""
+          for PAGE in $(seq 1 10); do
+            CI_CONCLUSION=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?per_page=100&page=$PAGE" \
+              --jq '.workflow_runs[] | select(.head_sha == env.HEAD_SHA) | .conclusion // "unfinished"' \
+              2>/dev/null | head -1) || true
+            if [ -n "$CI_CONCLUSION" ]; then
+              break
+            fi
+          done
 
           if [ "$CI_CONCLUSION" = "success" ]; then
             # CI passed — promote to Ready for QA

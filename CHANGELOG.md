@@ -25,6 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - If the OAuth provider was down when the server started, signing in works again once the provider is back. With some providers, or with the OAuth proxy on, it took a restart. Until the provider is back, the proxy answers 503. ([#665](https://github.com/cmeans/mcp-awareness/pull/665))
 - With a secret path, the address that a 401 gives for the OAuth details now answers. It used to give a 401 too. ([#665](https://github.com/cmeans/mcp-awareness/pull/665))
 
+### Maintenance
+- A push to a PR always resets its QA Gate, results for older commits no longer move labels, and removing `Dev Active` finds the result of older runs. ([#678](https://github.com/cmeans/mcp-awareness/pull/678))
+
 ## [0.23.0] - 2027-01-01
 
 ### Highlights

@@ -55,6 +55,7 @@ jobs:
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.event.workflow_run.id }}
           HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           # Look up the associated PR.
           # The API can 404 after a force-push (orphaned run).
@@ -74,6 +75,13 @@ jobs:
 
           if [ -z "$PR" ]; then
             echo "No PR associated with this workflow run — exiting"
+            exit 0
+          fi
+
+          # A result for an older commit says nothing about this one (#507).
+          PR_HEAD=$(gh pr view "$PR" --repo "$REPO" --json headRefOid --jq .headRefOid)
+          if [ "$PR_HEAD" != "$HEAD_SHA" ]; then
+            echo "The PR has newer commits than $HEAD_SHA — exiting"
             exit 0
           fi
 
@@ -132,6 +140,7 @@ jobs:
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.event.workflow_run.id }}
           HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           PR=""
           API_OUT=$(gh api "repos/$REPO/actions/runs/$RUN_ID/pull_requests" \
@@ -146,6 +155,13 @@ jobs:
 
           if [ -z "$PR" ]; then
             echo "No PR associated with this workflow run — exiting"
+            exit 0
+          fi
+
+          # A result for an older commit says nothing about this one (#507).
+          PR_HEAD=$(gh pr view "$PR" --repo "$REPO" --json headRefOid --jq .headRefOid)
+          if [ "$PR_HEAD" != "$HEAD_SHA" ]; then
+            echo "The PR has newer commits than $HEAD_SHA — exiting"
             exit 0
           fi
 

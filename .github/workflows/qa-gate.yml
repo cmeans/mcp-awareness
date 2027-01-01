@@ -42,6 +42,7 @@ jobs:
       - name: Set QA status
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTION: ${{ github.event.action }}
           PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
           REPO: ${{ github.repository }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -50,7 +51,13 @@ jobs:
           # expressions) so contributor-controlled values cannot be
           # interpolated into the shell command line. JSON-encoded label
           # array means embedded quotes/backticks are escaped.
-          if echo "$PR_LABELS" | grep -q '"QA Approved"'; then
+          #
+          # Only adding or removing a label can approve. After a push, the
+          # event still has the labels from before it: pr-labels.yml takes
+          # "QA Approved" off, but with GITHUB_TOKEN, which starts no new run
+          # of this workflow, so the new commit would stay approved (#507).
+          if [[ "$ACTION" == labeled || "$ACTION" == unlabeled ]] \
+            && echo "$PR_LABELS" | grep -q '"QA Approved"'; then
             STATE="success"
             DESC="QA testing completed"
           else
