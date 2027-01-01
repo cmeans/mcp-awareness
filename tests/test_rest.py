@@ -109,14 +109,18 @@ async def test_every_call(api: httpx2.AsyncClient, store: PostgresStore) -> None
         ("context", {"description": "Rebuilding", "expires_days": 2}, "context"),
         ("reminders", {"goal": "Replace the disk"}, "intention"),
     ]
+    linked: list[str] = []
     for address, body, kind in posts:
-        reply = await api.post(f"/api/v1/{address}", json={**about, **body})
+        links = {"related_ids": linked} if kind in ("note", "context", "intention") else {}
+        reply = await api.post(f"/api/v1/{address}", json={**about, **body, **links})
         assert (reply.status_code, reply.json()["status"]) == (200, "ok"), reply.text
         assert reply.headers["cache-control"] == "no-store"
         entry = store.get_entry_by_id(TEST_OWNER, reply.json()["id"])
         assert entry is not None and entry.type == kind
         assert entry.created_by == {"id": "backup-job", "basis": "key"}
         if kind in ("note", "context", "intention"):
+            assert entry.data["related_ids"] == linked
+            linked = [entry.id]
             assert entry.data["learned_from"] == "rest-api"
 
     listed = (await api.get("/api/v1/alerts", params={"source": "nas", "limit": 5})).json()

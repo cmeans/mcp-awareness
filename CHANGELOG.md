@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Entries can be linked to each other. Give `related_ids` to `remember`, `learn_pattern`, `add_context`, `remind`, `create_record` or `update_entry`, and `get_related` finds the links from both sides. Until now no tool could save a link, so `get_related` found nothing. An ID that doesn't exist is refused. ([#650](https://github.com/cmeans/mcp-awareness/pull/650))
 - `add_context` and `set_preference` take `learned_from`. They used to ignore it. Entries saved through the REST API's `/context` say `rest-api` there. ([#643](https://github.com/cmeans/mcp-awareness/pull/643))
 
 ### Changed
