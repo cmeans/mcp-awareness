@@ -97,7 +97,7 @@ async def source_status_resource(source: str) -> str:
 @_srv.mcp.resource("awareness://knowledge")
 @_timed
 async def knowledge_resource() -> str:
-    """All knowledge entries: learned patterns, historical context, preferences.
+    """Current knowledge entries: learned patterns, historical context, preferences.
     Knowledge belongs to the system, not any specific agent.
     Drill-down resource — read when you need context about a system's
     normal behavior or operational patterns."""

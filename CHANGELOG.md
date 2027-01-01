@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_reads` and `get_activity` say who read an entry, in `platform`: the agent whose key was used, or the app the user signed in with. ([#660](https://github.com/cmeans/mcp-awareness/pull/660))
 
 ### Fixed
+- `get_knowledge` and `search` no longer return expired entries as if they were current. Nothing is lost: pass `include_expired=true` to get them too, for example for questions about the past. If only expired entries match, the reply says so with `expired_left_out`. The `awareness://knowledge` resource and the `project_context` and `agent_instructions` prompts leave them out too, and `catchup` marks them. Scans with `mode='list'` now say when an entry expires. In Claude.ai, disconnect and reconnect Awareness after upgrading to get the new option. ([#658](https://github.com/cmeans/mcp-awareness/pull/658))
 - With Docker Compose and no `AWARENESS_DEFAULT_OWNER`, what you save without signing in no longer gets a blank owner. It belongs to `awareness`, the name the image runs under. When the server starts, it gives entries with a blank owner to the default owner. With thousands of entries, that first start takes minutes. If `docker compose up` then says that the container is unhealthy, wait until the log says how many entries were moved, and run it again. If you go back to an earlier version afterwards, set `AWARENESS_DEFAULT_OWNER=awareness` there, or you won't see them. ([#657](https://github.com/cmeans/mcp-awareness/pull/657))
 
 ## [0.23.0] - 2027-01-01

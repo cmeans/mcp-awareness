@@ -163,8 +163,12 @@ class Store(Protocol):
         language: str | None = None,
         limit: int | None = None,
         offset: int | None = None,
+        include_expired: bool = False,
     ) -> list[Entry]:
-        """Query knowledge entries (note, pattern, context, preference) with rich filtering."""
+        """Query knowledge entries (note, pattern, context, preference) with rich filtering.
+
+        Expired entries are left out unless include_expired is set.
+        """
         ...
 
     def get_entry_by_id(self, owner_id: str, entry_id: str) -> Entry | None:
@@ -446,6 +450,7 @@ class Store(Protocol):
         until: datetime | None = None,
         limit: int = 10,
         ids: list[str] | None = None,
+        include_expired: bool = False,
     ) -> SearchResults:
         """Hybrid search: vector + FTS fused via RRF.
 
@@ -470,6 +475,7 @@ class Store(Protocol):
         until: datetime | None = None,
         limit: int = 10,
         ids: list[str] | None = None,
+        include_expired: bool = False,
     ) -> list[tuple[Entry, float]]:
         """hybrid_search, as (entry, score) pairs."""
         ...

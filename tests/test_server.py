@@ -4081,6 +4081,123 @@ class TestSemanticSearchTool:
         assert page["degraded"]["reason"] == "embeddings_unavailable"
 
     @pytest.mark.anyio
+    @pytest.mark.parametrize("words_only", [False, True])
+    async def test_expired_entries_are_left_out(self, monkeypatch, words_only) -> None:
+        """Unless they're asked for (#586)."""
+        provider = self._broken_provider("none") if words_only else self._mock_provider()
+        monkeypatch.setattr(server_mod, "_embedding_provider", provider)
+        store = _store()
+        now = datetime.now(UTC)
+        hours = {"over": -1, "running": 1, "permanent": None}
+        for source, left in hours.items():
+            entry = Entry(
+                id=make_id(),
+                type=EntryType.CONTEXT,
+                source=source,
+                tags=["battery"],
+                created=now - timedelta(days=2),
+                expires=None if left is None else now + timedelta(hours=left),
+                data={"description": "The hallway sensors need new batteries"},
+            )
+            store.add(TEST_OWNER, entry)
+            store.upsert_embedding(TEST_OWNER, entry.id, "mock", 768, "h", self._vec(768, 0))
+
+        async def sources(tool: Any, **arguments: Any) -> set[str]:
+            entries = json.loads(await tool(**arguments))["entries"]
+            return {e["source"] for e in entries}
+
+        current = {"running", "permanent"}
+        for tool, wanted in (
+            (server_mod.get_knowledge, {"tags": ["battery"]}),
+            (server_mod.get_knowledge, {"tags": ["battery"], "hint": "new batteries"}),
+            (server_mod.search, {"query": "new batteries"}),
+            (server_mod.semantic_search, {"query": "new batteries"}),
+        ):
+            for mode in (None, "list"):
+                assert await sources(tool, mode=mode, **wanted) == current
+                assert await sources(tool, mode=mode, include_expired=True, **wanted) == set(hours)
+        listed = json.loads(
+            await server_mod.get_knowledge(tags=["battery"], mode="list", include_expired=True)
+        )
+        for e in listed["entries"]:
+            assert ("expires" in e) is (e["source"] != "permanent")
+        # A page isn't cut short by what was left out of it.
+        page = json.loads(await server_mod.get_knowledge(tags=["battery"], limit=2))
+        assert len(page["entries"]) == 2 and page["has_more"] is False
+
+    def _add_expired(self, **embedding: list[float]) -> str:
+        past = datetime.now(UTC) - timedelta(hours=1)
+        entry = Entry(
+            id=make_id(),
+            type=EntryType.CONTEXT,
+            source="over",
+            tags=["battery"],
+            created=past,
+            expires=past,
+            data={"description": "Batteries"},
+        )
+        _store().add(TEST_OWNER, entry)
+        vector = embedding.get("vector", self._vec(768, 0))
+        _store().upsert_embedding(TEST_OWNER, entry.id, "mock", 768, "h", vector)
+        return entry.id
+
+    @pytest.mark.anyio
+    async def test_a_reply_says_if_only_expired_entries_match(self, monkeypatch) -> None:
+        monkeypatch.setattr(server_mod, "_embedding_provider", self._mock_provider())
+
+        async def left_out(tool: Any, **arguments: Any) -> bool:
+            return json.loads(await tool(**arguments)).get("expired_left_out", False)
+
+        get, search = server_mod.get_knowledge, server_mod.search
+        assert not await left_out(get, tags=["battery"])
+        assert not await left_out(search, query="zzz")
+        self._add_expired()
+        assert await left_out(get, tags=["battery"])
+        assert await left_out(get, tags=["battery"], mode="list")
+        assert not await left_out(get, tags=["battery"], offset=5)
+        assert not await left_out(get, tags=["other"])
+        assert not await left_out(get, tags=["battery"], include_expired=True)
+        assert await left_out(search, query="zzz")
+        assert await left_out(search, query="zzz", min_similarity=0.5)
+        assert not await left_out(search, query="zzz", include_expired=True)
+        # A current entry below the cutoff isn't a match; one above it is.
+        self._add_scored([0.2])
+        assert await left_out(search, query="zzz", min_similarity=0.5)
+        assert not await left_out(search, query="zzz")
+        self._add_scored([0.9])
+        assert not await left_out(search, query="zzz", min_similarity=0.5)
+
+    @pytest.mark.anyio
+    async def test_an_expired_entry_below_the_cutoff_isnt_mentioned(self, monkeypatch) -> None:
+        monkeypatch.setattr(server_mod, "_embedding_provider", self._mock_provider())
+        self._add_expired(vector=self._vec(768, 1))
+        reply = json.loads(await server_mod.search(query="zzz", min_similarity=0.5))
+        assert reply["relevance"]["none_reached"] and "expired_left_out" not in reply
+
+    @pytest.mark.anyio
+    async def test_expired_entries_elsewhere(self) -> None:
+        """Updating one says that it's over, and a catchup marks it."""
+        from mcp_awareness.prompts import catchup
+
+        over = self._add_expired()
+        reply = json.loads(await server_mod.update_entry(over, description="New batteries"))
+        assert reply["status"] == "ok" and reply["expired"]
+        await server_mod.add_context(source="s", tags=["t"], description="Still on")
+        running = json.loads(await server_mod.get_knowledge(source="s"))["entries"][0]["id"]
+        assert "expired" not in json.loads(await server_mod.update_entry(running, tags=["u"]))
+        text = await catchup()
+        assert "New batteries [updated] [expired]" in text and "Still on [updated]\n" in text + "\n"
+
+    @pytest.mark.anyio
+    async def test_a_hint_scores_expired_entries_too(self, monkeypatch) -> None:
+        monkeypatch.setattr(server_mod, "_embedding_provider", self._mock_provider())
+        self._add_expired()
+        page = json.loads(
+            await server_mod.get_knowledge(tags=["battery"], hint="battery", include_expired=True)
+        )
+        assert "similarity" in page["entries"][0]
+
+    @pytest.mark.anyio
     async def test_search_with_embeddings_is_not_degraded(self, monkeypatch) -> None:
         monkeypatch.setattr(server_mod, "_embedding_provider", self._mock_provider())
         self._add_scored([0.9])
@@ -4473,6 +4590,7 @@ class TestSemanticSearchTool:
             "mode": "list",
             "language": "french",
             "min_similarity": 0.42,
+            "include_expired": True,
         }
         assert sorted(sample) == sorted(params), "add new semantic_search params to this test"
         seen: dict[str, Any] = {}
@@ -5328,7 +5446,7 @@ class TestSlowProvider:
         await asyncio.wait_for(
             asyncio.gather(getattr(server_mod, tool)(**text), other_request()), timeout=20
         )
-        assert waited == [True]
+        assert waited and all(waited)
 
     @pytest.mark.anyio
     async def test_one_users_backfill_does_not_block_another(self, provider, monkeypatch) -> None:

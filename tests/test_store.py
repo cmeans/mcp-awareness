@@ -1946,6 +1946,23 @@ class TestEmbeddings:
         assert found_entry.id == entry.id
         assert score > 0  # RRF score: 1/(60+rnk) summed across branches
 
+    def test_search_expired(self, store):
+        past = now_utc() - timedelta(hours=1)
+        entry = Entry(
+            id=make_id(),
+            type=EntryType.CONTEXT,
+            source="test",
+            tags=[],
+            created=past,
+            expires=past,
+            data={"description": "over"},
+        )
+        store.add(TEST_OWNER, entry)
+        vec = self._vec(768, 0)
+        store.upsert_embedding(TEST_OWNER, entry.id, "m", 768, "h", vec)
+        assert store.semantic_search(TEST_OWNER, vec, "m") == []
+        assert len(store.semantic_search(TEST_OWNER, vec, "m", include_expired=True)) == 1
+
     def test_search_is_exact_when_other_rows_are_nearer(self, store, pg_dsn):
         """The owner's matches are found even when others' vectors crowd the query (#426).
 

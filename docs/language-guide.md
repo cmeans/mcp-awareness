@@ -392,6 +392,8 @@ search(query="NAS server basement", mode="list", limit=5, min_similarity=0.625)
   Right answers can score below the cutoff, especially for queries in
   another language than the entry. Read the results before deciding
   there's nothing stored.
+- `expired_left_out` in the reply means that an expired entry matches and
+  nothing current does. Pass `include_expired=true` to get it.
 - When the reply is `degraded`, nothing has a score, so no cutoff applies
   and nothing is marked.
 

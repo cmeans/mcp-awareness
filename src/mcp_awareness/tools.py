@@ -67,6 +67,7 @@ from .language import (
     resolve_language,
 )
 from .schema import Entry, EntryType, make_id, now_utc, to_iso
+from .store import SearchResults
 from .validation import EntryTypeMismatchError
 
 logger = logging.getLogger(__name__)
@@ -210,6 +211,7 @@ async def get_knowledge(
     limit: int | None = None,
     offset: int | None = None,
     language: str | None = None,
+    include_expired: bool = False,
 ) -> str:
     """Get knowledge entries: learned patterns, historical context, preferences, notes.
     Knowledge belongs to the system, not any specific agent. Call when you need
@@ -225,7 +227,11 @@ async def get_knowledge(
     since: ISO 8601 timestamp — only return entries updated after this time.
     Useful for catching up on recent changes (e.g., since='2026-03-23T06:00:00Z').
     until: ISO 8601 timestamp — only return entries updated before this time.
-    Combine with since for date ranges (e.g., "what happened in March?").
+    Combine with since for date ranges (e.g., "what happened in March?", with
+    include_expired=true).
+    include_expired: entries past their 'expires' time are left out, because they're
+    out of date. Pass true to get them too, as for questions about the past.
+    An empty reply with 'expired_left_out' means that only expired entries match.
     learned_from: filter by the platform the writer said it was (e.g., 'claude-code',
     'claude.ai', 'conversation'). Useful when multiple platforms write entries.
     To see who really wrote an entry, read its created_by and updated_by: the agent
@@ -250,9 +256,9 @@ async def get_knowledge(
     is in date order.
     mode: omit for full entries, 'list' for metadata only (id, type, source,
     description, tags, created, updated, read_count, last_read, logical_key,
-    created_by and updated_by if there are any, plus short type-specific
+    expires, created_by and updated_by if there are any, plus short type-specific
     fields: goal/state for intentions, key/value/scope for preferences,
-    metric/suppress_level/expires for suppressions, schema_ref/schema_version
+    metric/suppress_level for suppressions, schema_ref/schema_version
     for records — no content or changelog). Use
     'list' to orient before pulling full entries. Only full entries count as
     reads.
@@ -299,7 +305,8 @@ async def get_knowledge(
             )
         else:
             lang_regconfig = iso_to_regconfig(language)
-    entries = _srv.store.get_knowledge(
+    find = functools.partial(
+        _srv.store.get_knowledge,
         _srv._owner_id(),
         tags=tags,
         include_history=include_history,
@@ -311,9 +318,10 @@ async def get_knowledge(
         created_after=created_after_dt,
         created_before=created_before_dt,
         language=lang_regconfig,
-        limit=limit + 1,
-        offset=offset,
     )
+    entries = find(limit=limit + 1, offset=offset, include_expired=include_expired)
+    if not entries and not offset and not include_expired and find(limit=1, include_expired=True):
+        return to_reply({**_paginate([], limit, offset), "expired_left_out": True})
     # Semantic re-ranking: if hint is provided and embeddings are available,
     # re-order the page by the hybrid search's score. That score depends only on
     # an entry's rank within the page, so each entry also gets its cosine, which
@@ -336,6 +344,7 @@ async def get_knowledge(
                     query_text=hint,
                     limit=len(page_entries),
                     ids=[e.id for e in page_entries],
+                    include_expired=True,  # the page is already chosen
                 )
                 scores = {hit.entry.id: hit.score for hit in ranked.hits}
                 # Best first. Ties keep their order, and so do the entries the search
@@ -1010,9 +1019,13 @@ async def update_entry(
     Only provided fields are updated — omit fields to leave them unchanged.
     related_ids (ids of up to 50 entries, not logical_keys) replaces all of the
     entry's links to other entries; [] removes them.
+    An entry's expiry can't be changed. 'expired' in the reply means that it's over:
+    get_knowledge and search still leave the entry out, so save a new one if it's
+    current again.
     Changes are tracked in a changelog array within the entry data.
     Use get_knowledge(include_history='true') to see change history (for an
-    intention or a record, also pass its entry_type).
+    intention or a record, also pass its entry_type; for an expired one,
+    include_expired=true).
     Returns JSON with status. If you receive an unstructured error, the failure
     is in the transport or platform layer, not in awareness."""
     updates: dict[str, Any] = {}
@@ -1170,19 +1183,21 @@ async def update_entry(
             value=entry_id,
         )
     _srv._generate_embedding(result)
-    return to_reply(
-        {
-            "status": "ok",
-            "id": result.id,
-            "updated": to_iso(result.updated) if result.updated else None,
-        }
-    )
+    reply = {
+        "status": "ok",
+        "id": result.id,
+        "updated": to_iso(result.updated) if result.updated else None,
+    }
+    if result.is_expired():
+        reply["expired"] = to_iso(result.expires)
+    return to_reply(reply)
 
 
 @_srv.mcp.tool()
 @_timed
 async def get_stats(since: str | None = None) -> str:
     """Get summary statistics: entry counts by type, list of sources, total count.
+    The counts include expired entries, which get_knowledge and search leave out.
     Call before get_knowledge to decide whether to pull everything or filter.
     schemas lists each registered schema (family and version, including shared
     built-in ones) with its record_count: how many of your records use it. A schema
@@ -1211,6 +1226,7 @@ async def get_stats(since: str | None = None) -> str:
 @_timed
 async def get_tags() -> str:
     """Get all tags in use with usage counts, sorted by count descending.
+    The counts include expired entries, which get_knowledge and search leave out.
     Use this to discover existing tags before creating new ones — prevents
     tag drift (e.g., 'infrastructure' vs 'infra'). This tool always returns
     structured JSON. If you receive an unstructured error, the failure is in
@@ -1390,7 +1406,8 @@ async def delete_entry(
     For bulk deletes, set confirm=True. Without it, a dry-run count
     is returned so the user can verify before committing.
     Use when the user says 'forget that', 'delete the pattern about X',
-    or 'remove everything about Y'. Entries auto-purge after 30 days.
+    or 'remove everything about Y'. If the user turned on auto_cleanup, trashed
+    entries are removed for good after 30 days.
     Returns JSON with status and count. If you receive an unstructured
     error, the failure is in the transport or platform layer, not in awareness."""
     filters = {"source": source, "entry_type": entry_type, "tags": tags}
@@ -1544,7 +1561,7 @@ async def get_deleted(
 ) -> str:
     """List all entries in the trash (soft-deleted, recoverable).
     Returns entries with their IDs so they can be restored via restore_entry.
-    Trashed entries auto-purge after 30 days.
+    If the user turned on auto_cleanup, they're removed for good after 30 days.
     since: ISO 8601 timestamp — only return entries deleted after this time.
     mode: omit for full entries, 'list' for metadata only.
     include_history: 'true' to include each entry's change history in full entries;
@@ -1689,6 +1706,7 @@ async def get_actions(
 @_timed
 async def get_unread(since: str | None = None, limit: int | None = None) -> str:
     """Get entries with zero reads — cleanup candidates and dead knowledge.
+    Expired entries are included: 'expires' says when.
     Only calls that return full entries count as reads, so an entry that is
     only ever scanned with mode='list' is unread.
     since: optional — only consider reads after this timestamp, so
@@ -1984,6 +2002,7 @@ async def search(
     mode: str | None = None,
     language: str | None = None,
     min_similarity: float | None = None,
+    include_expired: bool = False,
 ) -> str:
     """Search knowledge by meaning — hybrid vector + full-text search with RRF fusion.
     Use when tag-based filtering (get_knowledge) isn't specific enough,
@@ -1991,6 +2010,10 @@ async def search(
     Example: search(query="retirement planning") finds entries
     about 401k, pension, financial goals — even if not tagged that way.
     Combines with filters: source, tags, entry_type, since, until.
+    include_expired: entries past their 'expires' time are left out, because they're
+    out of date. Pass true to search them too, as for questions about the past.
+    'expired_left_out' in a reply means that one of those matches and nothing current
+    does: search again with include_expired=true before saying there is no record.
     Returns entries sorted by relevance with similarity scores.
     If the query can't be embedded, results match by words only and the reply has a
     'degraded' object that says why: try other words.
@@ -2001,7 +2024,8 @@ async def search(
     for entries with no detected language.
     mode: omit for full entries, 'list' for metadata only + scores. Full entries come
     without their change history: get_knowledge(include_history='true') has it (for
-    an intention or a record, also pass its entry_type).
+    an intention or a record, also pass its entry_type; for an expired one,
+    include_expired=true).
     limit: at most 100. 'has_more' is usually true: it means lower-ranked candidates
     were left out, not that they're relevant. There is no offset, so to see more,
     raise limit or narrow the search with filters.
@@ -2053,7 +2077,8 @@ async def search(
     if cutoff == 0 or embedding is None:
         # Without a query embedding no result has a score to compare.
         cutoff = None
-    results = await _off_loop(
+    find = functools.partial(
+        _off_loop,
         _srv.store.hybrid_search,
         _srv._owner_id(),
         embedding=embedding,
@@ -2065,8 +2090,16 @@ async def search(
         tags=tags,
         since=since_dt,
         until=until_dt,
-        limit=limit + 1,
     )
+
+    def matched(found: SearchResults) -> bool:
+        if cutoff is None:
+            return bool(found.hits)
+        return found.any_word_match or (
+            found.best_cosine is not None and found.best_cosine >= cutoff
+        )
+
+    results = await find(limit=limit + 1, include_expired=include_expired)
     if mode != "list":
         _srv._log_reads([hit.entry for hit in results.hits[:limit]], "search")
     items = []
@@ -2088,9 +2121,14 @@ async def search(
         page["relevance"] = {
             "min_similarity": cutoff,
             "below_cutoff": below,
-            "none_reached": not results.any_word_match
-            and (results.best_cosine is None or results.best_cosine < cutoff),
+            "none_reached": not matched(results),
         }
+    if (
+        not include_expired
+        and not matched(results)
+        and matched(await find(limit=1, include_expired=True))
+    ):
+        page["expired_left_out"] = True
     if embedding is None:
         if not configured:
             reason = "embeddings_not_configured"
@@ -2125,6 +2163,7 @@ async def semantic_search(
     mode: str | None = None,
     language: str | None = None,
     min_similarity: float | None = None,
+    include_expired: bool = False,
 ) -> str:
     """Deprecated alias for search. Use search() instead.
     This tool will be removed in a future release."""
@@ -2139,6 +2178,7 @@ async def semantic_search(
         mode=mode,
         language=language,
         min_similarity=min_similarity,
+        include_expired=include_expired,
     )
     return result
 
@@ -2229,10 +2269,11 @@ async def get_related(
     Use this to explore connections between decisions, context, patterns,
     and intentions. To link entries, set related_ids when you save one (remember,
     learn_pattern, add_context, remind, create_record) or with update_entry.
-    Entries in the trash are left out.
+    Entries in the trash are left out. Expired ones are included: 'expires' says when.
     mode: omit for full entries, 'list' for metadata only. Full entries come without
     their change history: get_knowledge(include_history='true') has it (for an
-    intention or a record, also pass its entry_type)."""
+    intention or a record, also pass its entry_type; for an expired one,
+    include_expired=true)."""
     oid = _srv._owner_id()
     entry = _srv.store.get_entry_by_id(oid, entry_id)
     if entry is None:

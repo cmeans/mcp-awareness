@@ -151,7 +151,7 @@ All resources support query parameters for filtering by source, tags, level, and
 | `awareness://status/{source}` | Status from a specific source | Yes |
 | `awareness://alerts` | Active alerts across all sources | Yes |
 | `awareness://alerts/{source}` | Active alerts from a specific source | Yes |
-| `awareness://knowledge` | All knowledge entries (patterns, context, preferences) | No |
+| `awareness://knowledge` | Current knowledge entries (patterns, context, preferences) | No |
 | `awareness://knowledge?tags=infra` | Knowledge filtered by tag | No |
 | `awareness://inventory` | System inventory across all sources | Yes |
 | `awareness://inventory/{source}` | Inventory from a specific source | Yes |
