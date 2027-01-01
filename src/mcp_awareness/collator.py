@@ -110,7 +110,7 @@ def is_suppressed(alert: Entry, suppressions: list[Entry]) -> bool:
     - suppression tags is empty or overlaps with alert tags
 
     Escalation override: if the alert level exceeds the suppression's
-    suppress_level, the suppression is bypassed (alert breaks through).
+    suppress_level, that suppression is bypassed. Another one can still match.
     """
     alert_data = alert.data
     alert_level = alert_data.get("level", "warning")
@@ -142,7 +142,8 @@ def is_suppressed(alert: Entry, suppressions: list[Entry]) -> bool:
         escalated = s_data.get("escalation_override", True) and severity_rank(
             alert_level
         ) > severity_rank(suppress_level)
-        return not escalated
+        if not escalated:
+            return True
 
     return False  # No matching suppression
 

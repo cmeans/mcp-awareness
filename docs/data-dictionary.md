@@ -156,7 +156,7 @@ Written by agents via `suppress_alert`. Time-limited — always has an `expires`
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `metric` | string | No | Specific metric to suppress (e.g., `"cpu_pct"`). `null` means match by tags/source. |
+| `metric` | string | No | Specific metric to suppress (e.g., `"cpu_pct"`). `null` means match by tags/source. With no source, tags or metric, it hides alerts from every source: `suppress_alert` makes one only with `everything=true`. |
 | `suppress_level` | string | Yes | Maximum alert level to suppress: `"warning"` or `"critical"`. Default: `"warning"`. |
 | `escalation_override` | boolean | Yes | If `true`, critical alerts break through even when the suppression matches. Default: `true`. |
 | `reason` | string | No | Why the suppression was created. Default: `""`. |

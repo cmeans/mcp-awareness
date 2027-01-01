@@ -160,6 +160,16 @@ class TestIsSuppressed:
         )
         assert not is_suppressed(alert, [supp])
 
+    @pytest.mark.parametrize("order", [1, -1])
+    def test_every_matching_suppression_counts(self, order):
+        """One that covers critical alerts works whichever is checked first (#645)."""
+        alert = _make_alert(level="critical", metric="cpu_pct")
+        both = [
+            _make_suppression(metric="cpu_pct", suppress_level="warning"),
+            _make_suppression(metric="cpu_pct", suppress_level="critical"),
+        ]
+        assert is_suppressed(alert, both[::order])
+
     def test_escalation_override_same_level_stays_suppressed(self):
         """Warning alert stays suppressed by a warning-level suppression."""
         alert = _make_alert(level="warning", metric="cpu_pct")

@@ -1228,11 +1228,19 @@ async def suppress_alert(
     duration_minutes: int = 60,
     escalation_override: bool = True,
     reason: str = "",
+    everything: bool = False,
 ) -> str:
     """Suppress alerts. Structured, time-limited, with escalation override.
     Not a plain-text memory edit — survives across agent platforms.
     Use this when the user says things like 'stop bugging me about disk I/O'.
-    Escalation override means critical alerts will still break through."""
+    Name what to suppress with source, tags or metric. If you give several, an alert
+    has to fit each. For tags, one is enough, and it can also be a word in the
+    alert's id, message or metric: a short or common one hides too much.
+    everything: true hides alerts from every source. Only if the user asks for
+    that, as in 'no alerts tonight', and without source, tags or metric.
+    Escalation override means critical alerts still break through, unless level is
+    critical. All active suppressions count, so adding a narrower one doesn't bring
+    alerts back: delete_entry the old one (get_suppressions has its id)."""
     _validate_enum(level, "level", VALID_ALERT_LEVELS)
     if duration_minutes < 1:
         _error_response(
@@ -1242,13 +1250,37 @@ async def suppress_alert(
             param="duration_minutes",
             value=duration_minutes,
         )
+    # Blank ones don't count. The others stay as given: alerts are matched exactly.
+    source = source if source and source.strip() else ""
+    metric = metric if metric and metric.strip() else None
+    tags = tags or []
+    if not all(tag.strip() for tag in tags):  # a blank one would match every alert
+        _error_response(
+            "invalid_parameter",
+            "A tag is blank. Nothing was suppressed.",
+            retryable=False,
+            param="tags",
+            value=tags,
+        )
+    if everything == bool(source or tags or metric):
+        _error_response(
+            "invalid_parameter",
+            (
+                "everything=true can't be combined with source, tags or metric."
+                if everything
+                else "Name what to suppress: give source, tags or metric. To hide alerts from"
+                " every source, which the user has to ask for, set everything=true."
+            )
+            + " Nothing was suppressed.",
+            retryable=False,
+        )
     now = now_utc()
     expires = now + timedelta(minutes=duration_minutes)
     entry = Entry(
         id=make_id(),
         type=EntryType.SUPPRESSION,
-        source=source or "",
-        tags=tags or [],
+        source=source,
+        tags=tags,
         created=now,
         expires=expires,
         data={

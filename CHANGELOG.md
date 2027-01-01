@@ -13,10 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `add_context` and `set_preference` take `learned_from`. They used to ignore it. Entries saved through the REST API's `/context` say `rest-api` there. ([#643](https://github.com/cmeans/mcp-awareness/pull/643))
 
 ### Changed
+- `suppress_alert` needs a source, tags or a metric. Without any, or with only a blank tag, it used to hide every warning from every source. To do that on purpose, set the new argument `everything=true`. ([#653](https://github.com/cmeans/mcp-awareness/pull/653))
 - The tools now refuse arguments they don't have, and say which ones they do have. Before, they ignored them, so a misspelled filter returned or deleted more than was asked for. If one of your apps adds arguments of its own, as older versions of n8n do, its calls now fail: update the app. ([#643](https://github.com/cmeans/mcp-awareness/pull/643))
 
 ### Fixed
 - Agents that are only connected no longer use up the limit on simultaneous requests. With about 10 connected, all of a user's other requests were refused with a 429. Connected agents now have a limit of their own, 50 per user on each server process; change it with `AWARENESS_MAX_STREAMS_PER_OWNER`. If you raised `AWARENESS_MAX_CONCURRENT_PER_OWNER` because of this, you can put it back. ([#647](https://github.com/cmeans/mcp-awareness/pull/647))
+- When several suppressions match an alert, all of them count. Only the first one checked did, so a critical alert could show although one of them covered it. To see alerts again, delete the suppression that covers them: adding a narrower one doesn't help. ([#653](https://github.com/cmeans/mcp-awareness/pull/653))
 - `delete_entry` uses all the filters it's given. With tags, it ignored the source and the type, so it could delete entries from other sources. It now refuses an empty filter, and an ID together with filters. `restore_entry` refuses an ID together with tags. ([#643](https://github.com/cmeans/mcp-awareness/pull/643))
 
 ## [0.22.1] - 2026-12-31

@@ -241,13 +241,14 @@ Agents or users call this to suppress alerts with structured expiry.
 ```python
 @mcp.tool()
 async def suppress_alert(
-    source: str = None,    # Specific source, or None for all
-    tags: list[str] = None,# Filter by tags, or None for all
-    metric: str = None,    # Specific metric, or None for all from source
+    source: str = None,    # Name at least one: source, tags or metric
+    tags: list[str] = None,
+    metric: str = None,
     level: str = "warning",# Suppress this level and below
     duration_minutes: int = 60,
     escalation_override: bool = True,
-    reason: str = ""
+    reason: str = "",
+    everything: bool = False # All alerts, if the user asks for that
 ) -> str:
     """Suppress alerts. Structured, time-limited, with escalation override.
     Not a plain-text memory edit — survives across agent platforms."""
