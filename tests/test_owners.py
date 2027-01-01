@@ -97,7 +97,9 @@ def _add(conn: Any, owner: str, **fields: Any) -> str:
 def _owners(conn: Any, entry_id: str) -> set[str]:
     """Every owner found for an entry and what belongs to it."""
     found = set()
-    for table, column in [("entries", "id")] + [(t, "entry_id") for t in owners._OF_ENTRIES]:
+    for table, column in [("entries", "id")] + [
+        (t, "entry_id") for t in (*owners._OF_ENTRIES, "read_totals")
+    ]:
         rows = conn.execute(f"SELECT owner_id FROM {table} WHERE {column} = %s", (entry_id,))
         found |= {row[0] for row in rows}
     return found
@@ -179,6 +181,15 @@ class TestStart:
         late = _add(conn, "")
         start()
         assert _owners(conn, late) == {"awareness"}
+
+    def test_totals_of_a_shared_entry_are_added_up(self, start: Any, conn: Any) -> None:
+        """Entries of _system can be read by everyone, so both owners can have a total."""
+        shared = _add(conn, "_system")
+        for owner in ("", "", "awareness"):
+            conn.execute("INSERT INTO reads (owner_id, entry_id) VALUES (%s, %s)", (owner, shared))
+        start()
+        query = "SELECT owner_id, read_count FROM read_totals WHERE entry_id = %s"
+        assert dict(conn.execute(query, (shared,))) == {"_system": 1, "awareness": 3}
 
     def test_a_clash_stays_and_the_rest_moves(
         self, start: Any, conn: Any, caplog: pytest.LogCaptureFixture
@@ -484,7 +495,14 @@ class TestWithoutSuperuser:
         claim_db.execute(f"DROP OWNED BY {OWNER_ROLE}")
 
     def _own_tables(self, conn: Any) -> None:
-        for table in ("entries", *owners._OF_ENTRIES, "tool_calls", "users", "agents"):
+        for table in (
+            "entries",
+            *owners._OF_ENTRIES,
+            "read_totals",
+            "tool_calls",
+            "users",
+            "agents",
+        ):
             conn.execute(f"ALTER TABLE {table} OWNER TO {OWNER_ROLE}")
 
     def _forced(self, conn: Any) -> Any:

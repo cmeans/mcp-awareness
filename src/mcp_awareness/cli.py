@@ -564,6 +564,14 @@ def _user_export(dsn: str, args: argparse.Namespace) -> None:
                     r[k] = v.isoformat()
         data["reads"] = reads
 
+        cur.execute(
+            "SELECT * FROM read_totals WHERE owner_id = %s ORDER BY entry_id, reader",
+            (args.user_id,),
+        )
+        data["read_totals"] = [
+            {**total, "last_read": total["last_read"].isoformat()} for total in cur.fetchall()
+        ]
+
         # Actions
         cur.execute(
             "SELECT * FROM actions WHERE owner_id = %s ORDER BY timestamp",
@@ -679,6 +687,8 @@ def _user_delete(dsn: str, args: argparse.Namespace) -> None:
         # Delete cascading data first (entries cascade to embeddings)
         cur.execute("DELETE FROM reads WHERE owner_id = %s", (args.user_id,))
         reads_deleted = cur.rowcount
+        # Shared entries stay, and so would these.
+        cur.execute("DELETE FROM read_totals WHERE owner_id = %s", (args.user_id,))
         cur.execute("DELETE FROM actions WHERE owner_id = %s", (args.user_id,))
         actions_deleted = cur.rowcount
         cur.execute("DELETE FROM tool_calls WHERE owner_id = %s", (args.user_id,))

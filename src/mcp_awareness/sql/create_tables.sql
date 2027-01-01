@@ -1,6 +1,6 @@
 /* name: create_tables */
 /* mode: templated */
-/* DDL for all tables: users, entries, reads, actions, embeddings, tool_calls, agents,
+/* DDL for all tables: users, entries, reads, read_totals, actions, embeddings, tool_calls, agents,
    agent_keys, entry_events, approval_requests, site_sessions,
    one_time_codes.
    Creates tables, indexes (B-tree, GIN, HNSW), and the pgvector extension.
@@ -157,6 +157,69 @@ CREATE TABLE IF NOT EXISTS reads (
 CREATE INDEX IF NOT EXISTS idx_reads_owner ON reads(owner_id);
 CREATE INDEX IF NOT EXISTS idx_reads_entry ON reads(entry_id);
 CREATE INDEX IF NOT EXISTS idx_reads_timestamp ON reads(timestamp);
+
+/* How often each entry was read by whom ('' if not known), and when last. Rows in reads are deleted after a while,
+   and these stay. A trigger keeps them. */
+CREATE TABLE IF NOT EXISTS read_totals (
+    entry_id   TEXT NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+    owner_id   TEXT NOT NULL,
+    reader     TEXT NOT NULL,
+    read_count BIGINT NOT NULL,
+    last_read  TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (entry_id, owner_id, reader)
+);
+/* A server can start before the migration runs, so this counts the reads too. */
+DO $do$
+DECLARE
+    forced BOOLEAN;
+BEGIN
+    IF EXISTS (
+        /* reads the catalog, no entries */
+        SELECT 1 /* semgrep:allow awareness-sql-missing-owner-id */ FROM pg_trigger
+        WHERE tgrelid = 'reads'::regclass AND tgname = 'reads_count'
+    ) THEN
+        RETURN;
+    END IF;
+
+    /* Count the reads there are. Forced row-level security would hide them from a role that
+       owns the tables but isn't a superuser. The lock keeps others from adding reads until
+       the trigger is there. */
+    LOCK TABLE reads IN ACCESS EXCLUSIVE MODE;
+    SELECT /* the catalog's; semgrep:allow awareness-sql-missing-owner-id */
+        relforcerowsecurity INTO forced FROM pg_class WHERE oid = 'reads'::regclass;
+    IF forced THEN
+        ALTER TABLE reads NO FORCE ROW LEVEL SECURITY;
+    END IF;
+    INSERT INTO read_totals (entry_id, owner_id, reader, read_count, last_read)
+    SELECT entry_id, owner_id, COALESCE(platform, ''), COUNT(*), MAX(timestamp)
+    FROM reads GROUP BY 1, 2, 3;
+    IF forced THEN
+        ALTER TABLE reads FORCE ROW LEVEL SECURITY;
+    END IF;
+
+    CREATE FUNCTION count_reads() RETURNS trigger LANGUAGE plpgsql AS $fn$
+        BEGIN
+            IF NOT EXISTS (SELECT owner_id FROM added) THEN
+                RETURN NULL;
+            END IF;
+            /* One at a time for each owner. 0.23.0 and earlier log a call's reads one by one,
+               in any order, so two calls could wait for each other's totals. */
+            PERFORM pg_advisory_xact_lock(hashtextextended('reads:' || o.owner_id, 0))
+            FROM (SELECT DISTINCT owner_id FROM added ORDER BY owner_id) o;
+            INSERT INTO read_totals AS t (entry_id, owner_id, reader, read_count, last_read)
+            SELECT entry_id, owner_id, COALESCE(platform, ''), COUNT(*), MAX(timestamp) FROM added
+            GROUP BY 1, 2, 3
+            ON CONFLICT (entry_id, owner_id, reader) DO UPDATE
+                SET read_count = t.read_count + EXCLUDED.read_count,
+                    last_read = GREATEST(t.last_read, EXCLUDED.last_read);
+            RETURN NULL;
+        END
+    $fn$;
+    CREATE TRIGGER reads_count AFTER INSERT ON reads
+        REFERENCING NEW TABLE AS added
+        FOR EACH STATEMENT EXECUTE FUNCTION count_reads();
+END
+$do$;
 
 CREATE TABLE IF NOT EXISTS actions (
     id       SERIAL PRIMARY KEY,

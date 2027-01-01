@@ -10,7 +10,7 @@
 # up. It codifies the R1–R4 RLS harness's contract in static form.
 #
 # Tables considered owner-scoped (all have an owner_id column):
-#   entries, reads, actions, embeddings, tool_calls, agents, agent_keys,
+#   entries, reads, read_totals, actions, embeddings, tool_calls, agents, agent_keys,
 #   entry_events, approval_requests, site_sessions,
 #   one_time_codes
 #
@@ -28,7 +28,7 @@ rules:
   - id: awareness-sql-missing-owner-id
     message: |
       This SQL statement references an owner-scoped awareness-data table
-      (entries, reads, actions, embeddings, tool_calls, agents, agent_keys,
+      (entries, reads, read_totals, actions, embeddings, tool_calls, agents, agent_keys,
       entry_events, approval_requests, site_sessions,
       or one_time_codes) but does not include `owner_id` in its
       body. All queries against these tables MUST
@@ -56,8 +56,8 @@ rules:
       # to the terminating semicolon; the alternate anchor lets it end
       # at end-of-file for files without a trailing semicolon.
       - pattern-either:
-          - pattern-regex: '(?i)\b(SELECT|INSERT\s+INTO|UPDATE|DELETE\s+FROM)\b[^;]*\b(entries|reads|actions|embeddings|tool_calls|agents|agent_keys|entry_events|approval_requests|site_sessions|one_time_codes)\b[^;]*;'
-          - pattern-regex: '(?i)\b(SELECT|INSERT\s+INTO|UPDATE|DELETE\s+FROM)\b[^;]*\b(entries|reads|actions|embeddings|tool_calls|agents|agent_keys|entry_events|approval_requests|site_sessions|one_time_codes)\b[^;]*$'
+          - pattern-regex: '(?i)\b(SELECT|INSERT\s+INTO|UPDATE|DELETE\s+FROM)\b[^;]*\b(entries|reads|read_totals|actions|embeddings|tool_calls|agents|agent_keys|entry_events|approval_requests|site_sessions|one_time_codes)\b[^;]*;'
+          - pattern-regex: '(?i)\b(SELECT|INSERT\s+INTO|UPDATE|DELETE\s+FROM)\b[^;]*\b(entries|reads|read_totals|actions|embeddings|tool_calls|agents|agent_keys|entry_events|approval_requests|site_sessions|one_time_codes)\b[^;]*$'
       # The same statement must not already include owner_id.
       - pattern-not-regex: '(?i)owner_id'
       # Templated files (mode: templated) substitute placeholders like

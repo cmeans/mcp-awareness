@@ -169,6 +169,21 @@ def move_entries(cur: Any, old: str, new: str, *, to_user: bool) -> Moved:
     move = sql.SQL("UPDATE {} SET owner_id = %s WHERE owner_id = %s AND entry_id <> ALL(%s)")
     for table in _OF_ENTRIES:
         cur.execute(move.format(sql.Identifier(table)), (new, old, stay))
+    # Both may have read the same shared entry, so these are added up instead.
+    cur.execute(
+        """
+        WITH moved AS (
+            DELETE FROM read_totals WHERE owner_id = %s AND entry_id <> ALL(%s)
+            RETURNING entry_id, reader, read_count, last_read
+        )
+        INSERT INTO read_totals AS t (entry_id, owner_id, reader, read_count, last_read)
+        SELECT entry_id, %s, reader, read_count, last_read FROM moved
+        ON CONFLICT (entry_id, owner_id, reader) DO UPDATE
+            SET read_count = t.read_count + EXCLUDED.read_count,
+                last_read = GREATEST(t.last_read, EXCLUDED.last_read)
+        """,
+        (old, stay, new),
+    )
     cur.execute("UPDATE tool_calls SET owner_id = %s WHERE owner_id = %s", (new, old))
     cur.execute(
         "UPDATE entries SET owner_id = %s WHERE owner_id = %s AND id <> ALL(%s)", (new, old, stay)
@@ -199,7 +214,7 @@ def _stop_forcing_rls(cur: Any) -> list[str]:
     cur.execute("SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user")
     if cur.fetchone()[0]:
         return []
-    tables = ["entries", *_OF_ENTRIES, "tool_calls"]
+    tables = ["entries", *_OF_ENTRIES, "read_totals", "tool_calls"]
     cur.execute(
         "SELECT relname FROM pg_class WHERE relforcerowsecurity AND oid = ANY(%s::regclass[])",
         (tables,),
