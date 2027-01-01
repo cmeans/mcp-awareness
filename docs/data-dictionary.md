@@ -45,7 +45,7 @@ The UNIQUE constraint is on `canonical_email`, not `email`. Users see and use th
 | Column | Type | Nullable | Description |
 |--------|------|----------|-------------|
 | `id` | TEXT | No | Primary key. UUID v4, generated via `uuid.uuid4()`. |
-| `owner_id` | TEXT | No | Owner identifier. References the user who owns this entry. All queries are scoped by `owner_id`. |
+| `owner_id` | TEXT | No | Owner identifier. References the user who owns this entry, or `AWARENESS_DEFAULT_OWNER` for one saved without signing in. All queries are scoped by `owner_id`. |
 | `type` | TEXT | No | Entry type. One of: `status`, `alert`, `pattern`, `suppression`, `context`, `preference`, `note`, `intention`, `schema`, `record`. |
 | `source` | TEXT | No | Origin identifier. Describes the subject, not the owner (e.g., `"personal"`, `"synology-nas"`, `"mcp-awareness-project"`). |
 | `created` | TIMESTAMPTZ | No | UTC timestamp. Set once when the entry is first created. |

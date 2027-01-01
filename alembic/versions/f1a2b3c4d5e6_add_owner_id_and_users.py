@@ -24,11 +24,11 @@ Create Date: 2026-03-28 14:00:00.000000
 
 from __future__ import annotations
 
-import getpass
-import os
 from collections.abc import Sequence
 
 from alembic import op
+
+from mcp_awareness.owners import default_owner
 
 # revision identifiers, used by Alembic.
 revision: str = "f1a2b3c4d5e6"
@@ -36,13 +36,8 @@ down_revision: str | Sequence[str] | None = "e7b2c4a91d35"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
-# Resolve default owner: env var > system username > 'system'
-try:
-    _fallback_user = getpass.getuser()
-except Exception:
-    _fallback_user = "system"
-
-DEFAULT_OWNER = os.environ.get("AWARENESS_DEFAULT_OWNER", _fallback_user)
+# Resolve default owner: env var, unless blank > system username > 'system'
+DEFAULT_OWNER = default_owner()
 # Escape single quotes for safe SQL interpolation (e.g., O'Brien)
 _escaped = DEFAULT_OWNER.replace("'", "''")
 

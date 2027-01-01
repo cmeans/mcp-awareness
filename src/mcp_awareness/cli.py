@@ -26,7 +26,7 @@ import shlex
 import sys
 import uuid
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, NoReturn
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -707,6 +707,51 @@ def _user_delete(dsn: str, args: argparse.Namespace) -> None:
     )
 
 
+def _user_claim(dsn: str, args: argparse.Namespace) -> None:
+    """Give a user the entries saved before anyone had to sign in."""
+    import psycopg
+
+    from .owners import count_entries, default_owner, describe, move_entries, signs_in
+
+    def stop(message: str) -> NoReturn:
+        print(f"Error: nothing was moved. {message}", file=sys.stderr)
+        sys.exit(1)
+
+    old = default_owner()
+    other = (
+        "If they belong to someone else, set AWARENESS_DEFAULT_OWNER to that owner for this command"
+    )
+    if old == args.user_id:
+        stop(f"Entries saved without signing in belong to '{old}' already. {other}.")
+    try:
+        with psycopg.connect(dsn) as conn, conn.cursor() as cur:
+            _require_user(cur, args.user_id)
+            if signs_in(cur, old):
+                stop(f"'{old}' is a user who can sign in, so the entries are theirs.")
+            count = count_entries(cur, old)
+            if not count:
+                stop(f"'{old}' has no entries. {other}.")
+            if not args.confirm:
+                print(
+                    f"This would give '{args.user_id}' up to {count} entries that belong to"
+                    f" '{old}'. Re-run with --confirm to move them."
+                )
+                return
+            conn.commit()  # locking the entries has to come first
+            moved = move_entries(cur, old, args.user_id, to_user=True)
+    except psycopg.errors.InsufficientPrivilege:
+        stop("This needs the database role that owns the tables.")
+    except (psycopg.errors.LockNotAvailable, psycopg.errors.DeadlockDetected):
+        stop("The database is busy. Try again.")
+    print(f"Gave '{args.user_id}' {moved.total} entries that belonged to '{old}'.")
+    if moved.left:
+        print(
+            f"{len(moved.left)} stayed, because '{args.user_id}' has the same ones. To get an old"
+            f" one, delete the other or change its source, and run this again:\n"
+            f"{describe(moved.left)}"
+        )
+
+
 def _user_reset_codes(dsn: str, args: argparse.Namespace) -> None:
     """Remove a user's codes for the site, and sign them out of it."""
     import psycopg
@@ -763,12 +808,19 @@ def user_main() -> None:
     )
     rc.add_argument("user_id", help="User ID")
 
+    # claim
+    cl = sub.add_parser("claim", help="Give a user the entries saved before sign-in was on")
+    cl.add_argument("user_id", help="Who gets them")
+    cl.add_argument("--confirm", action="store_true", help="Move them (default: only count them)")
+
     args = parser.parse_args()
 
     dsn = _get_dsn()
 
     if args.command == "add":
         _user_add(dsn, args)
+    elif args.command == "claim":
+        _user_claim(dsn, args)
     elif args.command == "list":
         _user_list(dsn)
     elif args.command == "set-password":

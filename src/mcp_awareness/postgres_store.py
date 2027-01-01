@@ -28,7 +28,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
 import threading
 import time
 import uuid
@@ -41,13 +40,14 @@ from typing import Any, Literal, TypeVar
 
 import psycopg
 from psycopg import sql as psql
-from psycopg.rows import dict_row
+from psycopg.rows import dict_row, tuple_row
 from psycopg_pool import ConnectionPool
 
 from . import agent_keys, approvals, caller
 from .agent_keys import MAX_AGENTS
 from .codes import Refused
 from .language import SIMPLE
+from .owners import Moved, adopt_blank, count_entries, default_owner, has_blank, signs_in
 from .schema import Entry, EntryType, ensure_dt, ensure_dt_optional, make_id, now_utc, to_iso
 from .store import SearchHit, SearchResults
 from .validation import (
@@ -61,7 +61,7 @@ from .validation import (
 
 # Default owner for backward compatibility — used as column DEFAULT in DDL
 # so inserts without explicit owner_id still work.
-_DEFAULT_OWNER = os.environ.get("AWARENESS_DEFAULT_OWNER", "system")
+_DEFAULT_OWNER = default_owner()
 
 # How long tool-call rows are kept before the background cleanup deletes them.
 TOOL_CALL_RETENTION_DAYS = 90
@@ -1801,6 +1801,29 @@ class PostgresStore:
         with self._pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
             cur.execute(_load_sql("get_user"), (user_id,))
             return cur.fetchone()
+
+    def has_blank_entries(self) -> bool:
+        """Whether anything has a blank owner."""
+        with (
+            self._pool.connection() as conn,
+            conn.transaction(),
+            conn.cursor(row_factory=tuple_row) as cur,
+        ):
+            return has_blank(cur)
+
+    def adopt_blank_entries(self, owner_id: str) -> Moved:
+        """Give entries with a blank owner to this one."""
+        with (
+            self._pool.connection() as conn,
+            conn.transaction(),
+            conn.cursor(row_factory=tuple_row) as cur,
+        ):
+            return adopt_blank(cur, owner_id)
+
+    def count_unclaimed_entries(self, owner_id: str) -> int:
+        """How many entries an owner has whom nobody signs in as; 0 if somebody does."""
+        with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+            return 0 if signs_in(cur, owner_id) else count_entries(cur, owner_id)
 
     def create_user_if_not_exists(
         self,
