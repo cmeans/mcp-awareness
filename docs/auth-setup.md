@@ -80,7 +80,8 @@ claude mcp add --transport http --client-id <client-id> --client-secret awarenes
 | `AWARENESS_JWT_SECRET` | _(required for self-signed)_ | Signing secret for self-signed JWTs |
 | `AWARENESS_JWT_ALGORITHM` | `HS256` | JWT signing algorithm |
 | `AWARENESS_DEFAULT_OWNER` | _(system username)_ | Default owner_id for stdio and unauthenticated connections |
-| `AWARENESS_MAX_CONCURRENT_PER_OWNER` | `10` | Max concurrent requests per authenticated owner |
+| `AWARENESS_MAX_CONCURRENT_PER_OWNER` | `10` | How many requests one user's agents can have in progress at once, on each server process. More get a 429 |
+| `AWARENESS_MAX_STREAMS_PER_OWNER` | `50` | How many listening streams one user can have open, on each server process. An agent can keep one open for as long as it's connected |
 
 ### OAuth provider
 

@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The tools now refuse arguments they don't have, and say which ones they do have. Before, they ignored them, so a misspelled filter returned or deleted more than was asked for. If one of your apps adds arguments of its own, as older versions of n8n do, its calls now fail: update the app. ([#643](https://github.com/cmeans/mcp-awareness/pull/643))
 
 ### Fixed
+- Agents that are only connected no longer use up the limit on simultaneous requests. With about 10 connected, all of a user's other requests were refused with a 429. Connected agents now have a limit of their own, 50 per user on each server process; change it with `AWARENESS_MAX_STREAMS_PER_OWNER`. If you raised `AWARENESS_MAX_CONCURRENT_PER_OWNER` because of this, you can put it back. ([#647](https://github.com/cmeans/mcp-awareness/pull/647))
 - `delete_entry` uses all the filters it's given. With tags, it ignored the source and the type, so it could delete entries from other sources. It now refuses an empty filter, and an ID together with filters. `restore_entry` refuses an ID together with tags. ([#643](https://github.com/cmeans/mcp-awareness/pull/643))
 
 ## [0.22.1] - 2026-12-31

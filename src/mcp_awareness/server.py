@@ -121,6 +121,7 @@ PUBLIC_URL = os.environ.get("AWARENESS_PUBLIC_URL", "")
 OAUTH_PROXY = os.environ.get("AWARENESS_OAUTH_PROXY", "false").lower() == "true"
 OAUTH_PROXY_BAN_DURATION = int(os.environ.get("AWARENESS_OAUTH_PROXY_BAN_DURATION", "3600"))
 MAX_CONCURRENT_PER_OWNER = int(os.environ.get("AWARENESS_MAX_CONCURRENT_PER_OWNER", "10"))
+MAX_STREAMS_PER_OWNER = int(os.environ.get("AWARENESS_MAX_STREAMS_PER_OWNER", "50"))
 OAUTH_PROXY_RATE_AUTHORIZE = int(os.environ.get("AWARENESS_OAUTH_PROXY_RATE_AUTHORIZE", "60"))
 OAUTH_PROXY_RATE_TOKEN = int(os.environ.get("AWARENESS_OAUTH_PROXY_RATE_TOKEN", "60"))
 OAUTH_PROXY_RATE_REGISTER = int(os.environ.get("AWARENESS_OAUTH_PROXY_RATE_REGISTER", "30"))
@@ -1199,6 +1200,7 @@ def _wrap_with_auth(app: Any) -> Any:
         require_verified_email=OAUTH_REQUIRE_VERIFIED_EMAIL,
         resource_metadata_url=_build_resource_metadata_url(),
         max_concurrent_per_owner=MAX_CONCURRENT_PER_OWNER,
+        max_streams_per_owner=MAX_STREAMS_PER_OWNER,
         mount_path=MOUNT_PATH,
         ip_headers=OAUTH_PROXY_IP_HEADERS,
     )

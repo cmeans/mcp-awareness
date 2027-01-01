@@ -388,6 +388,16 @@ def _scope(method: str = "POST", path: str = "/mcp", **headers: str) -> dict[str
     return {"type": "http", "method": method, "path": path, "headers": raw}
 
 
+_LISTEN = {"mcp_method": "subscriptions/listen", "mcp_protocol_version": _MODERN}
+
+
+def _twice(**headers: str) -> dict[str, Any]:
+    """A listening request with a second, different value for a header."""
+    scope = _scope(**_LISTEN)
+    scope["headers"] += _scope(**headers)["headers"]
+    return scope
+
+
 async def _nothing(*_: Any) -> Any:
     raise AssertionError("not used")
 
@@ -403,8 +413,14 @@ async def _nothing(*_: Any) -> Any:
         ("", _scope("GET", "/health"), 0),
         ("", _scope("GET", "/livez"), 0),
         ("", _scope("GET"), 0),
-        ("", _scope(mcp_method="subscriptions/listen"), 0),
-        ("", _scope(path="/api/v1/entries", mcp_method="subscriptions/listen"), 1),
+        ("", _scope(**_LISTEN), 0),
+        ("", _scope(path="/api/v1/entries", **_LISTEN), 1),
+        ("", _scope("DELETE", **_LISTEN), 1),
+        # Here the SDK ignores mcp-method, so this could be any call.
+        ("", _scope(mcp_method="subscriptions/listen"), 1),
+        ("", _scope(**{**_LISTEN, "mcp_protocol_version": _LEGACY}), 1),
+        ("", _twice(mcp_method="tools/call"), 1),
+        ("", _twice(mcp_protocol_version=_LEGACY), 1),
         ("/s/", _scope("GET", "/s/health"), 0),
         ("/s/", _scope("GET", "/s/mcp"), 0),
         ("/s/", _scope("GET", "/health"), 1),
@@ -443,3 +459,32 @@ async def test_a_stream_opened_while_stopping_ends_at_once() -> None:
     calls.end_streams()
     await calls(_scope("GET"), _nothing, _nothing)
     assert got == [{"type": "http.disconnect"}]
+
+
+def test_connected_agents_leave_room_for_calls(run: Callable[..., _Running]) -> None:
+    """Each keeps a stream open, which used up the limit on simultaneous requests (#646)."""
+    server = run(
+        AWARENESS_AUTH_REQUIRED="true",
+        AWARENESS_JWT_SECRET=_SECRET,
+        AWARENESS_MOUNT_PATH="/s",
+        # Not 1: a request still counts for a moment after its reply has gone out.
+        AWARENESS_MAX_CONCURRENT_PER_OWNER="2",
+        AWARENESS_MAX_STREAMS_PER_OWNER="4",
+        COLUMNS="400",  # so the log doesn't wrap its lines
+    )
+    token = jwt.encode({"sub": TEST_OWNER, "exp": time.time() + 600}, _SECRET, "HS256")
+    server.client.headers["authorization"] = f"Bearer {token}"
+    server.start_session()
+    for version in (_LEGACY, _MODERN, _MODERN, _MODERN):  # one per session in the older one
+        _, is_open = server.listen(version)
+        _until(is_open, "the stream opens")
+    for version in (_MODERN, _LEGACY):
+        with server.post(version, "tools/call", {"name": "get_tags", "arguments": {}}) as reply:
+            assert (reply.status_code, "error" in reply.read().decode()) == (200, False)
+    with server.post(
+        _MODERN, "subscriptions/listen", {"notifications": {"toolsListChanged": True}}
+    ) as reply:
+        assert (reply.status_code, reply.headers["retry-after"]) == (429, "1")
+        assert "Too many agents connected" in reply.read().decode()
+    assert "has 4 listening streams open" in server.log.read_text()
+    server.stop()

@@ -32,7 +32,7 @@ import uvicorn
 from sse_starlette.sse import AppStatus
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from .middleware import HEALTH_PATH, LIVENESS_PATH
+from .middleware import HEALTH_PATH, LIVENESS_PATH, is_listening
 
 logger = logging.getLogger(__name__)
 
@@ -78,24 +78,10 @@ class CallsInProgress:
         """End the listening streams, and any that a client opens from now on."""
         self._stopping.set()
 
-    def _is_listening(self, scope: Scope) -> bool:
-        """Whether this request opens a stream of changes instead of making a call.
-
-        That's a GET in the protocol versions with sessions, and subscriptions/listen in
-        the later ones. There the SDK refuses a request whose Mcp-Method header differs
-        from its body, so the header is enough.
-        """
-        if scope["path"] != self._mcp_path:
-            return False
-        return scope["method"] == "GET" or (
-            scope["method"] == "POST"
-            and (b"mcp-method", b"subscriptions/listen") in scope["headers"]
-        )
-
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or scope["path"] in self._health_paths:
             await self.app(scope, receive, send)
-        elif self._is_listening(scope):
+        elif is_listening(scope, self._mcp_path):
             await self._serve_stream(scope, receive, send)
         else:
             self._requests += 1

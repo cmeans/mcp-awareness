@@ -27,6 +27,7 @@ from collections.abc import Awaitable, Callable
 from functools import partial
 from typing import Any
 
+from mcp_types.version import HANDSHAKE_PROTOCOL_VERSIONS
 from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -38,13 +39,37 @@ from .oauth_proxy import resolve_client_ip
 
 logger = logging.getLogger(__name__)
 
-# Cap on the number of owner_id keys tracked in AuthMiddleware._owner_inflight.
+# Cap on the number of owner_id keys tracked in AuthMiddleware._owner_inflight and
+# _owner_streams.
 # Bounds memory in long-running deployments; LRU-evicts on overflow.
 _MAX_OWNERS = 10_000
 
 # The /health check is injected so middleware doesn't depend on server globals. It
 # gets the request's scope and returns the HTTP status and the JSON reply.
 HealthBuilder = Callable[[Scope], Awaitable[tuple[int, dict[str, Any]]]]
+
+
+def is_listening(scope: Scope, mcp_path: str) -> bool:
+    """Whether this request opens a stream of changes instead of making a call.
+
+    That's a GET in the protocol versions with sessions, and subscriptions/listen in
+    the later ones. There the SDK refuses a request whose Mcp-Method header differs
+    from its body, so the header is enough. The older ones ignore that header, so a
+    call that has it is still a call.
+    """
+    if scope["path"] != mcp_path:
+        return False
+    if scope["method"] == "GET":
+        return True
+    methods = {v for k, v in scope["headers"] if k == b"mcp-method"}
+    versions = {v.decode("latin-1") for k, v in scope["headers"] if k == b"mcp-protocol-version"}
+    return (
+        scope["method"] == "POST"
+        and methods == {b"subscriptions/listen"}
+        and bool(versions)
+        and versions.isdisjoint(HANDSHAKE_PROTOCOL_VERSIONS)
+    )
+
 
 HEALTH_PATH = "/health"
 # Liveness: answers as long as the process serves HTTP, without touching the database
@@ -317,6 +342,7 @@ class AuthMiddleware:
         auto_provision: bool = False,
         resource_metadata_url: str = "",
         max_concurrent_per_owner: int = 3,
+        max_streams_per_owner: int = 50,
         mount_path: str = "",
         require_verified_email: bool = True,
         ip_headers: list[str] | None = None,
@@ -342,6 +368,12 @@ class AuthMiddleware:
         self.resource_metadata_url = resource_metadata_url
         self._max_concurrent = max_concurrent_per_owner
         self._owner_inflight: OrderedDict[str, int] = OrderedDict()
+        # Each connected agent keeps a listening stream open, which does nothing until
+        # there's a change, so streams have a limit of their own.
+        self._mcp_path = f"{prefix}/mcp"
+        self._max_streams = max_streams_per_owner
+        self._owner_streams: OrderedDict[str, int] = OrderedDict()
+        self._over_limit_logged_at: float | None = None
         self._owner_lock = asyncio.Lock()
         # Key lookups come before the limit above, so they have a limit of their own.
         self._key_lookups = asyncio.Semaphore(_MAX_KEY_LOOKUPS)
@@ -445,19 +477,24 @@ class AuthMiddleware:
             await resp(scope, receive, send)
             return
 
-        # Per-owner concurrency limit — prevents one client from DOSing others.
+        # Per-owner limits — prevent one client from DOSing others.
         # Counter-based; intrinsically bounded by _MAX_OWNERS via LRU eviction.
+        listening = is_listening(scope, self._mcp_path)
+        counts = self._owner_streams if listening else self._owner_inflight
+        limit = self._max_streams if listening else self._max_concurrent
         async with self._owner_lock:
-            inflight = self._owner_inflight.get(owner_id, 0)
-            over_limit = inflight >= self._max_concurrent
+            count = counts.get(owner_id, 0)
+            over_limit = count >= limit
             if not over_limit:
-                self._owner_inflight[owner_id] = inflight + 1
-                self._owner_inflight.move_to_end(owner_id)
-                if len(self._owner_inflight) > _MAX_OWNERS:
-                    self._owner_inflight.popitem(last=False)
+                counts[owner_id] = count + 1
+                counts.move_to_end(owner_id)
+                if len(counts) > _MAX_OWNERS:
+                    counts.popitem(last=False)
 
         if over_limit:
-            resp = JSONResponse({"error": "Too many concurrent requests"}, status_code=429)
+            self._log_over_limit(owner_id, "listening streams" if listening else "requests", limit)
+            problem = "Too many agents connected" if listening else "Too many concurrent requests"
+            resp = JSONResponse({"error": problem}, status_code=429, headers={"Retry-After": "1"})
             await resp(scope, receive, send)
             return
 
@@ -470,11 +507,24 @@ class AuthMiddleware:
         finally:
             _owner_ctx.reset(token_reset)
             async with self._owner_lock:
-                new_count = self._owner_inflight.get(owner_id, 1) - 1
+                new_count = counts.get(owner_id, 1) - 1
                 if new_count <= 0:
-                    self._owner_inflight.pop(owner_id, None)
+                    counts.pop(owner_id, None)
                 else:
-                    self._owner_inflight[owner_id] = new_count
+                    counts[owner_id] = new_count
+
+    def _log_over_limit(self, owner_id: str, what: str, limit: int) -> None:
+        now = time.monotonic()
+        last = self._over_limit_logged_at
+        if last is None or now - last >= _KEYS_UNAVAILABLE_LOG_INTERVAL:
+            self._over_limit_logged_at = now
+            logger.warning(
+                "%r has %d %s open, the most allowed: refusing more. "
+                "Others may be refused too; this is logged once a minute.",
+                owner_id,
+                limit,
+                what,
+            )
 
     async def _token_valid(self, token: str, scope: Scope) -> bool:
         """Whether a token is valid, for /<mount>/health, without looking up the user.
