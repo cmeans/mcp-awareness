@@ -60,6 +60,7 @@ async def slow_remember(description: str) -> str:
     return await tools.remember("test", ["slow"], description)
 
 rest.ROUTES["notes"]["POST"] = "slow_remember"
+rest._CALLS["slow_remember"] = rest._CALLS["remember"]
 add_agent = PostgresStore.add_agent
 
 def slow_add_agent(*args):

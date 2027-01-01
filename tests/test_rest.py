@@ -243,7 +243,8 @@ async def test_odd_queries(api: httpx2.AsyncClient) -> None:
         )
         assert _code(reply, 400) == "invalid_parameter"
         assert len(reply.text) < 600
-    assert _code(await api.get("/api/v1/briefing%0a"), 404) == "not_found"
+    for odd in ("briefing%0a", "a%0ab", "", "alerts/"):
+        assert _code(await api.get(f"/api/v1/{odd}"), 404) == "not_found"
 
 
 async def test_the_database_is_down(
