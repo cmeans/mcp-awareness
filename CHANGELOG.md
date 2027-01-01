@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.23.0] - 2027-01-01
+
+### Highlights
+- **Having many agents connected no longer blocks your other requests.** If your server requires sign-in, about 10 connected agents were enough to get everything else refused with a 429.
+- **Your agents can link entries to each other,** and find the linked ones from both sides.
+- **Mistakes in a call are caught more often.** Misspelled arguments are refused, `delete_entry` uses all the filters it's given, and hiding every alert has to be asked for.
+- **The site, which is off by default, waits while the server restarts,** and carries on by itself.
+- **The tools changed.** In Claude.ai, disconnect and reconnect Awareness after upgrading.
+
 ### Added
 - Entries can be linked to each other. Give `related_ids` to `remember`, `learn_pattern`, `add_context`, `remind`, `create_record` or `update_entry`, and `get_related` finds the links from both sides. Until now no tool could save a link, so `get_related` found nothing. An ID that doesn't exist is refused. ([#650](https://github.com/cmeans/mcp-awareness/pull/650))
 - After making a key for an agent, the site says how to put it into Claude Code, if `AWARENESS_PUBLIC_URL` is set. ([#654](https://github.com/cmeans/mcp-awareness/pull/654))
@@ -850,7 +859,8 @@ Initial implementation.
 - **Dockerfile** for container deployment
 - Design docs: core spec and collation layer
 
-[Unreleased]: https://github.com/cmeans/mcp-awareness/compare/v0.22.1...HEAD
+[Unreleased]: https://github.com/cmeans/mcp-awareness/compare/v0.23.0...HEAD
+[0.23.0]: https://github.com/cmeans/mcp-awareness/compare/v0.22.1...v0.23.0
 [0.22.1]: https://github.com/cmeans/mcp-awareness/compare/v0.22.0...v0.22.1
 [0.22.0]: https://github.com/cmeans/mcp-awareness/compare/v0.21.0...v0.22.0
 [0.21.0]: https://github.com/cmeans/mcp-awareness/compare/v0.20.0...v0.21.0
