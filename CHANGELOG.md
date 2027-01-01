@@ -10,10 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Entries can be linked to each other. Give `related_ids` to `remember`, `learn_pattern`, `add_context`, `remind`, `create_record` or `update_entry`, and `get_related` finds the links from both sides. Until now no tool could save a link, so `get_related` found nothing. An ID that doesn't exist is refused. ([#650](https://github.com/cmeans/mcp-awareness/pull/650))
+- After making a key for an agent, the site says how to put it into Claude Code, if `AWARENESS_PUBLIC_URL` is set. ([#654](https://github.com/cmeans/mcp-awareness/pull/654))
 - `add_context` and `set_preference` take `learned_from`. They used to ignore it. Entries saved through the REST API's `/context` say `rest-api` there. ([#643](https://github.com/cmeans/mcp-awareness/pull/643))
 
 ### Changed
 - `suppress_alert` needs a source, tags or a metric. Without any, or with only a blank tag, it used to hide every warning from every source. To do that on purpose, set the new argument `everything=true`. ([#653](https://github.com/cmeans/mcp-awareness/pull/653))
+- If the site is open while the server restarts, it waits, and carries on by itself once the server is back. A change you make meanwhile is held until then. If it takes a code, the site asks for the code again instead of sending it. After about two minutes it gives up, and says nothing was sent. ([#654](https://github.com/cmeans/mcp-awareness/pull/654))
 - The tools now refuse arguments they don't have, and say which ones they do have. Before, they ignored them, so a misspelled filter returned or deleted more than was asked for. If one of your apps adds arguments of its own, as older versions of n8n do, its calls now fail: update the app. ([#643](https://github.com/cmeans/mcp-awareness/pull/643))
 
 ### Fixed
