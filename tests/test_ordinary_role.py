@@ -25,6 +25,7 @@ from __future__ import annotations
 import importlib.util
 import os
 import subprocess
+import time
 from collections.abc import Iterator
 from datetime import timedelta
 from pathlib import Path
@@ -36,7 +37,7 @@ import pytest
 from mcp_awareness import postgres_store
 from mcp_awareness.postgres_store import PostgresStore
 from mcp_awareness.schema import Entry, EntryType, make_id, now_utc
-from tests.test_rls_migration_safety import _upgrade_to, migration_test_dsn  # noqa: F401
+from tests.test_rls_migration_safety import migration_test_dsn  # noqa: F401
 
 ROOT = Path(__file__).parent.parent
 ROLE = "ordinary_account"
@@ -177,6 +178,16 @@ class TestDemoData:
         assert "used before" in self._seed(capsys)
         assert _rows(dsn, "pat", count) == [(seeded,)]
 
+    def test_default_owner_changed_since_the_migrations(
+        self, dsn: str, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The table's own default is still the old one, which may even be blank."""
+        monkeypatch.setenv("AWARENESS_DEFAULT_OWNER", "robin")
+        assert "Demo data loaded" in self._seed(capsys)
+        owners = "SELECT DISTINCT owner_id FROM entries"
+        assert _rows(dsn, "robin", owners) == [("robin",)]
+        assert _rows(dsn, "pat", owners) == []
+
     def test_database_with_someone_elses_entries(
         self, store: PostgresStore, dsn: str, capsys: pytest.CaptureFixture[str]
     ) -> None:
@@ -203,3 +214,35 @@ def test_the_image_starts_the_server(tmp_path: Path, seeding_works: bool) -> Non
     assert done.returncode == 0
     assert done.stdout.endswith("serving\n")
     assert ("Couldn't add the demo data" in done.stdout) is not seeding_works
+
+
+def test_the_migration_never_holds_two_tables(dsn: str, migration_test_dsn: str) -> None:  # noqa: F811
+    """A server that's running can then not get into a deadlock with it."""
+    env = {**os.environ, "AWARENESS_DATABASE_URL": dsn}
+
+    def migrate(*arguments: str) -> subprocess.Popen[bytes]:
+        return subprocess.Popen(["mcp-awareness-migrate", *arguments], cwd=ROOT, env=env)
+
+    assert migrate("--downgrade", "0022_keep_read_totals").wait(60) == 0
+    blocked = (
+        "SELECT pid FROM pg_stat_activity WHERE datname = current_database()"
+        " AND wait_event_type = 'Lock' AND query LIKE '%cleanup_lookup%'"
+    )
+    held = (
+        "SELECT count(*) FROM pg_locks WHERE pid = %s AND granted"
+        " AND relation IN ('reads'::regclass, 'tool_calls'::regclass)"
+    )
+    with (
+        psycopg.connect(migration_test_dsn) as busy,
+        psycopg.connect(migration_test_dsn, autocommit=True) as watch,
+    ):
+        busy.execute("LOCK TABLE entries IN ROW EXCLUSIVE MODE")  # as a server that's saving
+        running = migrate()
+        for _ in range(300):
+            if waiting := watch.execute(blocked).fetchone():
+                break
+            time.sleep(0.1)
+        assert waiting
+        assert watch.execute(held, waiting).fetchone() == (0,)
+        busy.rollback()
+        assert running.wait(60) == 0

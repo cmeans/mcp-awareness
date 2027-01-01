@@ -51,15 +51,22 @@ _SHOWN = {
 
 
 def upgrade() -> None:
-    """Add the policy to each table the cleanup looks through."""
-    for table, only in _SHOWN.items():
-        op.execute(
-            f"CREATE POLICY cleanup_lookup ON {table} FOR SELECT"
-            f" USING (current_setting('app.cleanup', true) = 'on'{only})"
-        )
+    """Add the policy to each table the cleanup looks through.
+
+    One transaction per table: holding the locks on several could deadlock with a server
+    that's running. If this stops halfway, running it again finishes it.
+    """
+    with op.get_context().autocommit_block():
+        for table, only in _SHOWN.items():
+            op.execute(f"DROP POLICY IF EXISTS cleanup_lookup ON {table}")
+            op.execute(
+                f"CREATE POLICY cleanup_lookup ON {table} FOR SELECT"
+                f" USING (current_setting('app.cleanup', true) = 'on'{only})"
+            )
 
 
 def downgrade() -> None:
     """Remove the policies. The cleanup then works only for a superuser."""
-    for table in _SHOWN:
-        op.execute(f"DROP POLICY IF EXISTS cleanup_lookup ON {table}")
+    with op.get_context().autocommit_block():
+        for table in _SHOWN:
+            op.execute(f"DROP POLICY IF EXISTS cleanup_lookup ON {table}")

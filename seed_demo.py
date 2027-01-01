@@ -41,8 +41,7 @@ def main() -> None:
         size = conn.execute("SELECT pg_relation_size('entries')").fetchone()[0]  # type: ignore[index]
         if size == 0:
             print("First run detected — seeding demo data...")
-            # Row-level security takes only entries of the user that's set here. The
-            # migrations, which ran just before, made the same one the default owner.
+            # The entries get this owner. Row-level security takes no others.
             conn.execute("SELECT set_config('app.current_user', %s, true)", (default_owner(),))
             conn.execute(open(seed_path).read())
             conn.commit()
