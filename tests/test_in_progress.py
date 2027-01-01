@@ -467,7 +467,8 @@ def test_connected_agents_leave_room_for_calls(run: Callable[..., _Running]) -> 
         AWARENESS_AUTH_REQUIRED="true",
         AWARENESS_JWT_SECRET=_SECRET,
         AWARENESS_MOUNT_PATH="/s",
-        AWARENESS_MAX_CONCURRENT_PER_OWNER="1",
+        # Not 1: a request still counts for a moment after its reply has gone out.
+        AWARENESS_MAX_CONCURRENT_PER_OWNER="2",
         AWARENESS_MAX_STREAMS_PER_OWNER="4",
         COLUMNS="400",  # so the log doesn't wrap its lines
     )
