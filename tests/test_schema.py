@@ -264,6 +264,8 @@ def test_to_list_dict_intention_includes_goal_state():
         (None, "", False),
         (5, "5", False),
         ("short " + "a" * 300, "short " + "a" * 193 + "…", True),
+        ("a" * 150 + " " + "b" * 300, "a" * 150 + "…", True),
+        ("a" * 149 + " " + "b" * 300, "a" * 149 + " " + "b" * 49 + "…", True),
     ],
 )
 def test_shorten(text: object, short: str, cut: bool) -> None:

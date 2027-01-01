@@ -1284,6 +1284,58 @@ class TestGenerateBriefing:
         assert mention.count("Handoff") == 1
         assert mention.endswith("(11 more intentions ready)")
 
+    def test_the_servers_notices_leave_room_for_others(self, store):
+        """Nobody has to close the notices, so they pile up. Reminders still show."""
+
+        def add(source: str, goal: str, urgency: str) -> None:
+            data = {"goal": goal, "state": "fired", "urgency": urgency}
+            store.add(
+                TEST_OWNER,
+                Entry(
+                    id=make_id(),
+                    type=EntryType.INTENTION,
+                    source=source,
+                    tags=[],
+                    created=now_utc(),
+                    expires=None,
+                    data=data,
+                ),
+            )
+
+        for i in range(12):
+            add("awareness-server", f"Notice {i}", "high")
+        add("personal", "Take the medicine", "high")
+        briefing = generate_briefing(store, TEST_OWNER)
+        goals = [one["goal"] for one in briefing["fired_intentions"]]
+        assert len(goals) == 10
+        assert goals[-1] == "Take the medicine"
+        assert "Take the medicine" in briefing["suggested_mention"]
+        assert "3 more aren't shown" in briefing["fired_intentions_note"]
+
+        for i in range(8):
+            add("personal", f"Later {i}", "low")
+        goals = [one["goal"] for one in generate_briefing(store, TEST_OWNER)["fired_intentions"]]
+        assert [goal.startswith("Notice") for goal in goals] == [True] * 5 + [False] * 5
+        assert goals[5] == "Take the medicine"
+
+    @pytest.mark.parametrize(("length", "cut"), [(600, False), (601, True)])
+    def test_the_servers_notices_have_a_limit_too(self, store, length, cut):
+        store.add(
+            TEST_OWNER,
+            Entry(
+                id=make_id(),
+                type=EntryType.INTENTION,
+                source="awareness-server",
+                tags=[],
+                created=now_utc(),
+                expires=None,
+                data={"goal": "n" * length, "state": "fired"},
+            ),
+        )
+        (one,) = generate_briefing(store, TEST_OWNER)["fired_intentions"]
+        assert len(one["goal"]) == 600
+        assert ("goal_cut" in one) is cut
+
     def test_briefing_has_no_note_when_everything_is_shown(self, store):
         for goal in ("Buy milk", "Call the dentist"):
             store.add(

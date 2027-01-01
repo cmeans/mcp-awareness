@@ -34,6 +34,8 @@ from .store import Store
 
 _URGENCY_RANK = {"low": 0, "normal": 1, "high": 2}
 _MAX_FIRED_IN_BRIEFING = 10
+# How many of those the server's own notices leave to the others, if there are that many.
+_KEPT_FOR_OTHERS = 5
 # The server's own notices say at the end what to do, so they get more room.
 _NOTICE_GOAL = 600
 
@@ -430,8 +432,11 @@ def generate_briefing(store: Store, owner_id: str) -> dict[str, Any]:
     )
     if all_fired:
         # Every session reads the briefing, so it says only what each one is about.
+        notices = [i for i in all_fired if i.source == SERVER_SOURCE]
+        others = all_fired[len(notices) :]
+        room = _MAX_FIRED_IN_BRIEFING - min(len(others), _KEPT_FOR_OTHERS)
         shown = []
-        for i in all_fired[:_MAX_FIRED_IN_BRIEFING]:
+        for i in (notices[:room] + others)[:_MAX_FIRED_IN_BRIEFING]:
             goal, cut = shorten(
                 i.data.get("goal", i.data.get("description", "")),
                 _NOTICE_GOAL if i.source == SERVER_SOURCE else SHORT_GOAL,

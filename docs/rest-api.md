@@ -42,12 +42,13 @@ The most useful fields you can add:
 | `ttl_sec` | status | Report again within this many seconds, or the system shows as out of date. 120 unless you set it |
 | `details`, `diagnostics`, `metric` | alerts | More about the problem, and what it's about, like `cpu_pct` |
 | `source`, `since`, `limit`, `offset`, `mode` | `GET /alerts` | Which alerts to list, and how many. `mode=list` is shorter |
+| `state`, `source`, `tags`, `limit`, `mode` | `GET /reminders` | Which reminders to list, and how many. `state` is `pending`, `fired` (due), `active`, `completed`, `snoozed` or `cancelled`; without it, you get all of them, finished ones too. `tags` is a list: `tags=["home"]` |
 
 In an alert, `level` is `warning` or `critical`, and `alert_type` is `threshold`, `structural` or `baseline`.
 
 With `POST`, send a JSON object and the header `Content-Type: application/json`. With `GET`, put them in the address: `/alerts?source=nas&limit=5`. A `+` in a time has to be written as `%2B` there; a time ending in `Z` has none.
 
-Like the tool, `GET /briefing` also marks reminders that are due as delivered. It gives at most 200 characters of each one's `goal`, and `goal_cut` if there's more. For all of it: `/reminders?entry_id=<id>`.
+Like the tool, `GET /briefing` also marks reminders that are due as delivered. It gives at most 200 characters of each one's `goal` (600 for notices from the server itself), and `goal_cut` if there's more. For all of it: `/reminders?entry_id=<id>`.
 
 ## Examples
 

@@ -122,7 +122,7 @@ def _check_unsupported_language(text: str, resolved: str) -> None:
 @_timed
 async def get_briefing() -> str:
     """Get the awareness briefing. Call this at conversation start.
-    Returns a compact summary (~200 tokens all-clear, ~500 with issues).
+    Returns a compact summary (~200 tokens all-clear, more with issues or reminders).
     If attention_needed is true, mention the suggested_mention or compose
     your own from the source headlines. If false, nothing to report.
     Pre-filtered through patterns and suppressions — no further processing needed.
@@ -1843,8 +1843,11 @@ async def get_intentions(
     shortened (`goal_cut`). For earlier states, use
     get_knowledge(entry_type='intention', include_history='true').
     This tool always returns structured JSON."""
-    if limit is None:
-        limit = DEFAULT_QUERY_LIMIT
+    pv = _validate_pagination(limit, None)
+    if isinstance(pv, str):
+        _error_response("invalid_parameter", pv, retryable=False, param="limit", value=limit)
+    limit, _ = pv
+    assert limit is not None  # _validate_pagination guarantees a default
     entries = _srv.store.get_intentions(
         _srv._owner_id(), state=state, source=source, tags=tags, limit=limit + 1, entry_id=entry_id
     )

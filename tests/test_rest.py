@@ -154,6 +154,10 @@ async def test_what_is_refused(api: httpx2.AsyncClient, store: PostgresStore) ->
     )
     assert _code(bad, 400) == "invalid_parameter"
     assert _code(await api.get("/api/v1/alerts?since=yesterday"), 400) == "invalid_parameter"
+    for limit in (-1, -5):
+        refused = await api.get("/api/v1/reminders", params={"limit": limit})
+        assert _code(refused, 400) == "invalid_parameter"
+        assert "non-negative" in refused.text
     for body in ("", "{", "[" * 100_000):
         json_type = {"Content-Type": "application/json; charset=utf-8"}
         assert _code(await api.post(path, content=body, headers=json_type), 400) == "invalid_json"
