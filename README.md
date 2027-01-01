@@ -216,7 +216,8 @@ The server is running on port 8420. Point any MCP client at `http://localhost:84
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `AWARENESS_AUTH_REQUIRED` | `false` | Set to `true` to require Bearer tokens on all requests |
-| `AWARENESS_MAX_CONCURRENT_PER_OWNER` | `10` | Max concurrent requests per authenticated owner |
+| `AWARENESS_MAX_CONCURRENT_PER_OWNER` | `10` | How many requests one user's agents can have in progress at once, on each server process. More get a 429 |
+| `AWARENESS_MAX_STREAMS_PER_OWNER` | `50` | How many listening streams one user can have open, on each server process. An agent can keep one open for as long as it's connected |
 | `AWARENESS_JWT_SECRET` | _(required for self-signed)_ | JWT signing secret. Generate with `mcp-awareness-secret` |
 | `AWARENESS_JWT_ALGORITHM` | `HS256` | JWT signing algorithm |
 | `AWARENESS_DEFAULT_OWNER` | _(system username)_ | Default owner_id for unauthenticated/stdio connections |

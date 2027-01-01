@@ -1094,7 +1094,7 @@ class TestAuthMiddleware:
                 await t
 
     @pytest.mark.anyio
-    async def test_concurrent_limit_returns_429(self) -> None:
+    async def test_concurrent_limit_returns_429(self, caplog: pytest.LogCaptureFixture) -> None:
         """When inflight count for one owner_id reaches `_max_concurrent`, next request gets 429."""
         # Build a slow app that blocks on an event so we can pile up inflight requests.
         gate = asyncio.Event()
@@ -1103,7 +1103,9 @@ class TestAuthMiddleware:
             await gate.wait()
             await _dummy_app(scope, receive, send)
 
-        app = AuthMiddleware(slow_app, _JWT_SECRET, max_concurrent_per_owner=2)
+        app = AuthMiddleware(
+            slow_app, _JWT_SECRET, max_concurrent_per_owner=2, max_streams_per_owner=1
+        )
         token = self._make_token(sub="alice")
         scope = {
             "type": "http",
@@ -1123,11 +1125,29 @@ class TestAuthMiddleware:
         assert status == 429
         data = json.loads(body)
         assert "too many" in data["error"].lower()
+        # Listening streams are counted apart: one more fits, a second doesn't.
+        listen = {
+            **scope,
+            "headers": [
+                *scope["headers"],
+                (b"mcp-method", b"subscriptions/listen"),
+                (b"mcp-protocol-version", b"2026-07-28"),
+            ],
+        }
+        in_flight.append(asyncio.create_task(_collect_response(app, listen)))
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        assert (app._owner_inflight, app._owner_streams) == ({"alice": 2}, {"alice": 1})
+        assert (await _collect_response(app, listen))[0] == 429
+        # One warning a minute, so none for the stream.
+        (warning,) = [r.getMessage() for r in caplog.records]
+        assert warning.startswith("'alice' has 2 requests open")
 
         # Release the gate so the in-flight tasks finish.
         gate.set()
         for task in in_flight:
             await task
+        assert not app._owner_inflight and not app._owner_streams
 
     @pytest.mark.anyio
     async def test_inflight_collapses_after_completion(self) -> None:

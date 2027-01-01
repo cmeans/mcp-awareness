@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Agents that are only connected no longer use up the limit on simultaneous requests. With about 10 connected, all of a user's other requests were refused with a 429. Connected agents now have a limit of their own, 50 per user on each server process; change it with `AWARENESS_MAX_STREAMS_PER_OWNER`. If you raised `AWARENESS_MAX_CONCURRENT_PER_OWNER` because of this, you can put it back. ([#647](https://github.com/cmeans/mcp-awareness/pull/647))
+
 ## [0.22.1] - 2026-12-31
 
 ### Highlights
