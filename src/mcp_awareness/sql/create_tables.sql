@@ -266,6 +266,18 @@ CREATE TABLE IF NOT EXISTS tool_calls (
     platform  TEXT,
     reply_characters INTEGER
 );
+/* Tables made before 0.22.0 lack it. Added only if missing, since this takes the strongest lock. */
+DO $do$
+BEGIN
+    IF NOT EXISTS (
+        /* reads the catalog, no entries */
+        SELECT 1 /* semgrep:allow awareness-sql-missing-owner-id */ FROM pg_attribute
+        WHERE attrelid = 'tool_calls'::regclass AND attname = 'reply_characters'
+    ) THEN
+        ALTER TABLE tool_calls ADD COLUMN reply_characters INTEGER;
+    END IF;
+END
+$do$;
 CREATE INDEX IF NOT EXISTS idx_tool_calls_owner_timestamp
     ON tool_calls(owner_id, timestamp);
 

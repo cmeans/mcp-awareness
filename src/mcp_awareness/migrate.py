@@ -18,7 +18,7 @@
 
 Usage:
     mcp-awareness-migrate              # upgrade to latest
-    mcp-awareness-migrate --stamp      # stamp existing DB as current (first time)
+    mcp-awareness-migrate --stamp      # mark as up to date, without changing anything
     mcp-awareness-migrate --current    # show current migration version
     mcp-awareness-migrate --history    # show migration history
 
@@ -33,9 +33,52 @@ import sys
 from pathlib import Path
 
 
+def made_by_server(database_url: str) -> bool:
+    """Whether the server made the tables itself, so that no migration ever ran."""
+    import psycopg
+
+    with psycopg.connect(database_url) as conn:
+        row = conn.execute(
+            "SELECT to_regclass('entries') IS NOT NULL AND to_regclass('alembic_version') IS NULL"
+        ).fetchone()
+    return bool(row and row[0])
+
+
+def complete(database_url: str) -> None:
+    """Give a database the server made what only the migrations make. Doing it twice is fine.
+
+    The migrations can't run on it, because they would make tables that are there already.
+    """
+    import psycopg
+
+    from .owners import default_owner
+    from .postgres_store import PostgresStore, _load_sql
+
+    with psycopg.connect(database_url) as conn:
+        searchable = conn.execute(
+            "SELECT EXISTS (SELECT FROM pg_attribute"
+            " WHERE attrelid = 'entries'::regclass AND attname = 'tsv')"
+        ).fetchone()
+    if not (searchable and searchable[0]):
+        raise SystemExit(
+            "Error: a server older than 0.17.0 made this database, and this command can't"
+            " complete it. Nothing was changed."
+        )
+    # Starting the store adds what newer versions of the server have added to the tables.
+    store = PostgresStore(database_url, min_pool=1, max_pool=1)
+    try:
+        store.create_user_if_not_exists(default_owner())
+    finally:
+        store._pool.close()
+    with psycopg.connect(database_url) as conn:
+        conn.execute(_load_sql("protect_server_made_database"))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run database migrations")
-    parser.add_argument("--stamp", action="store_true", help="Stamp DB as current (no migration)")
+    parser.add_argument(
+        "--stamp", action="store_true", help="Mark the DB as up to date without changing anything"
+    )
     parser.add_argument("--current", action="store_true", help="Show current version")
     parser.add_argument("--history", action="store_true", help="Show migration history")
     parser.add_argument(
@@ -84,6 +127,10 @@ def main() -> None:
     elif args.downgrade:
         command.downgrade(alembic_cfg, args.downgrade)
     else:
+        if made_by_server(database_url):
+            print("The server made this database. Adding what the migrations would have added.")
+            complete(database_url)
+            command.stamp(alembic_cfg, "head")
         command.upgrade(alembic_cfg, "head")
         print("Migrations complete.")
 
