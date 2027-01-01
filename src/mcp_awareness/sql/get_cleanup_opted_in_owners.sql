@@ -2,6 +2,7 @@
 /* mode: literal */
 /* Find all owners who have opted in to auto-cleanup via the auto_cleanup preference.
    Returns distinct owner_ids where the preference value is "true".
+   Runs without an owner context: the policy server_cleanup shows these preferences.
    No params.
 */
 SELECT DISTINCT owner_id FROM entries

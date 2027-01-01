@@ -267,6 +267,15 @@ class PostgresStore:
         )
         self._cleanup_thread.start()
 
+    @staticmethod
+    def _see_every_owner(cur: psycopg.Cursor[Any]) -> None:
+        """Let this transaction look up whose rows the cleanup should delete.
+
+        Row-level security shows them through the ``server_cleanup`` policies, for reading.
+        Deleting still takes ``_set_rls_context``, one owner at a time.
+        """
+        cur.execute("SELECT set_config('app.cleanup', 'on', true)")
+
     @caller.acting_as(caller.SERVER)
     def _do_cleanup(self) -> None:
         """Delete expired entries for owners who opted in to auto-cleanup.
@@ -278,6 +287,7 @@ class PostgresStore:
         try:
             now = datetime.now(UTC)
             with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+                self._see_every_owner(cur)
                 cur.execute(_load_sql("get_cleanup_opted_in_owners"))
                 owners = [row["owner_id"] for row in cur.fetchall()]
             for owner_id in owners:
@@ -302,6 +312,7 @@ class PostgresStore:
             cutoff = datetime.now(UTC) - timedelta(days=READ_RETENTION_DAYS)
             for _ in range(_READ_CLEANUP_BATCHES):
                 with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+                    self._see_every_owner(cur)
                     cur.execute(_load_sql("get_read_owners_before"), (cutoff, _READ_CLEANUP_BATCH))
                     owners = [row["owner_id"] for row in cur.fetchall()]
                 deleted = 0
@@ -327,6 +338,7 @@ class PostgresStore:
         try:
             cutoff = datetime.now(UTC) - timedelta(days=TOOL_CALL_RETENTION_DAYS)
             with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+                self._see_every_owner(cur)
                 cur.execute(_load_sql("get_tool_call_owners_before"), (cutoff,))
                 owners = [row["owner_id"] for row in cur.fetchall()]
             for owner_id in owners:

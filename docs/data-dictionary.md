@@ -230,7 +230,7 @@ Written by agents via `create_record`. Content in `data.content`; pinned schema 
 
 ## Table: `reads`
 
-Auto-populated when `get_knowledge`, `get_alerts`, `search` (and its `semantic_search` alias) or `get_related` return full entries: one row per returned entry, unless the same caller read that entry in the last hour. Rows are deleted after 7 days by the background cleanup, in batches (only if the server's database role bypasses row-level security, as for `tool_calls`); the totals stay in [`read_totals`](#table-read_totals). Calls with `mode='list'` return metadata only and write no rows, so they don't change `read_count` or `last_read`. Fire-and-forget — read log failures never block tool responses.
+Auto-populated when `get_knowledge`, `get_alerts`, `search` (and its `semantic_search` alias) or `get_related` return full entries: one row per returned entry, unless the same caller read that entry in the last hour. Rows are deleted after 7 days by the background cleanup, in batches; the totals stay in [`read_totals`](#table-read_totals). Calls with `mode='list'` return metadata only and write no rows, so they don't change `read_count` or `last_read`. Fire-and-forget — read log failures never block tool responses.
 
 | Column | Type | Nullable | Description |
 |--------|------|----------|-------------|
@@ -307,7 +307,7 @@ One row per MCP tool call, for every tool. `get_stats` reads it as counts and re
 |-------|---------|------|---------|
 | `idx_tool_calls_owner_timestamp` | `owner_id, timestamp` | B-tree | Per-owner counts over a time range, and retention cleanup |
 
-RLS: enabled and forced, with `owner_isolation` and `owner_insert` policies on `owner_id`, like `reads` and `actions`.
+RLS: enabled and forced, with `owner_isolation` and `owner_insert` policies on `owner_id`, like `reads` and `actions`. A third policy, `server_cleanup`, here and on `reads`, lets a transaction that has set `app.cleanup` read every owner's rows: the background cleanup looks up that way whose old rows to delete. On `entries` it shows only the `auto_cleanup` preferences.
 
 ## Table: `agents`
 
