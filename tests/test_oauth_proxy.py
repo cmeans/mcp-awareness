@@ -21,8 +21,9 @@ from __future__ import annotations
 import json
 import time
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
+import anyio
 import pytest
 
 from mcp_awareness.oauth_proxy import (
@@ -836,19 +837,53 @@ class TestServerWiring:
             server_mod.OAUTH_ISSUER = original_issuer
 
     def test_wrap_with_oauth_proxy_discovery_fails(self) -> None:
-        """_wrap_with_oauth_proxy returns app unchanged when OIDC discovery fails."""
+        """The proxy is on even if the provider is down, and asks it again when needed."""
         sentinel = object()
         original_proxy = server_mod.OAUTH_PROXY
         original_issuer = server_mod.OAUTH_ISSUER
+        original_oauth_proxy = server_mod._oauth_proxy
         server_mod.OAUTH_PROXY = True
         server_mod.OAUTH_ISSUER = "https://auth.example.com"
         try:
-            with patch("mcp_awareness.oauth_proxy.discover_oidc_endpoints", return_value=None):
+            sent: list[dict[str, Any]] = []
+
+            async def send(message: Any) -> None:
+                sent.append(message)
+
+            async def authorize() -> dict[str, Any]:
+                sent.clear()
+                scope = {
+                    "type": "http",
+                    "path": "/authorize",
+                    "method": "GET",
+                    "query_string": b"response_type=code&client_id=c&redirect_uri=https://x/cb"
+                    b"&code_challenge=abc&code_challenge_method=S256&state=s",
+                    "headers": [],
+                }
+                await result(scope, AsyncMock(), send)
+                return sent[0]
+
+            found = {
+                "authorization_endpoint": "https://auth.example.com/authorize",
+                "token_endpoint": "https://auth.example.com/token",
+                "registration_endpoint": None,
+            }
+            with patch("mcp_awareness.oauth_proxy.discover_oidc_endpoints") as discover:
+                discover.return_value = None
                 result = server_mod._wrap_with_oauth_proxy(sentinel)
-            assert result is sentinel
+                reply = anyio.run(authorize)
+                assert (reply["status"], dict(reply["headers"])[b"retry-after"]) == (503, b"30")
+                discover.return_value = found
+                assert anyio.run(authorize)["status"] == 503  # not asked again yet
+                assert discover.call_count == 2
+                result._ask_provider._next = 0
+                assert anyio.run(authorize)["status"] == 302
+                assert anyio.run(authorize)["status"] == 302
+                assert discover.call_count == 3
         finally:
             server_mod.OAUTH_PROXY = original_proxy
             server_mod.OAUTH_ISSUER = original_issuer
+            server_mod._oauth_proxy = original_oauth_proxy
 
     def test_wrap_with_oauth_proxy_success(self) -> None:
         """_wrap_with_oauth_proxy wraps app with OAuthProxyMiddleware on success."""

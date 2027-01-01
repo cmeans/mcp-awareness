@@ -551,13 +551,80 @@ def test_provider_that_never_says_where_its_keys_are(jwks_server: _JwksServer) -
     assert jwks_server.replies == []
 
 
-def test_keys_address_found_later_must_be_http(jwks_server: _JwksServer) -> None:
+def test_wrong_keys_address_found_later(jwks_server: _JwksServer) -> None:
+    """It's refused if it isn't http, and asked for again until one works."""
     issuer = jwks_server.uri.removesuffix("/jwks.json")
     jwks_server.replies = [503]
     validator = OAuthTokenValidator(issuer)
     jwks_server.replies = [{"jwks_uri": "file:///etc/passwd"}]
     with pytest.raises(jwt.PyJWKClientConnectionError, match="http or https"):
         validator.validate(_kid_token("k", issuer))
+    jwks_server.replies = [{"jwks_uri": f"{issuer}/old"}, 404]
+    with pytest.raises(jwt.PyJWKClientConnectionError, match="404"):
+        validator.validate(_kid_token("k", issuer))
+    jwks_server.replies = [{"jwks_uri": f"{issuer}/new"}, _jwks("k")]
+    assert validator.validate(_kid_token("k", issuer))["owner_id"] == TEST_OWNER
+
+
+def test_stalled_discovery_doesnt_hold_up_the_keys(jwks_server: _JwksServer) -> None:
+    """The usual address is tried meanwhile."""
+    issuer = jwks_server.uri.removesuffix("/jwks.json")
+    jwks_server.replies = [503]
+    validator = OAuthTokenValidator(issuer)
+    jwks_server.replies = ["trickle", 404, _jwks("k")]
+    with pytest.raises(jwt.PyJWKClientConnectionError, match="404"):
+        validator.validate(_kid_token("k", issuer))
+    # It's still stalled, and isn't asked a second time.
+    assert validator.validate(_kid_token("k", issuer))["owner_id"] == TEST_OWNER
+
+
+def test_very_long_discovery_reply_is_refused(jwks_server: _JwksServer) -> None:
+    jwks_server.replies = [b" " * (1024 * 1024 + 1)]
+    validator = OAuthTokenValidator(jwks_server.uri.removesuffix("/jwks.json"))
+    assert not validator.issuer_known
+
+
+@pytest.mark.parametrize("own_keys_address", [True, False])
+def test_metadata_has_the_issuer_as_the_provider_writes_it(
+    jwks_server: _JwksServer, own_keys_address: bool
+) -> None:
+    """Clients may compare it letter by letter. It's asked for when it isn't known."""
+    import anyio
+
+    issuer = jwks_server.uri.removesuffix("/jwks.json")
+    jwks_server.replies = [] if own_keys_address else [503]
+    validator = OAuthTokenValidator(issuer, jwks_uri=jwks_server.uri if own_keys_address else "")
+    app = WellKnownMiddleware(MagicMock(), issuer, find_validator=lambda: validator)
+
+    async def advertised() -> str:
+        sent: list[Any] = []
+
+        async def send(message: Any) -> None:
+            sent.append(message)
+
+        path = "/.well-known/oauth-protected-resource"
+        scope = {"type": "http", "method": "GET", "path": path, "headers": []}
+        await app(scope, MagicMock(), send)
+        return str(json.loads(sent[1]["body"])["authorization_servers"][0])
+
+    jwks_server.replies = [503]
+    assert anyio.run(advertised) == issuer
+    jwks_server.replies = [{"issuer": f"{issuer}/", "jwks_uri": "https://a.example.com/x"}]
+    assert anyio.run(advertised) == issuer  # not asked again so soon
+    app._ask_provider._next = 0
+    assert anyio.run(advertised) == f"{issuer}/"
+    assert anyio.run(advertised) == f"{issuer}/"
+    if own_keys_address:  # the configured address stays
+        assert validator._jwks_uri == jwks_server.uri
+
+
+def test_provider_with_another_issuer(
+    jwks_server: _JwksServer, caplog: pytest.LogCaptureFixture
+) -> None:
+    jwks_server.replies = [{"issuer": "https://other.example.com"}]
+    validator = OAuthTokenValidator(jwks_server.uri.removesuffix("/jwks.json"))
+    assert validator.declared_issuer == validator.issuer
+    assert "calls itself https://other.example.com" in caplog.text
 
 
 _PROXY_VARS = ["http_proxy", "https_proxy", "no_proxy", "all_proxy"]
