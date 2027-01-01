@@ -30,48 +30,79 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
+
+import psycopg
+
+# Any number, the same in every process: only one at a time completes a database.
+_COMPLETE_LOCK = 5530553
 
 
-def made_by_server(database_url: str) -> bool:
-    """Whether the server made the tables itself, so that no migration ever ran."""
-    import psycopg
+def _tables_from_server(conn: psycopg.Connection[Any]) -> bool:
+    """Whether the server made the tables, and the migrations' part is still missing.
 
-    with psycopg.connect(database_url) as conn:
-        row = conn.execute(
-            "SELECT to_regclass('entries') IS NOT NULL AND to_regclass('alembic_version') IS NULL"
+    Then there's no version, or ``--stamp`` wrote one, which older versions recommended. A
+    migrated database that has the column ``tsv`` has had policies since an earlier migration.
+    """
+    found = conn.execute(
+        "SELECT to_regclass('entries') IS NOT NULL, to_regclass('alembic_version') IS NOT NULL"
+    ).fetchone()
+    tables, versioned = found or (False, False)
+    if not tables:
+        return False
+    if not versioned or not conn.execute("SELECT 1 FROM alembic_version").fetchone():
+        return True
+    return (
+        _has_tsv(conn)
+        and not conn.execute(
+            "SELECT 1 FROM pg_policy WHERE polrelid = 'entries'::regclass"
         ).fetchone()
-    return bool(row and row[0])
+    )
 
 
-def complete(database_url: str) -> None:
-    """Give a database the server made what only the migrations make. Doing it twice is fine.
+def _has_tsv(conn: psycopg.Connection[Any]) -> bool:
+    """Whether the server that made the tables was 0.17.0 or newer."""
+    query = (
+        "SELECT 1 FROM pg_attribute"
+        " WHERE attrelid = 'entries'::regclass AND attname = 'tsv' AND NOT attisdropped"
+    )
+    return conn.execute(query).fetchone() is not None
+
+
+def complete_if_made_by_server(database_url: str, stamp: Callable[[], None]) -> None:
+    """Give a database the server made what only the migrations make, then call ``stamp``.
 
     The migrations can't run on it, because they would make tables that are there already.
+    Doing it twice is fine.
     """
-    import psycopg
-
     from .owners import default_owner
     from .postgres_store import PostgresStore, _load_sql
 
-    with psycopg.connect(database_url) as conn:
-        searchable = conn.execute(
-            "SELECT EXISTS (SELECT FROM pg_attribute"
-            " WHERE attrelid = 'entries'::regclass AND attname = 'tsv')"
-        ).fetchone()
-    if not (searchable and searchable[0]):
-        raise SystemExit(
-            "Error: a server older than 0.17.0 made this database, and this command can't"
-            " complete it. Nothing was changed."
-        )
-    # Starting the store adds what newer versions of the server have added to the tables.
-    store = PostgresStore(database_url, min_pool=1, max_pool=1)
-    try:
-        store.create_user_if_not_exists(default_owner())
-    finally:
-        store._pool.close()
-    with psycopg.connect(database_url) as conn:
+    # The migrations also accept SQLAlchemy's form of the address.
+    dsn = database_url.strip().replace("postgresql+psycopg://", "postgresql://", 1)
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        if not _tables_from_server(conn):
+            return
+        conn.execute("SELECT pg_advisory_lock(%s)", (_COMPLETE_LOCK,))
+        if not _tables_from_server(conn):
+            return  # another one was faster
+        if not _has_tsv(conn):
+            raise SystemExit(
+                "Error: a server older than 0.17.0 made this database, and this command can't"
+                " complete it. Nothing was changed."
+            )
+        print("The server made this database. Adding what the migrations would have added.")
+        # Starting the store adds what newer versions of the server have added to the tables.
+        store = PostgresStore(dsn, min_pool=1, max_pool=1)
+        try:
+            store.create_user_if_not_exists("_system", display_name="System-managed schemas")
+            store.create_user_if_not_exists(default_owner())
+        finally:
+            store._pool.close()
         conn.execute(_load_sql("protect_server_made_database"))
+        stamp()
 
 
 def main() -> None:
@@ -127,10 +158,7 @@ def main() -> None:
     elif args.downgrade:
         command.downgrade(alembic_cfg, args.downgrade)
     else:
-        if made_by_server(database_url):
-            print("The server made this database. Adding what the migrations would have added.")
-            complete(database_url)
-            command.stamp(alembic_cfg, "head")
+        complete_if_made_by_server(database_url, lambda: command.stamp(alembic_cfg, "head"))
         command.upgrade(alembic_cfg, "head")
         print("Migrations complete.")
 

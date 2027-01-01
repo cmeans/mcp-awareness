@@ -18,12 +18,15 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 
 import psycopg
 import pytest
 
+from mcp_awareness.migrate import complete_if_made_by_server, main
 from mcp_awareness.postgres_store import PostgresStore
 from mcp_awareness.schema import Entry, EntryType, make_id, now_utc
 from tests.test_rls_migration_safety import migration_test_dsn  # noqa: F401
@@ -64,8 +67,6 @@ def migrate(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> Callable[[], str]:
     """Runs the command and returns what it printed."""
-    from mcp_awareness.migrate import main
-
     monkeypatch.setattr("sys.argv", ["mcp-awareness-migrate"])
 
     def run() -> str:
@@ -123,12 +124,76 @@ def test_ends_up_like_a_migrated_database(dsn: str, migrate: Callable[[], str]) 
     assert "The server made" not in migrate()
 
 
-def test_after_stopping_halfway(dsn: str, migrate: Callable[[], str]) -> None:
-    from mcp_awareness.migrate import complete
+@pytest.mark.parametrize("left", ["no version", "no rows", "stamped"])
+def test_finishes_what_is_missing(dsn: str, migrate: Callable[[], str], left: str) -> None:
+    """After it stopped halfway, ``--downgrade base``, or ``--stamp``, the old advice."""
+    migrate()
+    migrated = _describe(dsn)
+    with psycopg.connect(dsn) as conn:
+        if left == "no version":
+            conn.execute("DROP TABLE alembic_version")
+        elif left == "no rows":
+            conn.execute("DELETE FROM alembic_version")
+        conn.execute("DROP POLICY owner_isolation ON entries")
+        conn.execute("DROP POLICY owner_insert ON entries")
+        conn.execute("DROP POLICY cleanup_lookup ON entries")
+        conn.execute("ALTER TABLE entries NO FORCE ROW LEVEL SECURITY")
+        conn.execute("ALTER TABLE entries DISABLE ROW LEVEL SECURITY")
+        conn.execute("DROP POLICY owner_insert ON actions")
+    assert "The server made this database" in migrate()
+    assert _describe(dsn) == migrated
 
+
+def test_an_address_as_sqlalchemy_writes_it(
+    dsn: str, migrate: Callable[[], str], monkeypatch: pytest.MonkeyPatch
+) -> None:
     _start_server(dsn)._pool.close()
-    complete(dsn)  # and then it stopped, before the version was written
-    assert "Migrations complete" in migrate()
+    address = dsn.replace("postgresql://", "postgresql+psycopg://")
+    monkeypatch.setenv("AWARENESS_DATABASE_URL", address)
+    assert "The server made this database" in migrate()
+    assert "The server made" not in migrate()
+
+
+def test_two_at_once(dsn: str) -> None:
+    _start_server(dsn)._pool.close()
+    stamped = []
+
+    def stamp() -> None:
+        stamped.append(1)
+        with psycopg.connect(dsn) as conn:
+            conn.execute("CREATE TABLE alembic_version (version_num TEXT)")
+            conn.execute("INSERT INTO alembic_version VALUES ('x')")
+
+    with ThreadPoolExecutor(3) as pool:
+        for done in [pool.submit(complete_if_made_by_server, dsn, stamp) for _ in range(3)]:
+            done.result()
+    assert stamped == [1]
+
+
+def test_waits_without_holding_other_tables(dsn: str) -> None:
+    """So it can't get into a deadlock with a running server."""
+    _start_server(dsn)._pool.close()
+    held = (
+        "SELECT count(*) FROM pg_locks WHERE granted AND mode = 'AccessExclusiveLock'"
+        " AND relation = ANY(ARRAY['reads', 'actions', 'embeddings']::regclass[])"
+    )
+    waiting = "SELECT 1 FROM pg_locks WHERE NOT granted AND relation = 'tool_calls'::regclass"
+    with (
+        psycopg.connect(dsn) as busy,
+        psycopg.connect(dsn, autocommit=True) as watch,
+        ThreadPoolExecutor(1) as pool,
+    ):
+        busy.execute("SELECT 1 FROM tool_calls")
+        running = pool.submit(complete_if_made_by_server, dsn, lambda: None)
+        for _ in range(200):
+            if seen := watch.execute(waiting).fetchone():
+                break
+            time.sleep(0.05)
+        holds = watch.execute(held).fetchone()
+        busy.rollback()
+        running.result(30)
+    assert seen
+    assert holds == (0,)
 
 
 def test_made_by_a_server_before_0_22(dsn: str) -> None:
