@@ -27,6 +27,7 @@ from datetime import datetime
 from typing import Any, Literal, NamedTuple, Protocol, TypeVar, runtime_checkable
 
 from .codes import Refused
+from .owners import Moved
 from .schema import Entry, EntryType
 
 T = TypeVar("T")
@@ -608,6 +609,18 @@ class Store(Protocol):
         self, owner_id: str, work: Callable[[dict[str, Any]], T], notice: Entry | None = None
     ) -> T:
         """Run *work* on a user's codes with the row locked, and save what it changed."""
+        ...
+
+    def has_blank_entries(self) -> bool:
+        """Whether anything has a blank owner."""
+        ...
+
+    def adopt_blank_entries(self, owner_id: str) -> Moved:
+        """Give entries with a blank owner to this one."""
+        ...
+
+    def count_unclaimed_entries(self, owner_id: str) -> int:
+        """How many entries an owner has whom nobody signs in as; 0 if somebody does."""
         ...
 
     def clear(self, owner_id: str) -> None:

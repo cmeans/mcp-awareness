@@ -62,6 +62,7 @@ def main() -> None:
 
     from mcp_awareness.caller import SERVER
     from mcp_awareness.language import resolve_language
+    from mcp_awareness.owners import default_owner
 
     with psycopg.connect(dsn) as conn:
         # Get all distinct owner_ids — this query bypasses RLS because it's
@@ -75,7 +76,7 @@ def main() -> None:
 
         if not owners:
             # RLS blocked even the owner list — try env or positional arg
-            fallback = os.environ.get("AWARENESS_DEFAULT_OWNER", "system")
+            fallback = default_owner()
             owners = [fallback]
             print(f"Could not query owner_ids (RLS). Trying default: {owners[0]}")
 

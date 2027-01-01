@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- When you turn sign-in on, `mcp-awareness-user claim <user>` gives a user the entries saved before. Until now they seemed to be gone. The server's log says so if there are any. [The guide](https://github.com/cmeans/mcp-awareness/blob/main/docs/auth-setup.md#enabling-auth-on-an-existing-instance) has the steps. ([#657](https://github.com/cmeans/mcp-awareness/pull/657))
+
+### Fixed
+- With Docker Compose and no `AWARENESS_DEFAULT_OWNER`, what you save without signing in no longer gets a blank owner. It belongs to `awareness`, the name the image runs under. When the server starts, it gives entries with a blank owner to the default owner. With thousands of entries, that first start takes minutes. If `docker compose up` then says that the container is unhealthy, wait until the log says how many entries were moved, and run it again. If you go back to an earlier version afterwards, set `AWARENESS_DEFAULT_OWNER=awareness` there, or you won't see them. ([#657](https://github.com/cmeans/mcp-awareness/pull/657))
+
 ## [0.23.0] - 2027-01-01
 
 ### Highlights

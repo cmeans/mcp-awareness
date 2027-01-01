@@ -77,6 +77,7 @@ from .helpers import (  # noqa: F401 — re-exports for backward compat
     parse_min_similarity,
     unknown_arguments,
 )
+from .owners import HEALTH_SOURCE, default_owner, describe
 from .postgres_store import PostgresStore
 from .schema import Entry, now_utc, to_iso
 from .store import Store
@@ -171,16 +172,10 @@ SESSION_NODE_NAME = os.environ.get("AWARENESS_SESSION_NODE_NAME", "")
 # ---------------------------------------------------------------------------
 
 import contextvars  # noqa: E402
-import getpass  # noqa: E402
 
 _owner_ctx: contextvars.ContextVar[str] = contextvars.ContextVar("owner_id")
 
-try:
-    _fallback_user = getpass.getuser()
-except Exception:
-    _fallback_user = "system"
-
-DEFAULT_OWNER = os.environ.get("AWARENESS_DEFAULT_OWNER", _fallback_user)
+DEFAULT_OWNER = default_owner()
 
 
 def _owner_id() -> str:
@@ -305,7 +300,6 @@ _SAVE_REFUSED = "the database won't save embeddings"
 # they write (the index check embeds it later), so a failing provider can't make
 # them fail and report again. They're queued while _health_lock is held, and the
 # pool has one worker, so they're written in the order the changes happened.
-HEALTH_SOURCE = "awareness-server"
 _HEALTH_TAGS = ["awareness-server", "health"]
 _LOG_HINT = (
     "The server log has the details, in WARNING lines containing 'it will be retried' "
@@ -1142,13 +1136,70 @@ def _health_response(include_proxy_stats: bool = True) -> dict[str, Any]:
 
 
 def main() -> None:
+    _adopt_blank()
     # Sync custom prompts from the store at server start (not at import time)
     _sync_custom_prompts(force=True)
     _health_startup()
+    _warn_unclaimed()
     try:
         _run()
     except KeyboardInterrupt:
         print("Shutdown requested — exiting.", flush=True)
+
+
+def _adopt_blank() -> None:
+    """Give entries with a blank owner to the default owner. Never stops the start."""
+    has_blank = store.has_blank_entries  # connects: without a database, stop here
+    try:
+        if not has_blank():
+            return
+        logger.warning(
+            "Giving entries with a blank owner to '%s'. With thousands of entries this takes"
+            " minutes, and the server answers only afterwards. Don't stop it",
+            DEFAULT_OWNER,
+        )
+        moved = store.adopt_blank_entries(DEFAULT_OWNER)
+    except Exception:
+        logger.warning(
+            "Couldn't give entries with a blank owner to '%s'. Nothing was changed, and nobody"
+            " sees them until it works. The next start tries again",
+            DEFAULT_OWNER,
+            exc_info=True,
+        )
+        return
+    if moved.total:
+        logger.info("Gave %d entries that had a blank owner to '%s'", moved.total, DEFAULT_OWNER)
+    if moved.left:
+        logger.warning(
+            "%d entries still have a blank owner, because '%s' has the same ones. To get an old"
+            " one, delete the other or change its source, and restart.%s\n%s",
+            len(moved.left),
+            DEFAULT_OWNER,
+            f" If nobody signs in as '{DEFAULT_OWNER}', first run: mcp-awareness-user claim <user>"
+            " --confirm. Then restart, and run it again: it says what's left"
+            if AUTH_REQUIRED
+            else "",
+            describe(moved.left),
+        )
+
+
+def _warn_unclaimed() -> None:
+    """Say so if sign-in is on and there are entries that nobody who signs in can see."""
+    if not AUTH_REQUIRED:
+        return
+    try:
+        count = store.count_unclaimed_entries(DEFAULT_OWNER)
+    except Exception:
+        logger.warning("Couldn't check for entries that nobody can see", exc_info=True)
+        return
+    if count:
+        logger.warning(
+            "%d entries belong to '%s', and it looks as if nobody signs in as '%s'. To give them"
+            " to a user: mcp-awareness-user claim <user>",
+            count,
+            DEFAULT_OWNER,
+            DEFAULT_OWNER,
+        )
 
 
 def _build_oauth_validator() -> object | None:

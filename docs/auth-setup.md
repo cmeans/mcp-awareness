@@ -79,7 +79,7 @@ claude mcp add --transport http --client-id <client-id> --client-secret awarenes
 | `AWARENESS_AUTH_REQUIRED` | `false` | Enable authentication on all requests |
 | `AWARENESS_JWT_SECRET` | _(required for self-signed)_ | Signing secret for self-signed JWTs |
 | `AWARENESS_JWT_ALGORITHM` | `HS256` | JWT signing algorithm |
-| `AWARENESS_DEFAULT_OWNER` | _(system username)_ | Default owner_id for stdio and unauthenticated connections |
+| `AWARENESS_DEFAULT_OWNER` | _(system username; `awareness` in the Docker image)_ | Whose entries they are when nobody is signed in, and who gets the server's own alerts. Set it to your own user ID from the start, and you have nothing to move when you turn sign-in on |
 | `AWARENESS_MAX_CONCURRENT_PER_OWNER` | `10` | How many requests one user's agents can have in progress at once, on each server process. More get a 429 |
 | `AWARENESS_MAX_STREAMS_PER_OWNER` | `50` | How many listening streams one user can have open, on each server process. An agent can keep one open for as long as it's connected |
 
@@ -238,6 +238,9 @@ mcp-awareness-user list
 # Remove someone's codes for the site, if they lost them (make sure it's them)
 mcp-awareness-user reset-codes alice
 
+# Give a user the entries saved before sign-in was on (only counts them without --confirm)
+mcp-awareness-user claim alice --confirm
+
 # Export user data as JSON (GDPR)
 mcp-awareness-user export alice -o alice-data.json
 
@@ -251,6 +254,7 @@ mcp-awareness-user delete alice --confirm
 | `set-password <user_id>` | _(interactive prompt)_ |
 | `list` | _(none)_ |
 | `reset-codes <user_id>` | _(none)_ |
+| `claim <user_id>` | `--confirm` (without it, only counts) |
 | `export <user_id>` | `-o` / `--output` (default: stdout) |
 | `delete <user_id>` | `--confirm` (required safety flag) |
 
@@ -354,13 +358,27 @@ If their subjects change too, clear the links instead, also with the server stop
 
 ## Enabling auth on an existing instance
 
-Alembic migrations handle all schema changes automatically:
+What was saved without signing in belongs to `AWARENESS_DEFAULT_OWNER`, not to a user. Until you give it to one, nobody who signs in sees it.
 
-1. Set `AWARENESS_AUTH_REQUIRED=true` and your auth env vars in `.env`
-2. Restart the server — migrations add `owner_id` columns, `users` table, OAuth columns, and RLS policies
-3. Existing data is backfilled to `AWARENESS_DEFAULT_OWNER`
-4. Pre-provision users with `mcp-awareness-user add`
+1. Set `AWARENESS_AUTH_REQUIRED=true` and your auth env vars in `.env`, and restart the server
+2. Add the users: `mcp-awareness-user add alice --email alice@example.com`
+3. Give one of them the existing entries. Without `--confirm`, this only says how many there are:
+   ```bash
+   docker compose exec mcp-awareness mcp-awareness-user claim alice --confirm
+   ```
+   Without Docker, run `mcp-awareness-user claim alice --confirm` with the server's settings.
+4. Set `AWARENESS_DEFAULT_OWNER=alice` and restart the server. Alice's briefing then shows the server's own alerts, and the server offers the custom prompts that were moved
 5. Make named keys or configure OAuth provider
+
+Things to know about `claim`:
+
+- **Do it at a quiet time.** Nobody can read or save anything meanwhile. 10,000 entries took about 15 seconds on a workstation.
+- **If both have a status or alert for the same thing,** the newer one stays, and the older one goes to the trash for 30 days.
+- **If both have a note with the same `logical_key`, or the same preference,** the old one isn't moved. The command lists those. To get an old one, Alice deletes hers or changes its source, and you run the command again.
+- **Two things always stay behind:** the server's own status and alerts, and the preference `auto_cleanup`, which lets the server delete expired entries. Alice can set that one herself.
+- **It only takes from `AWARENESS_DEFAULT_OWNER`,** and not if that's a user with an email, a password, an OAuth sign-in or an agent. It can't tell if someone uses an unnamed token for that ID.
+- **If you changed `AWARENESS_DEFAULT_OWNER` first,** name the earlier owner for this one command: `docker compose exec -e AWARENESS_DEFAULT_OWNER=awareness mcp-awareness mcp-awareness-user claim alice --confirm`. Without Docker, do the same if you run the command as another system user than the server.
+- **It needs the database role that owns the tables,** as the migrations do.
 
 ## How it works
 
