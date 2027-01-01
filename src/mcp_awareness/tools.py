@@ -1209,6 +1209,7 @@ async def add_context(
     tags: list[str],
     description: str,
     expires_days: int = 30,
+    learned_from: str = "conversation",
     language: str | None = None,
 ) -> str:
     """Record something happening now that will become stale — auto-expires
@@ -1217,7 +1218,8 @@ async def add_context(
     a natural shelf life: 'sdb replaced, RAID rebuilding', 'PR #45 merged',
     'Alice moving this week', 'construction on Ashland through April'.
     Quick test: still true in 30 days? -> remember instead. Happening now,
-    will become stale? -> add_context. Any agent on any platform can read this."""
+    will become stale? -> add_context. Any agent on any platform can read this.
+    Set learned_from to your platform."""
     if expires_days < 1:
         _error_response(
             "invalid_parameter",
@@ -1238,7 +1240,7 @@ async def add_context(
         tags=tags,
         created=now,
         expires=expires,
-        data={"description": description},
+        data={"description": description, "learned_from": learned_from},
         language=resolved_lang,
     )
     _srv.store.add(_srv._owner_id(), entry)
@@ -1252,11 +1254,13 @@ async def set_preference(
     key: str,
     value: str,
     scope: str = "global",
+    learned_from: str = "conversation",
 ) -> str:
     """Set a presentation preference. Portable across agent platforms.
     Use this for preferences like alert_verbosity='one_sentence_warnings'
     or check_frequency='first_turn_only'. These are portable —
     any agent on any platform reads the same preferences.
+    Set learned_from to your platform.
 
     Returns:
         JSON: {"status": "ok", "id": "<uuid>", "key": "<key>", "scope": "<scope>"}
@@ -1268,7 +1272,7 @@ async def set_preference(
         key=key,
         scope=scope,
         tags=[],
-        data={"key": key, "value": value, "scope": scope},
+        data={"key": key, "value": value, "scope": scope, "learned_from": learned_from},
     )
     _srv._generate_embedding(entry)
     return to_reply({"status": "ok", "id": entry.id, "key": key, "scope": scope})
@@ -1283,18 +1287,24 @@ async def delete_entry(
     tags: list[str] | None = None,
     confirm: bool = False,
 ) -> str:
-    """Soft-delete entries (moves to trash, recoverable for 30 days). Four modes:
-    - By entry_id: trash a single specific entry (no confirm needed).
-    - By tags: trash all entries matching ALL given tags (AND logic). confirm required.
-    - By source + entry_type: trash all entries of that type for the source.
-    - By source alone: trash ALL entries for that source.
+    """Soft-delete entries (moves to trash, recoverable for 30 days). Two modes:
+    - By entry_id: trash a single specific entry (no confirm needed). Takes no filters.
+    - By tags, source or both, and entry_type if given: trash all entries matching
+      ALL of them. Source alone trashes EVERYTHING from that source.
     For bulk deletes, set confirm=True. Without it, a dry-run count
     is returned so the user can verify before committing.
     Use when the user says 'forget that', 'delete the pattern about X',
     or 'remove everything about Y'. Entries auto-purge after 30 days.
     Returns JSON with status and count. If you receive an unstructured
     error, the failure is in the transport or platform layer, not in awareness."""
+    filters = {"source": source, "entry_type": entry_type, "tags": tags}
     if entry_id:
+        if given := [name for name, value in filters.items() if value]:
+            _error_response(
+                "invalid_parameter",
+                f"entry_id names one entry, so leave out: {', '.join(given)}. Nothing was deleted.",
+                retryable=False,
+            )
         from mcp_awareness.schema import EntryType
         from mcp_awareness.validation import SchemaInUseError
 
@@ -1325,29 +1335,38 @@ async def delete_entry(
                 "note": "If the entry was not found, no action was taken.",
             }
         )
+    # Skipping an empty one would delete more than was asked for.
+    blank = [n for n, v in {"entry_id": entry_id, **filters}.items() if v is not None and not v]
+    if blank:
+        _error_response(
+            "invalid_parameter",
+            f"Empty: {', '.join(blank)}. Give a value or leave it out. Nothing was deleted.",
+            retryable=False,
+        )
+    et = _parse_entry_type(entry_type)
     if tags:
+        shown = {"tags": tags, "source": source, "entry_type": entry_type}
         # NOTE: bulk-delete by tags does NOT check whether a schema is in use;
         # a schema referenced by live records can be soft-deleted here, unlike the
         # single-id path above. Tracked as a follow-up — see issue #288.
         if not confirm:
-            # Use AND logic to match soft_delete_by_tags behavior
-            all_entries = _srv.store.get_entries(_srv._owner_id(), tags=tags)
-            tag_set = set(tags)
-            matching = [e for e in all_entries if tag_set.issubset(set(e.tags))]
+            matching = _srv.store.get_entries(
+                _srv._owner_id(), entry_type=et, source=source, tags=tags
+            )
             return to_reply(
                 {
                     "status": "dry_run",
                     "would_trash": len(matching),
-                    "tags": tags,
+                    **shown,
                     "message": "Set confirm=True to move to trash. Show the user this count first.",
                 }
             )
-        count = _srv.store.soft_delete_by_tags(_srv._owner_id(), tags)
+        count = _srv.store.soft_delete_by_tags(_srv._owner_id(), tags, source, et)
         return to_reply(
             {
                 "status": "ok",
                 "trashed": count,
-                "tags": tags,
+                **shown,
                 "recoverable_days": 30,
             }
         )
@@ -1357,7 +1376,6 @@ async def delete_entry(
             "Provide entry_id, tags, or source",
             retryable=False,
         )
-    et = _parse_entry_type(entry_type)
     # NOTE: bulk-delete by source (± entry_type) does NOT check
     # whether a schema is in use; schemas referenced by live records can still be
     # soft-deleted here, unlike the single-id path above. Tracked by issue #288.
@@ -1394,6 +1412,12 @@ async def restore_entry(
     - By entry_id: restore a single specific entry.
     - By tags: restore all trashed entries matching ALL given tags (AND logic).
     Call get_deleted first to see what's in the trash."""
+    if entry_id is not None and tags:
+        _error_response(
+            "invalid_parameter",
+            "Give entry_id or tags, not both. Nothing was restored.",
+            retryable=False,
+        )
     if entry_id:
         restored = _srv.store.restore_by_id(_srv._owner_id(), entry_id)
         return to_reply(
@@ -2098,8 +2122,7 @@ async def get_related(
     Returns entries that this entry references via related_ids in its data,
     plus entries that reference this entry in their related_ids.
     Use this to explore connections between decisions, context, patterns,
-    and intentions. Convention: store related_ids as a list of entry IDs
-    in the data field when using remember or learn_pattern.
+    and intentions. No tool can add such a link yet, so most entries have none.
     mode: omit for full entries, 'list' for metadata only. Full entries come without
     their change history: get_knowledge(include_history='true') has it (for an
     intention or a record, also pass its entry_type)."""

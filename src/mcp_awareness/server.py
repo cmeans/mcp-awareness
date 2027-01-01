@@ -51,6 +51,7 @@ from mcp.types import (
     Icon,
     InputRequiredResult,
 )
+from mcp.types import Tool as MCPTool
 
 from . import __version__, caller
 from .caller import SERVER, acting_as
@@ -68,11 +69,13 @@ from .helpers import (  # noqa: F401 — re-exports for backward compat
     VALID_ALERT_LEVELS,
     VALID_ALERT_TYPES,
     VALID_URGENCY,
+    _error_response,
     _log_timing,
     _parse_entry_type,
     _timed,
     _validate_pagination,
     parse_min_similarity,
+    unknown_arguments,
 )
 from .postgres_store import PostgresStore
 from .schema import Entry, now_utc, to_iso
@@ -819,9 +822,30 @@ class _AwarenessMCP(MCPServer):
     they did with mcp 1.x. Tool and resource errors stay of the same type, so
     the SDK still logs them with their traceback; prompt errors become
     ``MCPError`` (see ``get_prompt``) and are logged here.
+
+    The SDK drops arguments a tool doesn't have, so a misspelled filter would go
+    unnoticed (#639). Here they're refused, and the tools' schemas say so.
     """
 
     tools_running = 0  # for in_progress.py: a tool can outlast its request
+
+    async def list_tools(self) -> list[MCPTool]:
+        tools = await super().list_tools()
+        for tool in tools:
+            tool.input_schema = {**tool.input_schema, "additionalProperties": False}
+        return tools
+
+    def _refuse_unknown_arguments(self, name: str, arguments: dict[str, Any]) -> None:
+        tool = self._tool_manager.get_tool(name)
+        if tool is None:  # MCPServer reports the unknown tool
+            return
+        known = set(tool.parameters.get("properties", {}))
+        if problem := unknown_arguments(arguments, known):
+            # The names only: a value can be private.
+            logger.warning("%s refused arguments it doesn't have: %r", name, problem.names)
+            _error_response(
+                "invalid_parameter", problem.message, retryable=False, valid=sorted(known)
+            )
 
     async def call_tool(
         self, name: str, arguments: dict[str, Any], context: Context[Any, Any] | None = None
@@ -829,6 +853,7 @@ class _AwarenessMCP(MCPServer):
         result = None
         self.tools_running += 1
         try:
+            self._refuse_unknown_arguments(name, arguments)
             result = await super().call_tool(name, arguments, context)
             return result
         except UnexpectedToolError as exc:

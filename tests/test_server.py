@@ -1378,6 +1378,191 @@ class TestDeleteEntryTool:
         body = _parse_tool_error(exc_info)
         assert body["error"]["code"] == "invalid_parameter"
 
+    @pytest.mark.anyio
+    async def test_filters_given_together_all_count(self) -> None:
+        """Tags used to win: source and entry_type were ignored (#639)."""
+        await server_mod.learn_pattern(source="nas", tags=["x"], description="nas pattern")
+        await server_mod.remember(source="nas", tags=["x"], description="nas note")
+        await server_mod.learn_pattern(source="ci", tags=["x"], description="ci pattern")
+        await server_mod.learn_pattern(source="nas", tags=["y"], description="other tag")
+
+        async def delete(**filters: Any) -> dict[str, Any]:
+            return json.loads(await server_mod.delete_entry(**filters))  # type: ignore[no-any-return]
+
+        both = {"tags": ["x"], "source": "nas"}
+        assert (await delete(**both))["would_trash"] == 2
+        assert (await delete(tags=["x"], entry_type="pattern"))["would_trash"] == 2
+        dry = await delete(**both, entry_type="pattern")
+        assert dry.pop("message")
+        assert dry == {
+            "status": "dry_run",
+            "would_trash": 1,
+            "tags": ["x"],
+            "source": "nas",
+            "entry_type": "pattern",
+        }
+
+        gone = await delete(**both, entry_type="pattern", confirm=True)
+        assert gone == {
+            "status": "ok",
+            "trashed": 1,
+            "tags": ["x"],
+            "source": "nas",
+            "entry_type": "pattern",
+            "recoverable_days": 30,
+        }
+        left = {e.data["description"] for e in _store().get_entries(TEST_OWNER)}
+        assert left == {"nas note", "ci pattern", "other tag"}
+        assert (await delete(**both, confirm=True))["trashed"] == 1
+        left = {e.data["description"] for e in _store().get_entries(TEST_OWNER)}
+        assert left == {"ci pattern", "other tag"}
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize(
+        "extra", [{"source": "ci"}, {"tags": ["y"]}, {"entry_type": "note"}], ids=str
+    )
+    async def test_an_id_with_filters_deletes_nothing(self, extra: dict[str, Any]) -> None:
+        made = json.loads(
+            await server_mod.learn_pattern(source="nas", tags=["x"], description="keep me")
+        )
+        with pytest.raises(ToolError) as exc_info:
+            await server_mod.delete_entry(entry_id=made["id"], confirm=True, **extra)
+        error = _parse_tool_error(exc_info)["error"]
+        assert error["code"] == "invalid_parameter"
+        assert next(iter(extra)) in error["message"]
+        assert len(_store().get_entries(TEST_OWNER)) == 1
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize("confirm", [False, True])
+    @pytest.mark.parametrize(
+        "filters",
+        [
+            {"entry_id": "", "source": "nas"},
+            {"tags": [], "source": "nas"},
+            {"tags": ["x"], "source": ""},
+            {"source": "nas", "entry_type": ""},
+        ],
+        ids=str,
+    )
+    async def test_an_empty_filter_deletes_nothing(
+        self, filters: dict[str, Any], confirm: bool
+    ) -> None:
+        await server_mod.learn_pattern(source="nas", tags=["x"], description="keep me")
+        with pytest.raises(ToolError) as exc_info:
+            await server_mod.delete_entry(**filters, confirm=confirm)
+        empty = next(name for name, value in filters.items() if not value)
+        assert f"Empty: {empty}." in _parse_tool_error(exc_info)["error"]["message"]
+        assert len(_store().get_entries(TEST_OWNER)) == 1
+
+    @pytest.mark.anyio
+    async def test_an_id_with_empty_filters_still_works(self) -> None:
+        """Some clients fill in every argument."""
+        made = json.loads(
+            await server_mod.learn_pattern(source="nas", tags=["x"], description="delete me")
+        )
+        await server_mod.delete_entry(entry_id=made["id"], source="", entry_type="", tags=[])
+        assert _store().get_entries(TEST_OWNER) == []
+
+    @pytest.mark.anyio
+    async def test_a_type_alone_deletes_nothing(self) -> None:
+        await server_mod.learn_pattern(source="nas", tags=["x"], description="keep me")
+        with pytest.raises(ToolError):
+            await server_mod.delete_entry(entry_type="pattern", confirm=True)
+        assert len(_store().get_entries(TEST_OWNER)) == 1
+
+
+class TestLearnedFrom:
+    """Agents are told to always set it; two tools used to drop it (#639)."""
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize(
+        ("tool", "said"),
+        [
+            ("add_context", {"source": "ci", "tags": ["x"], "description": "build is red"}),
+            ("set_preference", {"key": "verbosity", "value": "short"}),
+        ],
+    )
+    async def test_saved_and_found(self, tool: str, said: dict[str, Any]) -> None:
+        async def found(platform: str) -> int:
+            reply = json.loads(await server_mod.get_knowledge(learned_from=platform))
+            return len(reply["entries"])
+
+        await server_mod.mcp.call_tool(tool, said)
+        assert await found("conversation") == 1
+        await server_mod.mcp.call_tool(tool, {**said, "learned_from": "claude-code"})
+        assert await found("claude-code") == 1
+
+
+class TestUnknownArguments:
+    """A tool refuses arguments it doesn't have, instead of ignoring them (#639)."""
+
+    @pytest.mark.anyio
+    async def test_refused_with_the_names(self) -> None:
+        with pytest.raises(ToolError) as exc_info:
+            await server_mod.mcp.call_tool("get_knowledge", {"logical_key": "k", "limit": 1})
+        error = _parse_tool_error(exc_info)["error"]
+        assert error["code"] == "invalid_parameter"
+        assert error["retryable"] is False
+        assert "logical_key" in error["message"]
+        assert "limit" in error["valid"] and "logical_key" not in error["valid"]
+
+    @pytest.mark.anyio
+    async def test_a_misspelled_filter_deletes_nothing(self) -> None:
+        await server_mod.remember(source="nas", tags=["x"], description="a note")
+        await server_mod.learn_pattern(source="nas", tags=["x"], description="a pattern")
+        with pytest.raises(ToolError):
+            await server_mod.mcp.call_tool(
+                "delete_entry", {"source": "nas", "type": "note", "confirm": True}
+            )
+        assert len(_store().get_entries(TEST_OWNER)) == 2
+
+    @pytest.mark.anyio
+    async def test_a_tool_without_arguments_says_so(self) -> None:
+        with pytest.raises(ToolError) as exc_info:
+            await server_mod.mcp.call_tool("get_briefing", {"x": 1})
+        assert _parse_tool_error(exc_info)["error"]["valid"] == []
+
+    @pytest.mark.anyio
+    async def test_an_unknown_tool_is_still_reported_as_such(self) -> None:
+        with pytest.raises(Exception, match="no_such_tool"):
+            await server_mod.mcp.call_tool("no_such_tool", {"x": 1})
+
+    @pytest.mark.anyio
+    async def test_the_log_has_the_name_but_not_the_value(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        name = "odd\nname" + "n" * 500
+        with caplog.at_level("WARNING"), pytest.raises(ToolError) as exc_info:
+            await server_mod.mcp.call_tool("get_briefing", {name: "my secret"})
+        (line,) = [r.getMessage() for r in caplog.records if "get_briefing" in r.getMessage()]
+        assert "odd" in line and "\n" not in line and len(line) < 400
+        assert "my secret" not in line + str(exc_info.value)
+        assert len(str(exc_info.value)) < 600
+
+    @pytest.mark.anyio
+    async def test_every_tool_tells_clients(self) -> None:
+        tools = await server_mod.mcp.list_tools()
+        assert len(tools) > 30
+        assert [
+            t.name for t in tools if t.input_schema.get("additionalProperties") is not False
+        ] == []
+
+    @pytest.mark.anyio
+    async def test_an_argument_with_another_name_inside_still_works(self) -> None:
+        """register_schema's ``schema`` has another name in the SDK's own model."""
+        result = await server_mod.mcp.call_tool(
+            "register_schema",
+            {
+                "source": "t",
+                "tags": [],
+                "description": "d",
+                "family": "schema:unknown-arguments",
+                "version": "1.0.0",
+                "schema": {"type": "object"},
+            },
+        )
+        assert '"status":"ok"' in result.content[0].text.replace(" ", "")
+
 
 class TestRestoreEntryTool:
     @pytest.mark.anyio
@@ -1393,6 +1578,18 @@ class TestRestoreEntryTool:
         assert data["status"] == "ok"
         assert data["restored"] == 1
         assert len(_store().get_patterns(TEST_OWNER)) == 1
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize("blank", [False, True])
+    async def test_an_id_with_tags_restores_nothing(self, blank: bool) -> None:
+        made = json.loads(
+            await server_mod.learn_pattern(source="nas", tags=["x"], description="in the trash")
+        )
+        await server_mod.delete_entry(entry_id=made["id"])
+        with pytest.raises(ToolError) as exc_info:
+            await server_mod.restore_entry(entry_id="" if blank else made["id"], tags=["x"])
+        assert "not both" in _parse_tool_error(exc_info)["error"]["message"]
+        assert len(_store().get_deleted(TEST_OWNER)) == 1
 
     @pytest.mark.anyio
     async def test_restore_not_found(self) -> None:

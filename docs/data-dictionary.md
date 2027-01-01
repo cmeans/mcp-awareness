@@ -167,6 +167,7 @@ Written by agents via `add_context`. Always has an `expires` timestamp (default:
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `description` | string | Yes | Human-readable description of the context. |
+| `learned_from` | string | No | Platform that recorded this, as the writer reports it. Default: `"conversation"`. Missing in entries saved by v0.22.1 and earlier. |
 
 ### `preference` — User preferences
 
@@ -179,6 +180,7 @@ Written by agents via `set_preference`. Keyed by `key` + `scope` (upserted). Por
 | `key` | string | Yes | Preference name (e.g., `"alert_verbosity"`, `"check_frequency"`). |
 | `value` | string | Yes | Preference value (e.g., `"one_sentence_warnings"`, `"first_turn_only"`). |
 | `scope` | string | Yes | Scope of the preference. Default: `"global"`. |
+| `learned_from` | string | No | Platform that recorded this, as the writer reports it. Default: `"conversation"`. Missing in entries saved by v0.22.1 and earlier. |
 
 ### `schema` — JSON Schema definitions
 
@@ -512,7 +514,7 @@ Entries can cross-reference each other via an optional `related_ids` field in th
 }
 ```
 
-This is a convention, not a schema constraint — no migration needed. The `get_related` tool traverses relationships bidirectionally:
+No tool sets this field yet: entries have it only if it was written to the database directly. The `get_related` tool traverses relationships bidirectionally:
 - **Forward**: entries this entry references (IDs in `related_ids`)
 - **Reverse**: entries that reference this entry (via `data->'related_ids' @> '["entry-id"]'::jsonb`)
 

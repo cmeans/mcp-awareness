@@ -231,8 +231,17 @@ class Store(Protocol):
         """Soft-delete a single entry. Returns True if an entry was trashed."""
         ...
 
-    def soft_delete_by_tags(self, owner_id: str, tags: list[str]) -> int:
-        """Soft-delete all entries matching ALL given tags. Returns count trashed."""
+    def soft_delete_by_tags(
+        self,
+        owner_id: str,
+        tags: list[str],
+        source: str | None = None,
+        entry_type: EntryType | None = None,
+    ) -> int:
+        """Soft-delete all entries matching ALL given tags, and the source and type if given.
+
+        Returns count trashed.
+        """
         ...
 
     def soft_delete_by_source(

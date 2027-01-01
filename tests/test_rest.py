@@ -116,7 +116,7 @@ async def test_every_call(api: httpx2.AsyncClient, store: PostgresStore) -> None
         entry = store.get_entry_by_id(TEST_OWNER, reply.json()["id"])
         assert entry is not None and entry.type == kind
         assert entry.created_by == {"id": "backup-job", "basis": "key"}
-        if kind in ("note", "intention"):
+        if kind in ("note", "context", "intention"):
             assert entry.data["learned_from"] == "rest-api"
 
     listed = (await api.get("/api/v1/alerts", params={"source": "nas", "limit": 5})).json()
