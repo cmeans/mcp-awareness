@@ -156,9 +156,9 @@ class Entry:
         Type-aware: uses message for alerts and reason for suppressions as the
         description, and adds the short fields that say what an entry is:
         goal+state for intentions, key+value+scope for preferences,
-        metric (when set)+suppress_level+expires for suppressions,
-        schema_ref+schema_version for records. Also logical_key, and who
-        created and last changed the entry, when known.
+        metric (when set)+suppress_level for suppressions,
+        schema_ref+schema_version for records. Also expires, if the entry does,
+        logical_key, and who created and last changed the entry, when known.
         """
         entry_type = self.type.value if isinstance(self.type, EntryType) else self.type
         # Type-aware description extraction
@@ -177,7 +177,7 @@ class Entry:
             "updated": to_iso(self.updated) if self.updated else None,
         }
         # Short type-specific fields: goal/state, key/value/scope,
-        # metric/suppress_level/expires, schema_ref/schema_version
+        # metric/suppress_level, schema_ref/schema_version
         if entry_type == "intention":
             d["goal"] = self.data.get("goal", "")
             d["state"] = self.data.get("state", "pending")
@@ -190,10 +190,11 @@ class Entry:
             if self.data.get("metric") is not None:
                 d["metric"] = self.data["metric"]
             d["suppress_level"] = self.data.get("suppress_level")
-            d["expires"] = to_iso(self.expires) if self.expires else None
         elif entry_type == "record":
             d["schema_ref"] = self.data.get("schema_ref")
             d["schema_version"] = self.data.get("schema_version")
+        if self.expires or entry_type == "suppression":
+            d["expires"] = to_iso(self.expires) if self.expires else None
         if self.logical_key is not None:
             d["logical_key"] = self.logical_key
         self._add_writers(d)

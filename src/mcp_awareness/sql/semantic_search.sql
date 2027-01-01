@@ -19,7 +19,7 @@
    Each branch keeps its branch_limit best rows: at least 50, and at least the
    caller's limit, so a page can fill from one branch alone (#428).
    {{where}} — conditional WHERE clauses (e.owner_id, e.deleted IS NULL,
-               optionally AND e.type/source/tags/updated/id filters)
+               optionally AND e.type/source/tags/updated/id/expires filters)
    Params (positional):
      1: query_vector (vector_hits distance; NULL = words only, no vector branch)
      2: model        (embedding model name)
