@@ -41,8 +41,8 @@ The most useful fields you can add:
 | `expires_days` | context | How many days to keep it |
 | `ttl_sec` | status | Report again within this many seconds, or the system shows as out of date. 120 unless you set it |
 | `details`, `diagnostics`, `metric` | alerts | More about the problem, and what it's about, like `cpu_pct` |
-| `source`, `since`, `limit`, `offset`, `mode` | `GET /alerts` | Which alerts to list, and how many. `mode=list` is shorter |
-| `state`, `source`, `tags`, `limit`, `mode` | `GET /reminders` | Which reminders to list, and how many. `state` is `pending`, `fired` (due), `active`, `completed`, `snoozed` or `cancelled`; without it, you get all of them, finished ones too. `tags` is a list: `tags=["home"]` |
+| `source`, `since`, `limit`, `offset`, `mode` | `GET /alerts` | Which alerts to list, and how many: 100 at once unless you set `limit`, and never more than 200. If `has_more` is true in the reply, there are more: ask again with an `offset` that is the reply's `offset` plus its `limit`. `mode=list` is shorter |
+| `state`, `source`, `tags`, `limit`, `offset`, `mode` | `GET /reminders` | Which reminders to list, and how many, as for alerts. `state` is `pending`, `fired` (due), `active`, `completed`, `snoozed` or `cancelled`; without it, you get all of them, finished ones too. `tags` is a list: `tags=["home"]` |
 
 In an alert, `level` is `warning` or `critical`, and `alert_type` is `threshold`, `structural` or `baseline`.
 
