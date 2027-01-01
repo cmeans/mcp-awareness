@@ -323,7 +323,7 @@ The server exposes 32 MCP tools. Clients that support MCP resources also get 6 r
 | `get_actions` | Action history — what was done because of an entry. |
 | `get_unread` | Entries with zero reads. Cleanup candidates or missed knowledge. |
 | `get_activity` | Combined read + action feed, chronological. |
-| `get_related` | Bidirectional entry relationships — entries referenced via `related_ids` and entries that reference the given entry. |
+| `get_related` | The entries linked to one entry, in both directions. Links are set with `related_ids` when saving or updating an entry. |
 | `search` | Hybrid search — finds entries by meaning (vector) and by exact terms (FTS), fused via Reciprocal Rank Fusion. Combines with tag/source/type/date filters. Marks results below a relevance cutoff (except those with every word of the query), set per search (`min_similarity`) or for the server. The vector branch needs an embedding provider; without one, results match by words only and the reply says so (`degraded`). |
 | `semantic_search` | Deprecated alias for `search`. Will be removed in a future release. |
 
@@ -397,7 +397,7 @@ If you believe you've found a security issue in `mcp-awareness`, please do **not
 - Soft delete with 30-day trash, dry-run confirmation for bulk operations
 - Delete and restore by tags with AND logic
 - Pagination (`limit`/`offset`) on all list queries
-- Entry relationships via `related_ids` convention + `get_related` bidirectional traversal
+- Links between entries: set with `related_ids`, found in both directions with `get_related`
 - **Schema + record entry types** — typed data contracts via JSON Schema Draft 2020-12 (`register_schema`), with records (`create_record`) that validate on write and re-validate on update. Schemas are immutable; family + version form the `logical_key`. Per-owner storage with a shared `_system` namespace for built-in shapes. Schema deletion blocked while live records reference a version
 
 ### Hybrid search

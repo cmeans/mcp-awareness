@@ -174,6 +174,16 @@ class Store(Protocol):
         """Get multiple active entries by ID in a single query."""
         ...
 
+    def get_entry_by_logical_key(
+        self, owner_id: str, source: str, logical_key: str
+    ) -> Entry | None:
+        """Get the active entry with this source and logical_key."""
+        ...
+
+    def find_missing_ids(self, owner_id: str, entry_ids: list[str]) -> list[str]:
+        """Return the IDs that are no entry of this owner. One in the trash is an entry."""
+        ...
+
     def update_entry(
         self,
         owner_id: str,

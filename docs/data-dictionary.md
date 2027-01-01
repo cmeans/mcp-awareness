@@ -112,6 +112,7 @@ Written by agents via `learn_pattern`. Use ONLY for knowledge with conditions an
 | `conditions` | object | No | Which alerts this pattern covers, and when. Alert fields: any of `source`, `alert_type`, `alert_id` and `metric`; each one named must equal the alert's. The collator only checks a pattern against alerts from the pattern's own `source`, or from every source if that is `""`. Time (UTC): `{"day_of_week": "friday"}`, `{"hour_range": [2, 6]}`. All must hold; other keys, and null or blank alert fields, are ignored. An `hour_range` that isn't two hours from 0 to 24 never holds. Default: `{}`. |
 | `effect` | string | No | What this pattern implies for alerting (e.g., `"suppress qbittorrent_stopped"`). When `conditions` names neither `alert_id` nor `metric`, its words must match the alert too: the alert must share two of them (not counting filler words, numbers and times), or one of an effect of one or two words. Default: `""`. |
 | `learned_from` | string | No | Platform that recorded this, as the writer reports it (e.g., `"claude-code"`, `"claude-ai"`). Default: `"conversation"`. |
+| `related_ids` | array | No | IDs of entries this one is linked to. See [Entry relationships](#entry-relationships-related_ids). |
 
 ### `note` — General-purpose knowledge
 
@@ -125,6 +126,7 @@ Written by agents via `remember`. Permanent unless explicitly deleted. The defau
 | `content` | string | No | Optional payload — the actual data. Can be plain text, JSON, markdown, etc. |
 | `content_type` | string | No | MIME type of the content (e.g., `"text/plain"`, `"application/json"`, `"text/markdown"`). Default: `"text/plain"`. |
 | `learned_from` | string | No | Platform that recorded this, as the writer reports it. Default: `"conversation"`. |
+| `related_ids` | array | No | IDs of entries this one is linked to. See [Entry relationships](#entry-relationships-related_ids). |
 | `changelog` | array | No | Change history. Populated automatically by `update_entry`. Each element: `{"updated": "<timestamp>", "changed": {"<field>": "<old_value>"}}`. |
 
 ### `intention` — Goals with conditions
@@ -143,6 +145,7 @@ Written by agents via `remind`. Intentions have a lifecycle: they start `pending
 | `recurrence` | string | No | Reserved for future use. Currently only one-shot (`null`) is supported. |
 | `state_reason` | string | No | Explanation for the current state (e.g., "completed at Mariano's", "not today"). |
 | `learned_from` | string | No | Platform that created this, as the writer reports it. Default: `"conversation"`. |
+| `related_ids` | array | No | IDs of entries this one is linked to. See [Entry relationships](#entry-relationships-related_ids). |
 | `changelog` | array | No | State transition history. Each element: `{"updated": "<timestamp>", "changed": {"state": "<old_state>"}}`. |
 
 ### `suppression` — Alert suppressions
@@ -168,6 +171,7 @@ Written by agents via `add_context`. Always has an `expires` timestamp (default:
 |-------|------|----------|-------------|
 | `description` | string | Yes | Human-readable description of the context. |
 | `learned_from` | string | No | Platform that recorded this, as the writer reports it. Default: `"conversation"`. Missing in entries saved by v0.22.1 and earlier. |
+| `related_ids` | array | No | IDs of entries this one is linked to. See [Entry relationships](#entry-relationships-related_ids). |
 
 ### `preference` — User preferences
 
@@ -181,6 +185,7 @@ Written by agents via `set_preference`. Keyed by `key` + `scope` (upserted). Por
 | `value` | string | Yes | Preference value (e.g., `"one_sentence_warnings"`, `"first_turn_only"`). |
 | `scope` | string | Yes | Scope of the preference. Default: `"global"`. |
 | `learned_from` | string | No | Platform that recorded this, as the writer reports it. Default: `"conversation"`. Missing in entries saved by v0.22.1 and earlier. |
+| `related_ids` | array | No | IDs of entries this one is linked to, set with `update_entry`. See [Entry relationships](#entry-relationships-related_ids). |
 
 ### `schema` — JSON Schema definitions
 
@@ -209,6 +214,7 @@ Written by agents via `create_record`. Content in `data.content`; pinned schema 
 | `content` | any | Yes | Validated payload — any JSON value (object, array, string, number, boolean, null). Must conform to the pinned schema. |
 | `description` | string | No | Human-readable description of what this record represents. |
 | `learned_from` | string | No | Platform that created the record, as the writer reports it (e.g., `"claude-code"`, edge provider name). Default: `"conversation"`. |
+| `related_ids` | array | No | IDs of entries this one is linked to. See [Entry relationships](#entry-relationships-related_ids). |
 
 ## Lifecycle
 
@@ -216,7 +222,7 @@ Written by agents via `create_record`. Content in `data.content`; pinned schema 
 - **Soft delete:** `delete_entry` sets the `deleted` timestamp. Entry remains in the database for 30 days, recoverable via `restore_entry`. Bulk deletes require `confirm=True` (dry-run by default).
 - **Auto-purge:** Expired entries (`expires < now`) and old soft-deleted entries are cleaned up by `_cleanup_expired`, which runs on a background thread triggered by write operations, debounced to at most every 10 seconds. Cleanup never blocks the request. **Note:** auto-purge performs a hard `DELETE`. Expired entries bypass the trash entirely.
 - **Staleness:** Status entries with `ttl_sec` are marked stale in the briefing if no update arrives within the TTL window. The entry itself is not deleted.
-- **In-place updates:** `update_entry` changes `description`, `tags`, `source`, `content`, `content_type` and `language` on `note`, `pattern`, `context`, `preference`, `intention` and `record` entries. Record content is re-validated against the pinned schema. `content` is refused on `preference` and `intention` entries: a preference's `value` is changed with `set_preference`, and an intention's `goal` can't be changed (`update_intention` changes its `state`). `status`, `alert`, `suppression` and `schema` entries can't be updated this way: status and alerts are replaced by reporting them again, and a schema changes only by registering a new version.
+- **In-place updates:** `update_entry` changes `description`, `tags`, `source`, `content`, `content_type`, `language` and `related_ids` on `note`, `pattern`, `context`, `preference`, `intention` and `record` entries. Record content is re-validated against the pinned schema. `content` is refused on `preference` and `intention` entries: a preference's `value` is changed with `set_preference`, and an intention's `goal` can't be changed (`update_intention` changes its `state`). `status`, `alert`, `suppression` and `schema` entries can't be updated this way: status and alerts are replaced by reporting them again, and a schema changes only by registering a new version.
 - **Change tracking:** `update_entry` appends previous field values to the `changelog` array in `data`. Use `get_knowledge(include_history="true")` to see changes (for intentions and records, also pass `entry_type`), or `include_history="only"` to find entries that have been modified.
 - **Hard deletes:** The API only performs soft deletes. Manual SQL `DELETE` statements bypass the trash — that data is gone permanently. Back up regularly.
 - **Read/action cleanup:** The `reads` and `actions` tables use `ON DELETE CASCADE` on `entry_id`. This means read and action records are automatically removed when an entry is **hard deleted** (auto-purge or manual SQL). Soft delete (`delete_entry`) does **not** cascade — reads and actions persist for trashed entries until the 30-day purge.
@@ -505,7 +511,7 @@ Short-lived redirect table used during rolling deploys and cross-node session re
 
 ### Entry relationships (`related_ids`)
 
-Entries can cross-reference each other via an optional `related_ids` field in the `data` JSONB column:
+An entry can be linked to others. Their IDs are in `related_ids`, in its `data`:
 
 ```json
 {
@@ -514,9 +520,9 @@ Entries can cross-reference each other via an optional `related_ids` field in th
 }
 ```
 
-No tool sets this field yet: entries have it only if it was written to the database directly. The `get_related` tool traverses relationships bidirectionally:
-- **Forward**: entries this entry references (IDs in `related_ids`)
-- **Reverse**: entries that reference this entry (via `data->'related_ids' @> '["entry-id"]'::jsonb`)
+- **Setting links:** `remember`, `learn_pattern`, `add_context`, `remind` and `create_record` take `related_ids` when saving. `update_entry` replaces the whole list, and `[]` removes it. Saving again over a `logical_key` without `related_ids` keeps the links. Earlier links stay in the `changelog`.
+- **Limits:** every ID has to be one of the owner's entries (one in the trash counts), or nothing is saved. At most 50 links per entry.
+- **Finding them:** `get_related` returns the entries this one names, and those that name it (`data->'related_ids' @> '["entry-id"]'::jsonb`). It leaves out entries in the trash, and links work again once the entry is restored. An ID whose entry was purged stays in the list and finds nothing, and the list can still be saved again.
 
 Use cases: decision → context, intention → action, note → note ("see also").
 

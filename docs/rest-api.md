@@ -34,6 +34,7 @@ The most useful fields you can add:
 | `deliver_at` | reminders | When to bring it up, like `2027-01-15T09:00:00-06:00`. **Without it, it's a to-do that never comes up by itself** |
 | `urgency` | reminders | `low`, `normal` or `high` |
 | `constraints` | reminders | Anything to keep in mind, like "under $50" |
+| `related_ids` | notes, context, reminders | A list of the IDs of entries this one is linked to. Every save answers with the new entry's `id` |
 | `content` | notes | The full text, or any JSON. `description` is then its summary |
 | `logical_key` | notes | A name for the note. Sending the same `source` and `logical_key` again replaces it instead of adding another |
 | `expires_days` | context | How many days to keep it |

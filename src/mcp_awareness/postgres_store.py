@@ -101,6 +101,13 @@ def _reply_size(row: dict[str, Any]) -> dict[str, int]:
     return {} if size is None else {"reply_characters": size}
 
 
+def _differs(field: str, new: Any, old: Any) -> bool:
+    """Whether a data field changes. No links and an empty list of them are the same."""
+    if field == "related_ids":
+        return bool((new or []) != (old or []))
+    return bool(new != old)
+
+
 class PostgresStore:
     def __init__(
         self,
@@ -702,6 +709,26 @@ class PostgresStore:
             owner_id, psql.SQL("id IN ({})").format(placeholders), tuple(entry_ids)
         )
 
+    def get_entry_by_logical_key(
+        self, owner_id: str, source: str, logical_key: str
+    ) -> Entry | None:
+        """Get the active entry with this source and logical_key."""
+        found = self._query_entries(
+            owner_id,
+            psql.SQL("source = %s AND logical_key = %s"),
+            (source, logical_key),
+            limit=1,
+        )
+        return found[0] if found else None
+
+    def find_missing_ids(self, owner_id: str, entry_ids: list[str]) -> list[str]:
+        """Return the IDs that are no entry of this owner. One in the trash is an entry."""
+        with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+            self._set_rls_context(cur, owner_id)
+            cur.execute(_load_sql("find_existing_ids"), (owner_id, entry_ids))
+            found = {row["id"] for row in cur.fetchall()}
+        return [entry_id for entry_id in entry_ids if entry_id not in found]
+
     def _lock_entry(
         self, cur: psycopg.Cursor[dict[str, Any]], owner_id: str, entry_id: str
     ) -> Entry | None:
@@ -746,8 +773,8 @@ class PostgresStore:
                 if field in updates and updates[field] != getattr(entry, field):
                     changed[field] = getattr(entry, field)
                     setattr(entry, field, updates[field])
-            for field in ("description", "content", "content_type"):
-                if field in updates and updates[field] != entry.data.get(field):
+            for field in ("description", "content", "content_type", "related_ids"):
+                if field in updates and _differs(field, updates[field], entry.data.get(field)):
                     # Log the old value even when the field was absent (None), so a
                     # first-time value is still a change: it's written and logged.
                     changed[field] = entry.data.get(field)
@@ -850,7 +877,7 @@ class PostgresStore:
             # Data fields an upsert replaces. A record also carries the schema
             # its content was validated against: the version may change (the
             # caller validated against the new one), the family may not.
-            fields: tuple[str, ...] = ("description", "content", "content_type")
+            fields: tuple[str, ...] = ("description", "content", "content_type", "related_ids")
             if entry.type == EntryType.RECORD:
                 if entry.data.get("schema_ref") != old.data.get("schema_ref"):
                     raise SchemaRefMismatchError(
@@ -865,7 +892,7 @@ class PostgresStore:
             for field in fields:
                 new_val = entry.data.get(field)
                 old_val = old.data.get(field)
-                if new_val is not None and new_val != old_val:
+                if new_val is not None and _differs(field, new_val, old_val):
                     updates[field] = new_val
 
             if not updates:

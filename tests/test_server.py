@@ -5753,161 +5753,216 @@ class TestGetKnowledgeHint:
 
 
 class TestGetRelated:
-    @pytest.mark.anyio
-    async def test_forward_references(self) -> None:
-        """get_related returns entries referenced in related_ids."""
-        s = _store()
-        from mcp_awareness.schema import Entry, EntryType, make_id, now_utc
+    """Links are saved and found with the tools only, as an agent does it (#644)."""
 
-        now = now_utc()
-        target = Entry(
-            id=make_id(),
-            type=EntryType.NOTE,
-            source="test",
-            tags=[],
-            created=now,
-            expires=None,
-            data={"description": "target entry"},
+    TAGS: ClassVar[dict[str, Any]] = {"source": "test", "tags": ["x"]}
+
+    async def _note(self, description: str = "a note", **more: Any) -> str:
+        reply = await server_mod.remember(**self.TAGS, description=description, **more)
+        return str(json.loads(reply)["id"])
+
+    async def _record(self, content: Any = None, **more: Any) -> str:
+        if _store().find_schema(TEST_OWNER, "s:1") is None:
+            await server_mod.register_schema(
+                source="test", tags=[], description="s", family="s", version="1", schema={}
+            )
+        reply = await server_mod.create_record(
+            **self.TAGS,
+            description="a record",
+            logical_key="r",
+            schema_ref="s",
+            schema_version="1",
+            content=content,
+            **more,
         )
-        referrer = Entry(
-            id=make_id(),
-            type=EntryType.NOTE,
-            source="test",
-            tags=[],
-            created=now,
-            expires=None,
-            data={"description": "links to target", "related_ids": [target.id]},
-        )
-        s.add(TEST_OWNER, target)
-        s.add(TEST_OWNER, referrer)
+        return str(json.loads(reply)["id"])
 
-        result = json.loads(await server_mod.get_related(entry_id=referrer.id))
-        assert len(result) == 1
-        assert result[0]["id"] == target.id
+    async def _related(self, entry_id: str) -> list[str]:
+        full = json.loads(await server_mod.get_related(entry_id=entry_id))
+        listed = json.loads(await server_mod.get_related(entry_id=entry_id, mode="list"))
+        assert [e["id"] for e in full] == [e["id"] for e in listed]
+        assert not any("data" in e for e in listed)
+        return sorted(e["id"] for e in full)
 
-    @pytest.mark.anyio
-    async def test_reverse_references(self) -> None:
-        """get_related returns entries that reference the given entry."""
-        s = _store()
-        from mcp_awareness.schema import Entry, EntryType, make_id, now_utc
-
-        now = now_utc()
-        target = Entry(
-            id=make_id(),
-            type=EntryType.NOTE,
-            source="test",
-            tags=[],
-            created=now,
-            expires=None,
-            data={"description": "target entry"},
-        )
-        referrer = Entry(
-            id=make_id(),
-            type=EntryType.NOTE,
-            source="test",
-            tags=[],
-            created=now,
-            expires=None,
-            data={"description": "links to target", "related_ids": [target.id]},
-        )
-        s.add(TEST_OWNER, target)
-        s.add(TEST_OWNER, referrer)
-
-        result = json.loads(await server_mod.get_related(entry_id=target.id))
-        assert len(result) == 1
-        assert result[0]["id"] == referrer.id
+    def _history(self, entry_id: str) -> list[Any]:
+        entry = _store().get_entry_by_id(TEST_OWNER, entry_id)
+        assert entry is not None
+        return [change["changed"] for change in entry.data.get("changelog", [])]
 
     @pytest.mark.anyio
-    async def test_bidirectional_deduplicates(self) -> None:
-        """Entries appearing in both forward and reverse are not duplicated."""
-        s = _store()
-        from mcp_awareness.schema import Entry, EntryType, make_id, now_utc
+    @pytest.mark.parametrize(
+        ("tool", "said"),
+        [
+            ("remember", {"description": "a note"}),
+            ("remember", {"description": "a living note", "logical_key": "k"}),
+            ("learn_pattern", {"description": "when x, expect y"}),
+            ("add_context", {"description": "happening now"}),
+            ("remind", {"goal": "do it"}),
+            ("create_record", {"description": "r", "logical_key": "r", "content": {}}),
+        ],
+    )
+    async def test_every_save_tool_links_both_ways(self, tool: str, said: dict[str, Any]) -> None:
+        if tool == "create_record":
+            await server_mod.register_schema(
+                source="test", tags=[], description="s", family="s", version="1", schema={}
+            )
+            said = {**said, "schema_ref": "s", "schema_version": "1"}
+        first, second = await self._note("first"), await self._note("second")
+        result = await server_mod.mcp.call_tool(
+            tool, {**self.TAGS, **said, "related_ids": [first, second, first]}
+        )
+        saved = json.loads(result.content[0].text)["id"]
+        assert await self._related(saved) == sorted([first, second])
+        assert await self._related(first) == [saved]
 
-        now = now_utc()
-        a = Entry(
+    @pytest.mark.anyio
+    async def test_linked_to_each_other_comes_once(self) -> None:
+        a = await self._note()
+        b = await self._note(related_ids=[a])
+        await server_mod.update_entry(entry_id=a, related_ids=[b])
+        assert await self._related(a) == [b]
+
+    @pytest.mark.anyio
+    async def test_update_replaces_and_removes_links(self) -> None:
+        a, b = await self._note("a"), await self._note("b")
+        entry = await self._note("c", related_ids=[a])
+        await server_mod.update_entry(entry_id=entry, related_ids=[b])
+        assert await self._related(entry) == [b]
+        await server_mod.update_entry(entry_id=entry, description="new words")
+        assert await self._related(entry) == [b]
+        await server_mod.update_entry(entry_id=entry, related_ids=[])
+        assert await self._related(entry) == []
+        assert self._history(entry) == [
+            {"related_ids": [a]},
+            {"description": "c"},
+            {"related_ids": [b]},
+        ]
+
+    @pytest.mark.anyio
+    async def test_saving_again_keeps_links_unless_told(self) -> None:
+        a, b = await self._note("a"), await self._note("b")
+        entry = await self._note("v1", logical_key="k", related_ids=[a])
+        assert await self._note("v2", logical_key="k") == entry
+        assert await self._related(entry) == [a]
+        await self._note("v2", logical_key="k", related_ids=[b])
+        assert await self._related(entry) == [b]
+        await self._note("v2", logical_key="k", related_ids=[])
+        assert await self._related(entry) == []
+        assert self._history(entry)[1:] == [{"related_ids": [a]}, {"related_ids": [b]}]
+
+    @pytest.mark.anyio
+    async def test_an_entry_in_the_trash_is_skipped_until_restored(self) -> None:
+        a, b = await self._note("a"), await self._note("b")
+        entry = await self._note("c", related_ids=[a])
+        await server_mod.delete_entry(entry_id=a)
+        assert await self._related(entry) == []
+        # Giving the whole list again mustn't fail or drop the link.
+        await server_mod.update_entry(entry_id=entry, related_ids=[a, b])
+        assert await self._related(entry) == [b]
+        await server_mod.restore_entry(entry_id=a)
+        assert await self._related(entry) == sorted([a, b])
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize("change", [False, True])
+    async def test_an_unknown_id_is_refused(self, change: bool) -> None:
+        a = await self._note("a")
+        theirs = Entry(
             id=make_id(),
             type=EntryType.NOTE,
             source="test",
             tags=[],
-            created=now,
+            created=now_utc(),
             expires=None,
-            data={"description": "entry A"},
+            data={"description": "another owner's"},
         )
-        b = Entry(
-            id=make_id(),
-            type=EntryType.NOTE,
-            source="test",
-            tags=[],
-            created=now,
-            expires=None,
-            data={"description": "entry B", "related_ids": [a.id]},
+        _store().add("someone-else", theirs)
+        links = [a, "design:edge", theirs.id, "x" * 101]
+        with pytest.raises(ToolError) as exc_info:
+            if change:
+                await server_mod.update_entry(entry_id=a, description="b", related_ids=links[1:])
+            else:
+                await self._note("b", related_ids=links)
+        error = _parse_tool_error(exc_info)["error"]
+        assert (error["code"], error["param"]) == ("invalid_parameter", "related_ids")
+        assert error["message"] == (
+            f"No entry has this ID: 'design:edge', '{theirs.id}', '{'x' * 100}'."
+            " Use an entry's id, not its logical_key. Nothing was saved."
         )
-        # A also references B
-        a.data["related_ids"] = [b.id]
-        s.add(TEST_OWNER, a)
-        s.add(TEST_OWNER, b)
+        assert [e.data["description"] for e in _store().get_entries(TEST_OWNER)] == ["a"]
 
-        result = json.loads(await server_mod.get_related(entry_id=a.id))
-        assert len(result) == 1
-        assert result[0]["id"] == b.id
+    @pytest.mark.anyio
+    async def test_no_link_to_itself(self) -> None:
+        a, r = await self._note(logical_key="k"), await self._record()
+        for save in (
+            server_mod.update_entry(entry_id=a, related_ids=[a]),
+            self._note(logical_key="k", related_ids=[a]),
+            self._record(related_ids=[r]),
+        ):
+            with pytest.raises(ToolError) as exc_info:
+                await save
+            assert "can't be linked to itself" in _parse_tool_error(exc_info)["error"]["message"]
+        assert await self._related(a) == await self._related(r) == []
+
+    @pytest.mark.anyio
+    async def test_a_purged_link_can_be_saved_again(self) -> None:
+        """Otherwise a note saved with the same links every time starts to fail."""
+        a, b = await self._note("a"), await self._note("b")
+        entry = await self._note("v1", logical_key="k", related_ids=[a])
+        record = await self._record(related_ids=[a])
+        with _store()._pool.connection() as conn:
+            conn.execute("DELETE FROM entries WHERE id = %s", (a,))
+        await self._note("v2", logical_key="k", related_ids=[a, b])
+        await server_mod.update_entry(entry_id=entry, description="v3", related_ids=[a, b])
+        assert await self._record(content={"v": 2}, related_ids=[a, b]) == record
+        assert await self._related(entry) == await self._related(record) == [b]
+        with pytest.raises(ToolError):
+            await self._note("new", related_ids=[a])
+
+    @pytest.mark.anyio
+    async def test_no_links_given_to_an_entry_without_any_changes_nothing(self) -> None:
+        entry = await self._note(logical_key="k")
+        await self._note(logical_key="k", related_ids=[])
+        await server_mod.update_entry(entry_id=entry, related_ids=[])
+        assert self._history(entry) == []
+        saved = _store().get_entry_by_id(TEST_OWNER, entry)
+        assert saved is not None and saved.updated is None
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize("by_key", [False, True])
+    async def test_empty_content_is_still_a_change(self, by_key: bool) -> None:
+        """Only for links is an empty list the same as none."""
+        record = await self._record(content=None)
+        if by_key:
+            await self._record(content=[])
+        else:
+            await server_mod.update_entry(entry_id=record, content=[])
+        saved = _store().get_entry_by_id(TEST_OWNER, record)
+        assert saved is not None and saved.data["content"] == []
+
+    @pytest.mark.anyio
+    async def test_an_update_of_nothing_names_related_ids(self) -> None:
+        with pytest.raises(ToolError) as exc_info:
+            await server_mod.update_entry(entry_id=await self._note())
+        assert "language, related_ids" in _parse_tool_error(exc_info)["error"]["message"]
+
+    @pytest.mark.anyio
+    async def test_at_most_50_links(self) -> None:
+        ids = [await self._note(f"note {n}") for n in range(51)]
+        entry = await self._note("full", related_ids=[*ids[:50], ids[0]])
+        assert len(await self._related(entry)) == 50
+        with pytest.raises(ToolError) as exc_info:
+            await server_mod.update_entry(entry_id=entry, related_ids=ids)
+        assert "50 links at most, and this has 51" in exc_info.value.args[0]
 
     @pytest.mark.anyio
     async def test_not_found(self) -> None:
         with pytest.raises(ToolError) as exc_info:
             await server_mod.get_related(entry_id="nonexistent")
-        body = _parse_tool_error(exc_info)
-        assert body["error"]["code"] == "not_found"
+        assert _parse_tool_error(exc_info)["error"]["code"] == "not_found"
 
     @pytest.mark.anyio
     async def test_no_relations(self) -> None:
-        """Entry with no related_ids returns empty list."""
-        s = _store()
-        from mcp_awareness.schema import Entry, EntryType, make_id, now_utc
-
-        now = now_utc()
-        entry = Entry(
-            id=make_id(),
-            type=EntryType.NOTE,
-            source="test",
-            tags=[],
-            created=now,
-            expires=None,
-            data={"description": "lone wolf"},
-        )
-        s.add(TEST_OWNER, entry)
-        result = json.loads(await server_mod.get_related(entry_id=entry.id))
-        assert result == []
-
-    @pytest.mark.anyio
-    async def test_list_mode(self) -> None:
-        s = _store()
-        from mcp_awareness.schema import Entry, EntryType, make_id, now_utc
-
-        now = now_utc()
-        target = Entry(
-            id=make_id(),
-            type=EntryType.NOTE,
-            source="test",
-            tags=[],
-            created=now,
-            expires=None,
-            data={"description": "target"},
-        )
-        referrer = Entry(
-            id=make_id(),
-            type=EntryType.NOTE,
-            source="test",
-            tags=[],
-            created=now,
-            expires=None,
-            data={"description": "referrer", "related_ids": [target.id]},
-        )
-        s.add(TEST_OWNER, target)
-        s.add(TEST_OWNER, referrer)
-        result = json.loads(await server_mod.get_related(entry_id=referrer.id, mode="list"))
-        assert len(result) == 1
-        assert "description" in result[0]
-        assert "data" not in result[0]
+        assert await self._related(await self._note()) == []
 
 
 # ---------------------------------------------------------------------------

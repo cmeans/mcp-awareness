@@ -449,6 +449,46 @@ async def report_alert(
     return to_reply({"status": "ok", "id": entry.id, "action": action, "alert_id": alert_id})
 
 
+MAX_LINKS = 50
+
+
+def _links(related_ids: list[str] | None, entry: Entry | None = None) -> dict[str, Any]:
+    """The data field with an entry's links, or nothing if none were given.
+
+    An ID that isn't an entry is refused, because its link would never be found.
+    One that `entry`, the entry being changed, already has is kept: it was purged.
+    """
+    if related_ids is None:
+        return {}
+    ids = list(dict.fromkeys(related_ids))
+    if len(ids) > MAX_LINKS:
+        _refuse_links(f"An entry can have {MAX_LINKS} links at most, and this has {len(ids)}.")
+    if entry and entry.id in ids:
+        _refuse_links("An entry can't be linked to itself.")
+    kept = entry.data.get("related_ids", []) if entry else []
+    new = [i for i in ids if i not in kept]
+    if missing := _srv.store.find_missing_ids(_srv._owner_id(), new):
+        shown = ", ".join(repr(i[:100]) for i in missing)
+        _refuse_links(f"No entry has this ID: {shown}. Use an entry's id, not its logical_key.")
+    return {"related_ids": ids}
+
+
+def _links_by_key(
+    related_ids: list[str] | None, source: str, logical_key: str | None
+) -> dict[str, Any]:
+    """_links for a save that changes the entry with this logical_key, if there is one."""
+    if related_ids is None or not logical_key:
+        return _links(related_ids)
+    entry = _srv.store.get_entry_by_logical_key(_srv._owner_id(), source, logical_key)
+    return _links(related_ids, entry)
+
+
+def _refuse_links(problem: str) -> NoReturn:
+    _error_response(
+        "invalid_parameter", f"{problem} Nothing was saved.", retryable=False, param="related_ids"
+    )
+
+
 @_srv.mcp.tool()
 @_timed
 async def learn_pattern(
@@ -459,6 +499,7 @@ async def learn_pattern(
     effect: str | None = None,
     learned_from: str = "conversation",
     language: str | None = None,
+    related_ids: list[str] | None = None,
 ) -> str:
     """Record an if/then operational rule that the alert collator uses for matching.
     Use ONLY when there is a clear condition -> effect relationship:
@@ -478,6 +519,8 @@ async def learn_pattern(
     the alert.
     NOT for general facts, project notes, or personal knowledge — use remember for those.
     Quick test: does it have a "when X happens, expect Y"? -> learn_pattern. Otherwise -> remember.
+    related_ids: ids (not logical_keys) of up to 50 entries this one builds on or
+    belongs with. get_related finds them.
     Any agent can write; any agent can read. Knowledge is portable across platforms.
 
     Returns:
@@ -486,6 +529,7 @@ async def learn_pattern(
 
     If you receive an unstructured error, the failure is in the transport
     or platform layer, not in awareness."""
+    links = _links(related_ids)
     day = (conditions or {}).get("day_of_week")
     if day is not None:
         _validate_enum(str(day).lower(), "conditions.day_of_week", WEEKDAYS)
@@ -516,6 +560,7 @@ async def learn_pattern(
             "conditions": conditions or {},
             "effect": effect or "",
             "learned_from": learned_from,
+            **links,
         },
         language=resolved_lang,
     )
@@ -599,6 +644,7 @@ async def remember(
     learned_from: str = "conversation",
     logical_key: str | None = None,
     language: str | None = None,
+    related_ids: list[str] | None = None,
 ) -> str:
     """Store permanent knowledge — facts that will still be true in 30 days.
     This is the default tool for recording what you learn. Use it for personal facts,
@@ -614,6 +660,9 @@ async def remember(
     project status notes. If that source + logical_key belongs to another type
     of entry (a record, say), nothing is written and a type_mismatch error
     names the entry and its type.
+    related_ids: ids (not logical_keys) of up to 50 entries this one builds on or
+    belongs with. get_related finds them.
+    An update without related_ids keeps the links; [] removes them.
 
     Returns:
         JSON: {"status": "ok", "id": "<uuid>"} for normal calls.
@@ -628,6 +677,7 @@ async def remember(
     data: dict[str, Any] = {
         "description": description,
         "learned_from": learned_from,
+        **_links_by_key(related_ids, source, logical_key),
     }
     if content is not None:
         # Pydantic may deserialize JSON strings into dicts/lists before our
@@ -788,6 +838,7 @@ async def create_record(
     content: Any,
     learned_from: str = "conversation",
     language: str | None = None,
+    related_ids: list[str] | None = None,
 ) -> str:
     """Create or upsert a record validated against a registered schema.
 
@@ -801,6 +852,9 @@ async def create_record(
     change schema_ref (schema_ref_mismatch error), and it can't overwrite
     another type of entry, such as a note, with the same source + logical_key
     (type_mismatch error).
+    related_ids: ids (not logical_keys) of up to 50 entries this one builds on or
+    belongs with. get_related finds them.
+    An upsert without related_ids keeps the links; [] removes them.
 
     Returns:
         JSON: {"status": "ok", "id": "<uuid>", "action": "created" | "updated"}
@@ -815,6 +869,7 @@ async def create_record(
         resolve_schema,
     )
 
+    links = _links_by_key(related_ids, source, logical_key)
     resolved = resolve_schema(_srv.store, _srv._owner_id(), schema_ref, schema_version)
     if resolved is None:
         _error_response(
@@ -870,6 +925,7 @@ async def create_record(
         "content": content,
         "description": description,
         "learned_from": learned_from,
+        **links,
     }
     text_for_detect = compose_detection_text("record", data)
     resolved_lang = resolve_language(explicit=language, text_for_detection=text_for_detect)
@@ -937,6 +993,7 @@ async def update_entry(
     content: str | dict[str, Any] | list[Any] | None = None,
     content_type: str | None = None,
     language: str | None = None,
+    related_ids: list[str] | None = None,
 ) -> str:
     """Update an existing entry in place, preserving its ID and creation timestamp.
     Works on note, pattern, context, preference, intention and record entries.
@@ -951,6 +1008,8 @@ async def update_entry(
     suppress_alert again (suppress_alert adds a new one and the old stays
     active); for a schema, register a new version.
     Only provided fields are updated — omit fields to leave them unchanged.
+    related_ids (ids of up to 50 entries, not logical_keys) replaces all of the
+    entry's links to other entries; [] removes them.
     Changes are tracked in a changelog array within the entry data.
     Use get_knowledge(include_history='true') to see change history (for an
     intention or a record, also pass its entry_type).
@@ -972,11 +1031,11 @@ async def update_entry(
     # Content is normalized below once the entry type is known: RECORD entries
     # keep native JSON shape (dict/list/primitive) so the wire shape matches the
     # create path; other knowledge types stringify non-string content as before.
-    if content is None and not updates:
+    if content is None and related_ids is None and not updates:
         _error_response(
             "invalid_parameter",
             "No fields to update — provide at least one of: "
-            "description, tags, source, content, content_type, language",
+            "description, tags, source, content, content_type, language, related_ids",
             retryable=False,
             param="content",
         )
@@ -991,6 +1050,7 @@ async def update_entry(
 
     _checked_version: str | None = None  # the schema version a record's new content fits
     _existing = _srv.store.get_entry_by_id(_srv._owner_id(), entry_id)
+    updates |= _links(related_ids, _existing)
     if _existing is not None:
         if _existing.type == _EntryType.SCHEMA:
             _error_response(
@@ -1211,6 +1271,7 @@ async def add_context(
     expires_days: int = 30,
     learned_from: str = "conversation",
     language: str | None = None,
+    related_ids: list[str] | None = None,
 ) -> str:
     """Record something happening now that will become stale — auto-expires
     after the specified duration (default 30 days).
@@ -1219,7 +1280,10 @@ async def add_context(
     'Alice moving this week', 'construction on Ashland through April'.
     Quick test: still true in 30 days? -> remember instead. Happening now,
     will become stale? -> add_context. Any agent on any platform can read this.
-    Set learned_from to your platform."""
+    Set learned_from to your platform.
+    related_ids: ids (not logical_keys) of up to 50 entries this one builds on or
+    belongs with. get_related finds them."""
+    links = _links(related_ids)
     if expires_days < 1:
         _error_response(
             "invalid_parameter",
@@ -1240,7 +1304,7 @@ async def add_context(
         tags=tags,
         created=now,
         expires=expires,
-        data={"description": description, "learned_from": learned_from},
+        data={"description": description, "learned_from": learned_from, **links},
         language=resolved_lang,
     )
     _srv.store.add(_srv._owner_id(), entry)
@@ -1645,6 +1709,7 @@ async def remind(
     recurrence: str | None = None,
     learned_from: str = "conversation",
     language: str | None = None,
+    related_ids: list[str] | None = None,
 ) -> str:
     """Create a todo, reminder, or planned action — anything the user intends to do.
     Use this for tasks, errands, goals, follow-ups, and scheduled work. Intentions
@@ -1665,6 +1730,8 @@ async def remind(
     constraints: optional preferences or requirements (e.g., 'organic, budget-conscious').
     urgency: 'low', 'normal', or 'high'. High-urgency intentions surface more prominently.
     recurrence: reserved for future use. Currently only one-shot intentions are supported.
+    related_ids: ids (not logical_keys) of up to 50 entries this one builds on or
+    belongs with. get_related finds them.
     This tool always returns structured JSON."""
     _validate_enum(urgency, "urgency", VALID_URGENCY)
     now = now_utc()
@@ -1687,6 +1754,7 @@ async def remind(
             "urgency": urgency,
             "recurrence": recurrence,
             "learned_from": learned_from,
+            **_links(related_ids),
         },
         language=resolved_lang,
     )
@@ -2122,7 +2190,9 @@ async def get_related(
     Returns entries that this entry references via related_ids in its data,
     plus entries that reference this entry in their related_ids.
     Use this to explore connections between decisions, context, patterns,
-    and intentions. No tool can add such a link yet, so most entries have none.
+    and intentions. To link entries, set related_ids when you save one (remember,
+    learn_pattern, add_context, remind, create_record) or with update_entry.
+    Entries in the trash are left out.
     mode: omit for full entries, 'list' for metadata only. Full entries come without
     their change history: get_knowledge(include_history='true') has it (for an
     intention or a record, also pass its entry_type)."""
@@ -2138,14 +2208,14 @@ async def get_related(
         )
 
     # Forward: entries this entry references
-    forward_ids: list[str] = [rid for rid in entry.data.get("related_ids", []) if rid != entry_id]
+    forward_ids: list[str] = entry.data.get("related_ids", [])
     forward = _srv.store.get_entries_by_ids(oid, forward_ids) if forward_ids else []
 
     # Reverse: entries that reference this entry via JSONB containment
     reverse = _srv.store.get_referencing_entries(oid, entry_id)
 
-    # Deduplicate (an entry could be in both directions)
-    seen = set()
+    # Deduplicate (an entry could be in both directions), and leave out the entry itself
+    seen = {entry_id}
     related = []
     for e in forward + reverse:
         if e.id not in seen:
