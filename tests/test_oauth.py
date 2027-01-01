@@ -126,6 +126,17 @@ class TestOAuthTokenValidator:
         self._mock_jwk_client(validator)
         assert validator.validate(_make_token(claims=claims)).get("client_id") == expected
 
+    @pytest.mark.parametrize("configured", [TEST_ISSUER, f"{TEST_ISSUER}/"])
+    @pytest.mark.parametrize("in_token", [TEST_ISSUER, f"{TEST_ISSUER}/"])
+    def test_issuer_with_or_without_a_slash(self, configured: str, in_token: str) -> None:
+        """Auth0's ends in one. The user stays the same either way."""
+        validator = OAuthTokenValidator(configured, jwks_uri=f"{TEST_ISSUER}/keys")
+        self._mock_jwk_client(validator)
+        assert validator.validate(_make_token(issuer=in_token))["oauth_issuer"] == TEST_ISSUER
+        for other in (f"{TEST_ISSUER}//", f"{TEST_ISSUER}/other", f"{TEST_ISSUER}.evil.com/"):
+            with pytest.raises(jwt.InvalidIssuerError):
+                validator.validate(_make_token(issuer=other))
+
     def test_token_with_null_email_and_name(self) -> None:
         validator = self._make_validator()
         self._mock_jwk_client(validator)
@@ -505,6 +516,48 @@ def jwks_server(monkeypatch: pytest.MonkeyPatch) -> Any:
     server = _JwksServer()
     yield server
     server.close()
+
+
+def test_provider_is_down_when_the_server_starts(jwks_server: _JwksServer) -> None:
+    """Once it's back, its keys are found where it says they are, without a restart."""
+    issuer = jwks_server.uri.removesuffix("/jwks.json")
+    jwks_server.replies = [503]
+    validator = OAuthTokenValidator(issuer)
+    assert validator.declared_issuer == issuer
+
+    jwks_server.replies = [503, 404]  # still down
+    with pytest.raises(jwt.PyJWKClientConnectionError):
+        validator.validate(_kid_token("k", issuer))
+    assert jwks_server.replies == []
+
+    config = {"issuer": f"{issuer}/", "jwks_uri": f"{issuer}/oauth2/jwks"}
+    jwks_server.replies = [config, _jwks("k")]
+    assert validator.validate(_kid_token("k", f"{issuer}/"))["owner_id"] == TEST_OWNER
+    assert validator._signing_keys.uri == f"{issuer}/oauth2/jwks"
+    assert validator.declared_issuer == f"{issuer}/"
+
+    jwks_server.replies = [_jwks("k", "k2")]  # it isn't asked again
+    assert validator.validate(_kid_token("k2", issuer))["owner_id"] == TEST_OWNER
+
+
+def test_provider_that_never_says_where_its_keys_are(jwks_server: _JwksServer) -> None:
+    """Keys at the usual address work, and then it isn't asked again."""
+    issuer = jwks_server.uri.removesuffix("/jwks.json")
+    jwks_server.replies = [404, 404, _jwks("k"), _jwks("k", "k2")]
+    validator = OAuthTokenValidator(issuer)
+    for kid in ("k", "k2"):
+        assert validator.validate(_kid_token(kid, issuer))["owner_id"] == TEST_OWNER
+    assert validator._signing_keys.uri == f"{issuer}/.well-known/jwks.json"
+    assert jwks_server.replies == []
+
+
+def test_keys_address_found_later_must_be_http(jwks_server: _JwksServer) -> None:
+    issuer = jwks_server.uri.removesuffix("/jwks.json")
+    jwks_server.replies = [503]
+    validator = OAuthTokenValidator(issuer)
+    jwks_server.replies = [{"jwks_uri": "file:///etc/passwd"}]
+    with pytest.raises(jwt.PyJWKClientConnectionError, match="http or https"):
+        validator.validate(_kid_token("k", issuer))
 
 
 _PROXY_VARS = ["http_proxy", "https_proxy", "no_proxy", "all_proxy"]

@@ -1202,6 +1202,15 @@ def _warn_unclaimed() -> None:
         )
 
 
+# Checks OAuth tokens, once _wrap_with_auth has made it.
+_oauth_validator: object | None = None
+
+
+def _declared_issuer() -> str:
+    """The issuer as the provider writes it, or "" if it's not known."""
+    return getattr(_oauth_validator, "declared_issuer", "")
+
+
 def _build_oauth_validator() -> object | None:
     """Create an OAuthTokenValidator if an external issuer is configured."""
     if not OAUTH_ISSUER:
@@ -1222,8 +1231,9 @@ def _build_resource_metadata_url() -> str:
     RFC 9728 requires an absolute URI.  Uses PUBLIC_URL when available,
     falls back to a relative path for local/development use.
     """
-    suffix = "/.well-known/oauth-protected-resource"
-    path = f"{MOUNT_PATH.rstrip('/')}{suffix}"
+    from mcp_awareness.middleware import RESOURCE_METADATA_PATH
+
+    path = f"{MOUNT_PATH.rstrip('/')}{RESOURCE_METADATA_PATH}"
     if PUBLIC_URL:
         return f"{PUBLIC_URL.rstrip('/')}{path}"
     return path
@@ -1231,10 +1241,11 @@ def _build_resource_metadata_url() -> str:
 
 def _wrap_with_auth(app: Any) -> Any:
     """Wrap an ASGI app with AuthMiddleware if auth is required."""
+    global _oauth_validator
     if not AUTH_REQUIRED:
         return app
 
-    oauth_validator = _build_oauth_validator()
+    oauth_validator = _oauth_validator = _build_oauth_validator()
     if not JWT_SECRET and not oauth_validator:
         raise ValueError(
             "AWARENESS_AUTH_REQUIRED=true requires either "
@@ -1421,6 +1432,7 @@ def _run() -> None:
                 host=HOST,
                 port=PORT,
                 mount_path=MOUNT_PATH,
+                declared_issuer=_declared_issuer,
             )
 
         auth = _wrap_with_auth(app)
@@ -1445,6 +1457,7 @@ def _run() -> None:
                 host=HOST,
                 port=PORT,
                 mount_path=MOUNT_PATH,
+                declared_issuer=_declared_issuer,
             )
 
         auth = _wrap_with_auth(health_app)
