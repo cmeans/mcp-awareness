@@ -1917,6 +1917,17 @@ class TestUpdateEntryTool:
             assert "content" not in after.data
             assert after.updated == before.updated
 
+    @pytest.mark.anyio
+    async def test_every_tool_says_whether_it_only_reads(self) -> None:
+        """Apps use it to decide when to ask the user first (#667)."""
+        hints = {t.name: t.annotations for t in await server_mod.mcp.list_tools()}
+        for name, hint in hints.items():
+            assert hint is not None, f"{name} has no annotations"
+            assert hint.open_world_hint is False
+            assert hint.read_only_hint == name.startswith(("get_", "search", "semantic_")), name
+        loses = {name for name, hint in hints.items() if hint and hint.destructive_hint}
+        assert loses == {"delete_entry", "set_preference"}
+
     def test_instructions_name_tools_for_preference_value_and_intention_goal(self) -> None:
         """The server instructions point at set_preference and update_intention (#503)."""
         flat = " ".join(server_mod._INSTRUCTIONS.split())

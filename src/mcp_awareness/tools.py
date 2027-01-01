@@ -40,6 +40,8 @@ from collections.abc import Callable
 from datetime import timedelta
 from typing import Any, NamedTuple, NoReturn, TypeVar
 
+from mcp_types import ToolAnnotations
+
 from . import approvals
 from . import server as _srv
 from .collator import PATTERN_CONDITIONS, WEEKDAYS, generate_briefing, valid_hour_range
@@ -71,6 +73,31 @@ from .store import SearchResults
 from .validation import EntryTypeMismatchError
 
 logger = logging.getLogger(__name__)
+
+# What apps are told about each tool, which some use to decide when to ask the user first.
+# None reaches outside systems: they only use this server's own data.
+
+
+def _hints(
+    *, reads: bool = False, loses: bool = False, repeatable: bool = False
+) -> ToolAnnotations:
+    return ToolAnnotations(
+        read_only_hint=reads,
+        destructive_hint=loses,
+        idempotent_hint=reads or repeatable,
+        open_world_hint=False,
+    )
+
+
+# Looks things up. The server notes what was read, and get_briefing marks reminders that are
+# due as delivered, but nothing the user saved changes.
+_READS = _hints(reads=True)
+# Saves something new, or replaces a status or an alert with the current one.
+_ADDS = _hints()
+# Changes something without losing what was there, and the same call again changes no more.
+_REPEATABLE = _hints(repeatable=True)
+# Takes something away: delete_entry, and set_preference, which doesn't keep the old value.
+_LOSES = _hints(loses=True, repeatable=True)
 
 
 def _check_unsupported_language(text: str, resolved: str) -> None:
@@ -118,7 +145,7 @@ def _check_unsupported_language(text: str, resolved: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-@_srv.mcp.tool()
+@_srv.mcp.tool(annotations=_READS)
 @_timed
 async def get_briefing() -> str:
     """Get the awareness briefing. Call this at conversation start.
@@ -134,7 +161,7 @@ async def get_briefing() -> str:
     return to_reply(generate_briefing(_srv.store, _srv._owner_id()))
 
 
-@_srv.mcp.tool()
+@_srv.mcp.tool(annotations=_READS)
 @_timed
 async def get_alerts(
     source: str | None = None,
@@ -174,7 +201,7 @@ async def get_alerts(
     return to_reply(page)
 
 
-@_srv.mcp.tool()
+@_srv.mcp.tool(annotations=_READS)
 @_timed
 async def get_status(source: str) -> str:
     """Get full status for a specific source including metrics and inventory.
@@ -194,7 +221,7 @@ async def get_status(source: str) -> str:
     )
 
 
-@_srv.mcp.tool()
+@_srv.mcp.tool(annotations=_READS)
 @_timed
 async def get_knowledge(
     source: str | None = None,
@@ -382,7 +409,7 @@ async def get_knowledge(
     return to_reply(page)
 
 
-@_srv.mcp.tool()
+@_srv.mcp.tool(annotations=_READS)
 @_timed
 async def get_suppressions() -> str:
     """Get active alert suppressions with expiry times and escalation settings.
@@ -397,7 +424,7 @@ async def get_suppressions() -> str:
 # ---------------------------------------------------------------------------
 
 
-@_srv.mcp.tool()
+@_srv.mcp.tool(annotations=_ADDS)
 @_timed
 async def report_status(
     source: str,
@@ -417,7 +444,7 @@ async def report_status(
     return to_reply({"status": "ok", "id": entry.id, "source": source})
 
 
-@_srv.mcp.tool()
+@_srv.mcp.tool(annotations=_ADDS)
 @_timed
 async def report_alert(
     source: str,
@@ -498,7 +525,7 @@ def _refuse_links(problem: str) -> NoReturn:
     )
 
 
-@_srv.mcp.tool()
+@_srv.mcp.tool(annotations=_ADDS)
 @_timed
 async def learn_pattern(
     source: str,
@@ -642,7 +669,7 @@ def _unfinished_check_error(e: Exception, schema_ref: str, schema_version: str) 
     )
 
 
-@_srv.mcp.tool()
+@_srv.mcp.tool(annotations=_ADDS)
 @_timed
 async def remember(
     source: str,
@@ -724,7 +751,7 @@ async def remember(
     return to_reply({"status": "ok", "id": entry.id})
 
 
-@_srv.mcp.tool()
+@_srv.mcp.tool(annotations=_ADDS)
 @_timed
 async def register_schema(
     source: str,
@@ -835,7 +862,7 @@ async def register_schema(
     return to_reply({"status": "ok", "id": entry.id, "logical_key": logical_key})
 
 
-@_srv.mcp.tool()
+@_srv.mcp.tool(annotations=_ADDS)
 @_timed
 async def create_record(
     source: str,
@@ -992,7 +1019,7 @@ def _finite_number(text: str) -> float:
     return value
 
 
-@_srv.mcp.tool()
+@_srv.mcp.tool(annotations=_REPEATABLE)
 @_timed
 async def update_entry(
     entry_id: str,
@@ -1193,7 +1220,7 @@ async def update_entry(
     return to_reply(reply)
 
 
-@_srv.mcp.tool()
+@_srv.mcp.tool(annotations=_READS)
 @_timed
 async def get_stats(since: str | None = None) -> str:
     """Get summary statistics: entry counts by type, list of sources, total count.
@@ -1222,7 +1249,7 @@ async def get_stats(since: str | None = None) -> str:
     return to_reply(stats)
 
 
-@_srv.mcp.tool()
+@_srv.mcp.tool(annotations=_READS)
 @_timed
 async def get_tags() -> str:
     """Get all tags in use with usage counts, sorted by count descending.
@@ -1234,7 +1261,7 @@ async def get_tags() -> str:
     return to_reply(_srv.store.get_tags(_srv._owner_id()))
 
 
-@_srv.mcp.tool()
+@_srv.mcp.tool(annotations=_ADDS)
 @_timed
 async def suppress_alert(
     source: str | None = None,
@@ -1310,7 +1337,7 @@ async def suppress_alert(
     return to_reply({"status": "ok", "id": entry.id, "expires": to_iso(expires)})
 
 
-@_srv.mcp.tool()
+@_srv.mcp.tool(annotations=_ADDS)
 @_timed
 async def add_context(
     source: str,
@@ -1360,7 +1387,7 @@ async def add_context(
     return to_reply({"status": "ok", "id": entry.id, "expires": to_iso(expires)})
 
 
-@_srv.mcp.tool()
+@_srv.mcp.tool(annotations=_LOSES)
 @_timed
 async def set_preference(
     key: str,
@@ -1390,7 +1417,7 @@ async def set_preference(
     return to_reply({"status": "ok", "id": entry.id, "key": key, "scope": scope})
 
 
-@_srv.mcp.tool()
+@_srv.mcp.tool(annotations=_LOSES)
 @_timed
 async def delete_entry(
     source: str | None = None,
@@ -1515,7 +1542,7 @@ async def delete_entry(
     )
 
 
-@_srv.mcp.tool()
+@_srv.mcp.tool(annotations=_REPEATABLE)
 @_timed
 async def restore_entry(
     entry_id: str | None = None,
@@ -1550,7 +1577,7 @@ async def restore_entry(
     )
 
 
-@_srv.mcp.tool()
+@_srv.mcp.tool(annotations=_READS)
 @_timed
 async def get_deleted(
     since: str | None = None,
@@ -1597,7 +1624,7 @@ async def get_deleted(
 # ---------------------------------------------------------------------------
 
 
-@_srv.mcp.tool()
+@_srv.mcp.tool(annotations=_ADDS)
 @_timed
 async def acted_on(
     entry_id: str,
@@ -1646,7 +1673,7 @@ async def acted_on(
     )
 
 
-@_srv.mcp.tool()
+@_srv.mcp.tool(annotations=_READS)
 @_timed
 async def get_reads(
     entry_id: str | None = None,
@@ -1674,7 +1701,7 @@ async def get_reads(
     return to_reply(page)
 
 
-@_srv.mcp.tool()
+@_srv.mcp.tool(annotations=_READS)
 @_timed
 async def get_actions(
     entry_id: str | None = None,
@@ -1702,7 +1729,7 @@ async def get_actions(
     return to_reply(page)
 
 
-@_srv.mcp.tool()
+@_srv.mcp.tool(annotations=_READS)
 @_timed
 async def get_unread(since: str | None = None, limit: int | None = None) -> str:
     """Get entries with zero reads — cleanup candidates and dead knowledge.
@@ -1725,7 +1752,7 @@ async def get_unread(since: str | None = None, limit: int | None = None) -> str:
     return to_reply(page)
 
 
-@_srv.mcp.tool()
+@_srv.mcp.tool(annotations=_READS)
 @_timed
 async def get_activity(
     since: str | None = None,
@@ -1754,7 +1781,7 @@ async def get_activity(
 # ---------------------------------------------------------------------------
 
 
-@_srv.mcp.tool()
+@_srv.mcp.tool(annotations=_ADDS)
 @_timed
 async def remind(
     goal: str,
@@ -1820,7 +1847,7 @@ async def remind(
     return to_reply({"status": "ok", "id": entry.id, "state": "pending"})
 
 
-@_srv.mcp.tool()
+@_srv.mcp.tool(annotations=_READS)
 @_timed
 async def get_intentions(
     state: str | None = None,
@@ -1851,7 +1878,7 @@ async def get_intentions(
     return to_reply(page)
 
 
-@_srv.mcp.tool()
+@_srv.mcp.tool(annotations=_ADDS)
 @_timed
 async def update_intention(
     entry_id: str,
@@ -1991,7 +2018,7 @@ async def _embed_query(provider: EmbeddingProvider, query: str) -> _QueryEmbeddi
     return _QueryEmbedding(None)
 
 
-@_srv.mcp.tool()
+@_srv.mcp.tool(annotations=_READS)
 @_timed
 async def search(
     query: str,
@@ -2152,7 +2179,7 @@ async def search(
     return to_reply(page)
 
 
-@_srv.mcp.tool()
+@_srv.mcp.tool(annotations=_READS)
 @_timed
 async def semantic_search(
     query: str,
@@ -2225,7 +2252,7 @@ def _backfill(oid: str, limit: int) -> str:
     )
 
 
-@_srv.mcp.tool()
+@_srv.mcp.tool(annotations=_ADDS)
 @_timed
 async def backfill_embeddings(
     limit: int = 50,
@@ -2259,7 +2286,7 @@ async def backfill_embeddings(
     return await asyncio.wrap_future(work)
 
 
-@_srv.mcp.tool()
+@_srv.mcp.tool(annotations=_READS)
 @_timed
 async def get_related(
     entry_id: str,
