@@ -103,6 +103,7 @@ RLS_TEST_ROLE = "rls_test_role"
 _RLS_TABLES = (
     "entries",
     "reads",
+    "read_totals",
     "actions",
     "embeddings",
     "tool_calls",
