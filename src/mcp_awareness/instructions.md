@@ -13,7 +13,8 @@ When the user asks to suppress alerts, use suppress_alert — not a
 memory edit.
 
 To find something by topic, use search: it looks through everything by
-meaning and by words. To list entries by source, tags, type or date, use
+meaning and by words. If the reply has 'degraded', it matched by words only,
+and an entry needs all of them: search again with one or two key words. To list entries by source, tags, type or date, use
 get_knowledge. Its hint only orders the entries on one page, so the best
 match can be on another: don't use it to find something.
 

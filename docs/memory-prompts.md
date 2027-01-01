@@ -25,7 +25,7 @@ Or you can paste the sections into your platform's memory manually:
 
 ### Entry 2: Reading
 
-> Before answering questions that might have stored context, call get_knowledge with source/tags/entry_type filters. When entering a project, query by repo name tag. When user references a system, check get_status. Call get_stats before pulling everything to gauge store size. Check if other platforms left context about recent work.
+> Before answering questions that might have stored context, call search with the topic. To list entries, call get_knowledge with source/tags/entry_type filters. When entering a project, query by repo name tag. When user references a system, check get_status. Call get_stats before pulling everything to gauge store size. Check if other platforms left context about recent work.
 
 ### Entry 3: Writing
 
@@ -73,9 +73,9 @@ in conjunction with your auto-memory for anything worth remembering.
 
 ### Reading knowledge
 
-- **User's question might have stored context:** Call `get_knowledge` before
-  answering — especially for infrastructure, family, health, finances, or
-  project history.
+- **User's question might have stored context:** Call `search` with the
+  topic before answering — especially for infrastructure, family, health,
+  finances, or project history.
 - **Entering a project:** Query `get_knowledge` with tags matching the repo name
   (e.g., `["mcp-awareness"]`, `["synology-mcp"]`).
 - **User references a system by name:** Check `get_status` for that source.
