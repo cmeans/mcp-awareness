@@ -171,8 +171,13 @@ class Store(Protocol):
         """
         ...
 
-    def get_entry_by_id(self, owner_id: str, entry_id: str) -> Entry | None:
-        """Get a single active entry by ID, or None if not found or deleted."""
+    def get_entry_by_id(
+        self, owner_id: str, entry_id: str, *, history: bool = True
+    ) -> Entry | None:
+        """Get a single active entry by ID, or None if not found or deleted.
+
+        With its change history, unless *history* is false.
+        """
         ...
 
     def get_entries_by_ids(self, owner_id: str, entry_ids: list[str]) -> list[Entry]:

@@ -360,7 +360,9 @@ class PostgresStore:
         order_by: psql.Composable | None = None,
         limit: int | None = None,
         offset: int | None = None,
+        history: bool = False,
     ) -> list[Entry]:
+        """Entries without their change history, unless *history* is set."""
         if where is None:
             where = self._DEFAULT_WHERE
         if order_by is None:
@@ -371,7 +373,10 @@ class PostgresStore:
         if offset is not None:
             limit_clause += psql.SQL(" OFFSET %s")
         query = psql.SQL(_load_sql("query_entries")).format(
-            where=where, order_by=order_by, limit_clause=limit_clause
+            data=psql.SQL("data" if history else "data - 'changelog'"),
+            where=where,
+            order_by=order_by,
+            limit_clause=limit_clause,
         )
         query_params: list[Any] = [owner_id, *params]
         if limit is not None:
@@ -729,27 +734,22 @@ class PostgresStore:
             params.append(language)
         if not include_expired:
             clauses.append(psql.SQL("(expires IS NULL OR expires > now())"))
-        where = psql.SQL(" AND ").join(clauses)
-        # Push LIMIT/OFFSET to SQL unless include_history="only" (post-filter changes count)
-        sql_limit = limit if include_history != "only" else None
-        sql_offset = offset if include_history != "only" else None
-        entries = self._query_entries(
-            owner_id, where, tuple(params), limit=sql_limit, offset=sql_offset
-        )
         if include_history == "only":
-            entries = [e for e in entries if e.data.get("changelog")]
-            if offset:
-                entries = entries[offset:]
-            if limit:
-                entries = entries[:limit]
-        elif include_history != "true":
-            for e in entries:
-                e.data.pop("changelog", None)
-        return entries
+            clauses.append(psql.SQL("data->'changelog' <> '[]'::jsonb"))
+        return self._query_entries(
+            owner_id,
+            psql.SQL(" AND ").join(clauses),
+            tuple(params),
+            limit=limit,
+            offset=offset,
+            history=include_history in ("true", "only"),
+        )
 
-    def get_entry_by_id(self, owner_id: str, entry_id: str) -> Entry | None:
-        """Get a single entry by ID (active only)."""
-        results = self._query_entries(owner_id, psql.SQL("id = %s"), (entry_id,))
+    def get_entry_by_id(
+        self, owner_id: str, entry_id: str, *, history: bool = True
+    ) -> Entry | None:
+        """Get a single entry by ID (active only), with its change history unless told not to."""
+        results = self._query_entries(owner_id, psql.SQL("id = %s"), (entry_id,), history=history)
         return results[0] if results else None
 
     def get_entries_by_ids(self, owner_id: str, entry_ids: list[str]) -> list[Entry]:
@@ -911,6 +911,7 @@ class PostgresStore:
 
             # Existing entry — fetch within the same connection
             query_sql = psql.SQL(_load_sql("query_entries")).format(
+                data=psql.SQL("data"),  # all of it: it's written back
                 where=psql.SQL("source = %s AND logical_key = %s"),
                 order_by=psql.SQL("COALESCE(updated, created) DESC"),
                 limit_clause=psql.SQL(""),
@@ -1291,7 +1292,7 @@ class PostgresStore:
         Returns {"status": "error", ...} if the entry doesn't exist.
         """
         # Validate entry exists and copy tags if not provided
-        entry = self.get_entry_by_id(owner_id, entry_id)
+        entry = self.get_entry_by_id(owner_id, entry_id, history=False)
         if entry is None:
             return {"status": "error", "message": f"Entry not found: {entry_id}"}
         if tags is None:

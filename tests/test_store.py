@@ -1788,7 +1788,7 @@ def test_sql_pagination_limit_offset(store):
 
 
 def test_get_knowledge_include_history_only_with_pagination(store):
-    """include_history='only' with limit/offset uses Python-side pagination."""
+    """include_history='only' with limit/offset counts only entries with a history."""
     now = now_utc()
     for i in range(3):
         entry = Entry(
@@ -4080,3 +4080,35 @@ def test_someone_elses_read_of_a_shared_entry(store):
     shared = _readable(store, "_system")
     store.log_read(TEST_OWNER, [shared], "search")
     assert [e.id for e in store.get_unread("_system")] == [shared]
+
+
+def test_history_is_loaded_only_when_asked_for(store, monkeypatch):
+    """It can be many times the size of the entry, so it isn't read just to be dropped (#561)."""
+    entry = Entry(
+        id=make_id(),
+        type=EntryType.NOTE,
+        source="s",
+        tags=["t"],
+        created=now_utc(),
+        expires=None,
+        data={"description": "zebra one"},
+    )
+    store.add(TEST_OWNER, entry)
+    store.update_entry(TEST_OWNER, entry.id, {"description": "zebra two"})
+    loaded = []
+    convert = store._row_to_entry
+    monkeypatch.setattr(store, "_row_to_entry", lambda row: loaded.append(row) or convert(row))
+
+    def has_history(read) -> bool:
+        loaded.clear()
+        read()
+        assert [row["data"]["description"] for row in loaded] == ["zebra two"]
+        return "changelog" in loaded[0]["data"]
+
+    assert not has_history(lambda: store.get_knowledge(TEST_OWNER))
+    assert not has_history(lambda: store.get_unread(TEST_OWNER))
+    assert not has_history(lambda: store.semantic_search(TEST_OWNER, None, "m", "zebra"))
+    assert not has_history(lambda: store.get_entry_by_id(TEST_OWNER, entry.id, history=False))
+    assert has_history(lambda: store.get_entry_by_id(TEST_OWNER, entry.id))
+    assert has_history(lambda: store.get_knowledge(TEST_OWNER, include_history="true"))
+    assert has_history(lambda: store.get_knowledge(TEST_OWNER, include_history="only"))

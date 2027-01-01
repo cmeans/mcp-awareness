@@ -149,6 +149,7 @@ async def get_alerts(
     since: ISO 8601 timestamp — only return alerts updated after this time.
     mode: omit for full entries, 'list' for metadata only.
     Use limit/offset for pagination (e.g., limit=10, offset=0 for first page).
+    A page has at most 500 entries; has_more says if there are more.
     This tool always returns structured JSON. If you receive an unstructured
     error, the failure is in the transport or platform layer, not in awareness."""
     pv = _validate_pagination(limit, offset)
@@ -263,6 +264,7 @@ async def get_knowledge(
     'list' to orient before pulling full entries. Only full entries count as
     reads.
     Use limit/offset for pagination (e.g., limit=10, offset=0 for first page).
+    A page has at most 500 entries; has_more says if there are more.
     language: optional ISO 639-1 code to filter entries by their stored language
     (e.g., language='fr' returns only French entries). Useful for "show me all
     entries in language X" queries.
@@ -1062,7 +1064,7 @@ async def update_entry(
     )
 
     _checked_version: str | None = None  # the schema version a record's new content fits
-    _existing = _srv.store.get_entry_by_id(_srv._owner_id(), entry_id)
+    _existing = _srv.store.get_entry_by_id(_srv._owner_id(), entry_id, history=False)
     updates |= _links(related_ids, _existing)
     if _existing is not None:
         if _existing.type == _EntryType.SCHEMA:
@@ -1421,7 +1423,7 @@ async def delete_entry(
         from mcp_awareness.schema import EntryType
         from mcp_awareness.validation import SchemaInUseError
 
-        _candidate = _srv.store.get_entry_by_id(_srv._owner_id(), entry_id)
+        _candidate = _srv.store.get_entry_by_id(_srv._owner_id(), entry_id, history=False)
         if (
             _candidate is not None
             and _candidate.type == EntryType.SCHEMA
@@ -1566,7 +1568,7 @@ async def get_deleted(
     mode: omit for full entries, 'list' for metadata only.
     include_history: 'true' to include each entry's change history in full entries;
         omit or 'false' to leave it out.
-    Use limit/offset for pagination."""
+    Use limit/offset for pagination, at most 500 entries at once."""
     if include_history is not None:
         _validate_enum(include_history, "include_history", {"true", "false"})
     pv = _validate_pagination(limit, offset)
@@ -2277,7 +2279,7 @@ async def get_related(
     intention or a record, also pass its entry_type; for an expired one,
     include_expired=true)."""
     oid = _srv._owner_id()
-    entry = _srv.store.get_entry_by_id(oid, entry_id)
+    entry = _srv.store.get_entry_by_id(oid, entry_id, history=False)
     if entry is None:
         _error_response(
             "not_found",
