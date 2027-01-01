@@ -219,7 +219,7 @@ Written by agents via `create_record`. Content in `data.content`; pinned schema 
 ## Lifecycle
 
 - **Upsert behavior:** `status` entries are upserted by `source`. `alert` entries by `source` + `alert_id`. `preference` entries by `key` + `scope`. Other types always insert new rows.
-- **Soft delete:** `delete_entry` sets the `deleted` timestamp. Entry remains in the database for 30 days, recoverable via `restore_entry`. Bulk deletes require `confirm=True` (dry-run by default).
+- **Soft delete:** `delete_entry` sets the `deleted` timestamp. Entry remains in the database for 30 days, recoverable via `restore_entry`. A restored entry gets its `expires` back, unless that has passed: then it has none. Bulk deletes require `confirm=True` (dry-run by default).
 - **Expiry:** An expired entry stays in the database, unless the user turned on `auto_cleanup`. `get_knowledge` and `search` leave it out by default and return it with `include_expired=true`. `get_related` and `get_unread` return it, with its `expires`.
 - **Auto-purge:** For users who turned on the `auto_cleanup` preference, expired entries (`expires < now`) and old soft-deleted entries are cleaned up by `_cleanup_expired`, which runs on a background thread triggered by write operations, debounced to at most every 10 seconds. Cleanup never blocks the request. **Note:** auto-purge performs a hard `DELETE`. Expired entries bypass the trash entirely.
 - **Staleness:** Status entries with `ttl_sec` are marked stale in the briefing if no update arrives within the TTL window. The entry itself is not deleted.

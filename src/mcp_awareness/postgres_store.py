@@ -49,7 +49,7 @@ from .codes import Refused
 from .language import SIMPLE
 from .owners import Moved, adopt_blank, count_entries, default_owner, has_blank, signs_in
 from .schema import Entry, EntryType, ensure_dt, ensure_dt_optional, make_id, now_utc, to_iso
-from .store import SearchHit, SearchResults
+from .store import NotRestored, Restored, SearchHit, SearchResults
 from .validation import (
     EntryTypeMismatchError,
     SchemaDeletedError,
@@ -1132,38 +1132,72 @@ class PostgresStore:
             cur.execute(query, tuple(params))
             return [self._row_to_entry(r) for r in cur.fetchall()]
 
-    def restore_by_id(self, owner_id: str, entry_id: str) -> bool:
-        """Restore a soft-deleted entry. Returns True if restored.
+    def restore_by_id(self, owner_id: str, entry_id: str) -> Restored:
+        """Restore a soft-deleted entry; see _restore."""
+        return self._restore(owner_id, psql.SQL("id = %s"), [entry_id])
 
-        Recovers the original expires value that was saved during soft-delete.
-        """
-        with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
-            self._set_rls_context(cur, owner_id)
-            cur.execute(
-                _load_sql("restore_by_id"),
-                (owner_id, entry_id),
-            )
-            affected = cur.rowcount
-        return affected > 0
-
-    def restore_by_tags(self, owner_id: str, tags: list[str]) -> int:
-        """Restore all soft-deleted entries matching ALL given tags (AND logic).
-
-        Returns the number of restored entries.
-        """
+    def restore_by_tags(self, owner_id: str, tags: list[str]) -> Restored:
+        """Restore all soft-deleted entries matching ALL given tags (AND logic); see _restore."""
         if not tags:
-            return 0
-        tag_clauses = psql.SQL(" AND ").join(psql.SQL("tags @> %s::jsonb") for _ in tags)
-        params: list[Any] = [owner_id]
-        params.extend(json.dumps([t]) for t in tags)
+            return Restored([], [], [])
+        which = psql.SQL(" AND ").join(psql.SQL("tags @> %s::jsonb") for _ in tags)
+        return self._restore(owner_id, which, [json.dumps([t]) for t in tags])
+
+    def _restore(self, owner_id: str, which: psql.Composable, params: list[str]) -> Restored:
+        """Restore the entries that can come back, and say why the others can't.
+
+        Each gets its expiry date back, unless that has passed.
+        """
+        result = Restored([], [], [])
         with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             self._set_rls_context(cur, owner_id)
             cur.execute(
-                psql.SQL(_load_sql("restore_by_tags")).format(tag_clauses=tag_clauses),
-                tuple(params),
+                psql.SQL(_load_sql("entries_to_restore")).format(which=which), (owner_id, *params)
             )
-            affected = cur.rowcount
-        return affected
+            rows = cur.fetchall()
+            schemas = {
+                row["id"]: compose_schema_logical_key(row["schema_ref"], row["schema_version"])
+                for row in rows
+                if row["type"] == EntryType.RECORD and row["schema_ref"]
+            }
+            # So no schema is deleted meanwhile; see upsert_by_logical_key.
+            for lock in sorted({_schema_lock_key(key) for key in schemas.values()}):
+                cur.execute("SELECT pg_advisory_xact_lock_shared(%s)", (lock,))
+            for row in rows:
+                problem = self._restore_one(cur, owner_id, row, schemas.get(row["id"]))
+                if problem:
+                    result.not_restored.append(problem)
+                    continue
+                result.ids.append(row["id"])
+                if row["past_expiry"]:
+                    result.expiry_removed.append(row["id"])
+        return result
+
+    @staticmethod
+    def _restore_one(
+        cur: psycopg.Cursor[dict[str, Any]], owner_id: str, row: dict[str, Any], schema: str | None
+    ) -> NotRestored | None:
+        entry_id = row["id"]
+        if row["past_expiry"] and row["type"] == EntryType.SUPPRESSION:
+            return NotRestored(entry_id, "suppression_ended")
+        if schema:
+            cur.execute(_load_sql("find_schema"), (schema, owner_id, owner_id))
+            if cur.fetchone() is None:
+                cur.execute(_load_sql("find_deleted_schema"), (owner_id, schema))
+                deleted = cur.fetchone()
+                return NotRestored(
+                    entry_id, "schema_not_found", deleted["id"] if deleted else None, schema
+                )
+        try:
+            with cur.connection.transaction():  # a savepoint: the others can still come back
+                cur.execute(_load_sql("restore_by_id"), (owner_id, entry_id))
+        except psycopg.errors.UniqueViolation:
+            cur.execute(
+                _load_sql("find_by_logical_key"), (owner_id, row["source"], row["logical_key"])
+            )
+            other = cur.fetchone()
+            return NotRestored(entry_id, "logical_key_in_use", other["id"] if other else None)
+        return None
 
     # ------------------------------------------------------------------
     # Read / action tracking

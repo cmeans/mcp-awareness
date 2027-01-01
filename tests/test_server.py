@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import contextlib
 import json
 import os
@@ -46,7 +47,7 @@ from mcp_awareness import tools as tools_mod
 from mcp_awareness.embeddings import NullEmbedding, OllamaEmbedding
 from mcp_awareness.helpers import parse_min_similarity, to_reply
 from mcp_awareness.language import SIMPLE
-from mcp_awareness.postgres_store import PostgresStore
+from mcp_awareness.postgres_store import PostgresStore, _schema_lock_key
 from mcp_awareness.schema import Entry, EntryType, make_id, now_utc, to_iso
 from mcp_awareness.store import Store
 
@@ -1675,6 +1676,162 @@ class TestRestoreEntryTool:
         body = _parse_tool_error(exc_info)
         assert body["error"]["code"] == "invalid_parameter"
         assert "Provide entry_id or tags" in body["error"]["message"]
+
+    @staticmethod
+    async def _trash(entry_id: str, *, expired: bool = False) -> None:
+        """Delete an entry. With expired, its own expiry date passed while in the trash."""
+        await server_mod.delete_entry(entry_id=entry_id)
+        if expired:
+            with _store()._pool.connection() as conn:
+                conn.execute(
+                    "UPDATE entries SET data = jsonb_set(data, '{_original_expires}',"
+                    " to_jsonb(now() - interval '1 day')) WHERE id = %s",
+                    (entry_id,),
+                )
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize("by", ["id", "tags"])
+    async def test_an_entry_past_its_date_survives_the_cleanup(self, by: str) -> None:
+        """It used to get its old date back, so the next cleanup deleted it for good (#668)."""
+        await server_mod.set_preference(key="auto_cleanup", value="true")
+        ids = {}
+        for name, expired in (("past", True), ("future", False)):
+            made = await server_mod.add_context(
+                source="s", tags=[name], description=name, expires_days=5
+            )
+            ids[name] = json.loads(made)["id"]
+            await self._trash(ids[name], expired=expired)
+            which = {"entry_id": ids[name]} if by == "id" else {"tags": [name]}
+            reply = json.loads(await server_mod.restore_entry(**which))
+            assert reply["restored"] == 1
+            assert reply.get("expiry_removed") == ([ids[name]] if expired else None)
+        _store()._do_cleanup()
+        found = json.loads(await server_mod.get_knowledge(source="s"))["entries"]
+        assert {e["id"]: bool(e.get("expires")) for e in found} == {
+            ids["past"]: False,
+            ids["future"]: True,
+        }
+
+    @pytest.mark.anyio
+    async def test_a_suppression_that_has_ended_stays_in_the_trash(self) -> None:
+        """Without its end date it would hide alerts for good."""
+        made = json.loads(await server_mod.suppress_alert(source="nas"))["id"]
+        await self._trash(made, expired=True)
+        with pytest.raises(ToolError) as exc_info:
+            await server_mod.restore_entry(entry_id=made)
+        error = _parse_tool_error(exc_info)["error"]
+        assert error["code"] == "suppression_ended"
+        assert "Nothing was restored" in error["message"]
+        assert _store().get_active_suppressions(TEST_OWNER, "nas") == []
+
+        made = json.loads(await server_mod.suppress_alert(source="nas"))["id"]
+        await self._trash(made)
+        assert json.loads(await server_mod.restore_entry(entry_id=made))["restored"] == 1
+
+    @pytest.mark.anyio
+    async def test_a_logical_key_used_again(self) -> None:
+        """A raw database error before, and by tags nothing was restored (#614)."""
+
+        async def save(description: str, key: str | None) -> str:
+            made = await server_mod.remember(
+                source="s", tags=["t"], description=description, logical_key=key
+            )
+            return str(json.loads(made)["id"])
+
+        ids = []
+        for description in ("first", "second"):
+            ids.append(await save(description, "k"))
+            await self._trash(ids[-1])
+        other = await save("no key", None)
+        await self._trash(other)
+        live = await save("live", "k")
+
+        with pytest.raises(ToolError) as exc_info:
+            await server_mod.restore_entry(entry_id=ids[0])
+        error = _parse_tool_error(exc_info)["error"]
+        assert (error["code"], error["live_entry_id"]) == ("logical_key_in_use", live)
+
+        reply = json.loads(await server_mod.restore_entry(tags=["t"]))
+        assert (reply["restored"], reply["not_restored_count"]) == (1, 2)
+        assert {e["entry_id"] for e in reply["not_restored"]} == set(ids)
+        assert {e["live_entry_id"] for e in reply["not_restored"]} == {live}
+        assert _store().get_entry_by_id(TEST_OWNER, other) is not None
+
+        # Of two that had the key, the one deleted last gets it back.
+        await self._trash(live)
+        reply = json.loads(await server_mod.restore_entry(tags=["t"]))
+        assert reply["restored"] == 1
+        assert {e["live_entry_id"] for e in reply["not_restored"]} == {live}
+
+    @pytest.mark.anyio
+    async def test_a_record_whose_schema_was_deleted(self) -> None:
+        """It came back tied to a deleted schema, and couldn't be changed (#531)."""
+        about = {"source": "s", "tags": ["t"], "description": "d"}
+
+        async def register() -> str:
+            made = await server_mod.register_schema(
+                **about, family="schema:restore", version="1.0.0", schema={"type": "object"}
+            )
+            return str(json.loads(made)["id"])
+
+        schema = await register()
+        made = await server_mod.create_record(
+            **about,
+            logical_key="r",
+            schema_ref="schema:restore",
+            schema_version="1.0.0",
+            content={"a": 1},
+        )
+        record = json.loads(made)["id"]
+        await self._trash(record)
+        await self._trash(schema)
+
+        with pytest.raises(ToolError) as exc_info:
+            await server_mod.restore_entry(entry_id=record)
+        error = _parse_tool_error(exc_info)["error"]
+        assert (error["code"], error["schema_entry_id"]) == ("schema_not_found", schema)
+        assert "schema:restore:1.0.0 was deleted. Restore the schema first." in error["message"]
+
+        # By tags the schema comes back first, although it was deleted last or not.
+        reply = json.loads(await server_mod.restore_entry(tags=["t"]))
+        assert reply == {"status": "ok", "restored": 2, "tags": ["t"]}
+        await server_mod.update_entry(entry_id=record, content={"a": 2})
+
+        # If the schema is gone for good, registering it again helps too.
+        await self._trash(record)
+        await self._trash(schema)
+        with _store()._pool.connection() as conn:
+            conn.execute("DELETE FROM entries WHERE id = %s", (schema,))
+        reply = json.loads(await server_mod.restore_entry(tags=["t"]))
+        assert (reply["restored"], reply["not_restored"][0]["schema_entry_id"]) == (0, None)
+        assert "register_schema" in reply["not_restored"][0]["message"]
+        await register()
+        assert json.loads(await server_mod.restore_entry(entry_id=record))["restored"] == 1
+
+    @pytest.mark.anyio
+    async def test_a_schema_cannot_be_deleted_while_its_record_is_restored(self) -> None:
+        about = {"source": "s", "tags": ["t"], "description": "d"}
+        ref = {"schema_ref": "schema:restore", "schema_version": "1.0.0"}
+        made = await server_mod.register_schema(
+            **about, family="schema:restore", version="1.0.0", schema={"type": "object"}
+        )
+        schema = json.loads(made)["id"]
+        made = await server_mod.create_record(**about, **ref, logical_key="r", content={})
+        record = json.loads(made)["id"]
+        await self._trash(record)
+        store = _store()
+        key = "schema:restore:1.0.0"
+        with concurrent.futures.ThreadPoolExecutor(1) as pool, store._pool.connection() as conn:
+            with conn.transaction():
+                # A delete of the schema that isn't done yet.
+                conn.execute("SELECT pg_advisory_xact_lock(%s)", (_schema_lock_key(key),))
+                conn.execute("UPDATE entries SET deleted = now() WHERE id = %s", (schema,))
+                restoring = pool.submit(store.restore_by_id, TEST_OWNER, record)
+                with pytest.raises(concurrent.futures.TimeoutError):
+                    restoring.result(timeout=0.5)
+            result = restoring.result(timeout=10)
+        assert result.ids == []
+        assert result.not_restored[0].reason == "schema_not_found"
 
 
 class TestGetDeletedTool:
