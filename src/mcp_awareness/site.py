@@ -53,7 +53,7 @@ from .agent_keys import AGENT_NAME, MAX_AGENTS
 from .codes import LOCKED_FOR, MAX_WRONG, Codes, Refused
 from .failed_keys import address_group
 from .helpers import safe_url_for_log
-from .oauth import OAuthTokenValidator
+from .oauth import OAuthTokenValidator, same_issuer
 from .oauth_proxy import RateLimiter, resolve_client_ip
 from .schema import Entry, EntryType, make_id, now_utc, to_iso
 
@@ -527,7 +527,9 @@ class SiteMiddleware:
         checked who it is, if it says. None if the sign-in isn't valid."""
         provider = self._find_provider()
         # RFC 9207: the answer names its provider, so another's can't be passed off as it.
-        if (iss is None and provider.names_issuer) or (iss or self._issuer) != self._issuer:
+        if (iss is None and provider.names_issuer) or not same_issuer(
+            iss or self._issuer, self._issuer
+        ):
             logger.warning("Site: a sign-in came back from the wrong provider")
             return None
         tokens = self._redeem(provider, code, verifier)

@@ -1202,6 +1202,10 @@ def _warn_unclaimed() -> None:
         )
 
 
+# Checks OAuth tokens, once _wrap_with_auth has made it.
+_oauth_validator: Any = None
+
+
 def _build_oauth_validator() -> object | None:
     """Create an OAuthTokenValidator if an external issuer is configured."""
     if not OAUTH_ISSUER:
@@ -1222,8 +1226,9 @@ def _build_resource_metadata_url() -> str:
     RFC 9728 requires an absolute URI.  Uses PUBLIC_URL when available,
     falls back to a relative path for local/development use.
     """
-    suffix = "/.well-known/oauth-protected-resource"
-    path = f"{MOUNT_PATH.rstrip('/')}{suffix}"
+    from mcp_awareness.middleware import RESOURCE_METADATA_PATH
+
+    path = f"{MOUNT_PATH.rstrip('/')}{RESOURCE_METADATA_PATH}"
     if PUBLIC_URL:
         return f"{PUBLIC_URL.rstrip('/')}{path}"
     return path
@@ -1231,10 +1236,11 @@ def _build_resource_metadata_url() -> str:
 
 def _wrap_with_auth(app: Any) -> Any:
     """Wrap an ASGI app with AuthMiddleware if auth is required."""
+    global _oauth_validator
     if not AUTH_REQUIRED:
         return app
 
-    oauth_validator = _build_oauth_validator()
+    oauth_validator = _oauth_validator = _build_oauth_validator()
     if not JWT_SECRET and not oauth_validator:
         raise ValueError(
             "AWARENESS_AUTH_REQUIRED=true requires either "
@@ -1270,24 +1276,23 @@ def _wrap_with_oauth_proxy(app: Any) -> Any:
     from mcp_awareness.oauth_proxy import OAuthProxyMiddleware, discover_oidc_endpoints
 
     endpoints = discover_oidc_endpoints(OAUTH_ISSUER)
-    if endpoints:
-        _oauth_proxy = OAuthProxyMiddleware(
-            app,
-            endpoints=endpoints,
-            ban_duration=OAUTH_PROXY_BAN_DURATION,
-            ip_headers=OAUTH_PROXY_IP_HEADERS,
-            rate_limits={
-                "/authorize": OAUTH_PROXY_RATE_AUTHORIZE,
-                "/token": OAUTH_PROXY_RATE_TOKEN,
-                "/register": OAUTH_PROXY_RATE_REGISTER,
-            },
-            rate_window=OAUTH_PROXY_RATE_WINDOW,
-        )
-        logger.info("OAuth proxy: enabled — intercepting /authorize, /token, /register")
-        return _oauth_proxy
-
-    logger.error("OAuth proxy: OIDC discovery failed — proxy disabled")
-    return app
+    _oauth_proxy = OAuthProxyMiddleware(
+        app,
+        endpoints=endpoints,
+        find_endpoints=lambda: discover_oidc_endpoints(OAUTH_ISSUER),
+        ban_duration=OAUTH_PROXY_BAN_DURATION,
+        ip_headers=OAUTH_PROXY_IP_HEADERS,
+        rate_limits={
+            "/authorize": OAUTH_PROXY_RATE_AUTHORIZE,
+            "/token": OAUTH_PROXY_RATE_TOKEN,
+            "/register": OAUTH_PROXY_RATE_REGISTER,
+        },
+        rate_window=OAUTH_PROXY_RATE_WINDOW,
+    )
+    logger.info("OAuth proxy: enabled — intercepting /authorize, /token, /register")
+    if not endpoints:
+        logger.warning("OAuth proxy: the provider can't be reached; asking again when needed")
+    return _oauth_proxy
 
 
 def _wrap_with_site(app: Any, auth: Any) -> Any:
@@ -1421,6 +1426,7 @@ def _run() -> None:
                 host=HOST,
                 port=PORT,
                 mount_path=MOUNT_PATH,
+                find_validator=lambda: _oauth_validator,
             )
 
         auth = _wrap_with_auth(app)
@@ -1445,6 +1451,7 @@ def _run() -> None:
                 host=HOST,
                 port=PORT,
                 mount_path=MOUNT_PATH,
+                find_validator=lambda: _oauth_validator,
             )
 
         auth = _wrap_with_auth(health_app)

@@ -271,7 +271,7 @@ Requires `AWARENESS_DATABASE_URL` environment variable.
    ```
 5. WorkOS handles login UI, PKCE, and token issuance — no additional server setup needed
 
-Other OIDC-compliant providers (Auth0, Cloudflare Access, Keycloak, AWS Cognito) work the same way: set `AWARENESS_OAUTH_ISSUER` to your provider's issuer URL. If yours doesn't say whether emails are verified, see [Resolution order](#resolution-order).
+Other OIDC-compliant providers (Auth0, Cloudflare Access, Keycloak, AWS Cognito) work the same way: set `AWARENESS_OAUTH_ISSUER` to your provider's issuer URL. If it ends in a slash, as Auth0's does, you can write it with or without. If yours doesn't say whether emails are verified, see [Resolution order](#resolution-order).
 
 ## The site
 
@@ -388,7 +388,7 @@ Awareness is an **OAuth 2.1 resource server** — it validates tokens but doesn'
 - **Self-signed JWTs** are validated against `AWARENESS_JWT_SECRET` (symmetric HS256)
 - **OAuth tokens** are validated against the provider's public keys via JWKS (asymmetric RS256/ES256)
 - A named key is recognized by its prefix. For any other token, the server tries self-signed first, then falls back to OAuth validation
-- `/.well-known/oauth-protected-resource` serves RFC 9728 metadata for client discovery
+- `/.well-known/oauth-protected-resource` serves RFC 9728 metadata for client discovery. With `AWARENESS_MOUNT_PATH`, it's also under that path, which is the address a 401 gives
 - 401 responses include `WWW-Authenticate` headers pointing to the OAuth provider
 - The provider's signing keys are cached for 5 minutes and refreshed in the background, so a request whose key is cached never waits for the provider. If a refresh fails or returns no usable keys, the server keeps using the cached keys and waits 30 seconds before trying again, for up to 24 hours after the last successful fetch; after that it drops them until a fetch succeeds. It answers 503 with `Retry-After`, not 401, when it can't get the key a token needs (a fetch gives up after about 5 seconds): it has no keys yet (or dropped them after 24 hours), the token names a key it hasn't seen and the fetch for it failed, or the key set was fetched less than 10 seconds ago (the key may be brand new). Clients then keep their token and retry. A token from another issuer, or a self-signed token that failed, gets 401 without a fetch. The JWKS URI must be http or https, and redirects aren't followed
 - Owner context propagates via `contextvars` through all store and collator methods

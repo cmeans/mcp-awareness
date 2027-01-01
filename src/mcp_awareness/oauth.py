@@ -30,8 +30,10 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from urllib.error import HTTPError
 
+import anyio.to_thread
 import jwt
 from jwt import PyJWK, PyJWKClientConnectionError, PyJWKClientError
 from jwt.api_jwk import PyJWKSet
@@ -104,6 +106,38 @@ def _is_refusal(exc: Exception) -> bool:
     return isinstance(exc, HTTPError) and 400 <= exc.code < 500 and exc.code not in (408, 429)
 
 
+def same_issuer(one: object, other: str) -> bool:
+    """Whether two issuers are the same, with or without a slash at the end.
+
+    Some providers' issuers end in one, such as Auth0's, and it's easily lost in settings.
+    """
+    return isinstance(one, str) and one.removesuffix("/") == other.removesuffix("/")
+
+
+class NowAndThen:
+    """Runs something that blocks, such as asking the provider, off the event loop.
+
+    One at a time, and at most every *interval* seconds. The caller that starts it waits
+    for up to *wait* seconds; the others don't wait.
+    """
+
+    def __init__(self, work: Callable[[], object], interval: float = 30, wait: float = 5) -> None:
+        self._work = work
+        self._interval = interval
+        self._wait = wait
+        self._next = 0.0
+        self._thread: threading.Thread | None = None
+
+    async def __call__(self) -> None:
+        now = time.monotonic()
+        if now < self._next or (self._thread is not None and self._thread.is_alive()):
+            return
+        self._next = now + self._interval
+        self._thread = threading.Thread(target=self._work, daemon=True)
+        self._thread.start()
+        await anyio.to_thread.run_sync(self._thread.join, self._wait, abandon_on_cancel=True)
+
+
 class UserinfoUnavailable(Exception):
     """The provider's userinfo endpoint can't say who a token belongs to right now."""
 
@@ -111,6 +145,11 @@ class UserinfoUnavailable(Exception):
 def _email_verified(claims: dict[str, object]) -> str:
     """ "true" if the provider says it verified the email. Some send it as text."""
     return "true" if str(claims.get("email_verified")).lower() == "true" else "false"
+
+
+def _check_uri(uri: str) -> None:
+    if urllib.parse.urlparse(uri).scheme.lower() not in ("http", "https"):
+        raise ValueError(f"JWKS URI must be http or https: {safe_url_for_log(uri)}")
 
 
 class _SigningKeys:
@@ -127,10 +166,12 @@ class _SigningKeys:
     between PyJWT versions.
     """
 
-    def __init__(self, uri: str, ttl: float) -> None:
-        if urllib.parse.urlparse(uri).scheme.lower() not in ("http", "https"):
-            raise ValueError(f"JWKS URI must be http or https: {safe_url_for_log(uri)}")
+    def __init__(self, uri: str, ttl: float, find_uri: Callable[[], str] | None = None) -> None:
+        """*find_uri*, if given, says where the keys are before each fetch, until one works.
+        It must return well within ``JWKS_FETCH_TIMEOUT``."""
+        _check_uri(uri)
         self.uri = uri
+        self._find_uri = find_uri
         self._ttl = ttl
         self._keys: dict[str, PyJWK] = {}
         self._fetched_at: float | None = None
@@ -326,6 +367,10 @@ class _SigningKeys:
         Uses ``http.client`` directly (no redirects followed), so the
         connection can be cut from another thread at the deadline.
         """
+        if self._find_uri is not None:
+            found = self._find_uri()
+            _check_uri(found)
+            self.uri = found
         url = urllib.parse.urlsplit(self.uri)
         host = url.hostname or ""
         path = (url.path or "/") + (f"?{url.query}" if url.query else "")
@@ -398,6 +443,7 @@ class _SigningKeys:
             raise PyJWKClientConnectionError(
                 f"JWKS from {safe_url_for_log(self.uri)} has no signing keys"
             )
+        self._find_uri = None
         return keys
 
     def _warn_using_cached_keys(self) -> None:
@@ -426,55 +472,86 @@ class OAuthTokenValidator:
         jwks_cache_ttl: float = 300,
     ) -> None:
         self.issuer = issuer.rstrip("/")
+        # For clients, which may compare it letter by letter: as the provider writes it,
+        # or until that's known, as it was given here.
+        self.declared_issuer = issuer
+        self.issuer_known = False
         self.audience = audience
         self.user_claim = user_claim
 
         # JWKS URI: explicit override or auto-discover from OIDC configuration
-        if jwks_uri:
-            self._jwks_uri = jwks_uri
-            self._userinfo_endpoint: str | None = ""
-        else:
-            self._jwks_uri, self._userinfo_endpoint = self._discover_oidc_config()
+        self._has_own_jwks_uri = bool(jwks_uri)
+        self._jwks_uri = jwks_uri or f"{self.issuer}/.well-known/jwks.json"
+        # "" if the provider has none (or isn't asked), None if that's not known yet.
+        self._userinfo_endpoint: str | None = "" if jwks_uri else None
+        self._discovered = False  # whether _jwks_uri is an answer that hasn't been tried yet
+        self._discovery: threading.Thread | None = None  # the latest one for the keys
+        if not jwks_uri:
+            self.discover()
 
         # Refreshed in place every jwks_cache_ttl seconds, kept if a refresh
         # fails, until JWKS_MAX_STALENESS after the last successful fetch.
-        self._signing_keys = _SigningKeys(self._jwks_uri, ttl=jwks_cache_ttl)
+        self._signing_keys = _SigningKeys(
+            self._jwks_uri,
+            ttl=jwks_cache_ttl,
+            find_uri=None if jwks_uri else self._find_jwks_uri,
+        )
 
-    def _discover_oidc_config(self) -> tuple[str, str | None]:
-        """Discover JWKS URI and userinfo endpoint from OpenID configuration.
+    def _find_jwks_uri(self) -> str:
+        """Where the keys are. Asks the provider again if its last answer didn't work.
 
-        The userinfo endpoint is "" if the provider has none, and None if it
-        couldn't be asked.
+        A provider that answers too slowly only costs half of the time a key fetch has:
+        the last known address is then used.
         """
-        userinfo_endpoint: str | None = None
+        if not self._discovered:
+            if self._discovery is None or not self._discovery.is_alive():
+                self._discovery = threading.Thread(target=self.discover, daemon=True)
+                self._discovery.start()
+            self._discovery.join(JWKS_FETCH_TIMEOUT / 2)
+        self._discovered = False
+        return self._jwks_uri
+
+    def discover(self) -> None:
+        """Ask the provider for its issuer, and where its keys and userinfo endpoint are.
+
+        What can't be found out stays as it was.
+        """
         discovery_url = f"{self.issuer}/.well-known/openid-configuration"
         try:
             with urllib.request.urlopen(discovery_url, timeout=10) as resp:
-                config = json.loads(resp.read())
-                jwks = config.get("jwks_uri") or ""
-                userinfo = config.get("userinfo_endpoint") or ""
-                if jwks:
-                    logger.info("Discovered JWKS URI: %s", safe_url_for_log(jwks))
-                if userinfo:
-                    logger.info("Discovered userinfo endpoint: %s", safe_url_for_log(userinfo))
-                return (
-                    str(jwks) or f"{self.issuer}/.well-known/jwks.json",
-                    str(userinfo),
-                )
+                body = resp.read(JWKS_MAX_BYTES + 1)
+            if len(body) > JWKS_MAX_BYTES:
+                raise ValueError(f"response is over {JWKS_MAX_BYTES} bytes")
+            config = json.loads(body)
+            declared = config.get("issuer")
+            jwks, userinfo = config.get("jwks_uri") or "", config.get("userinfo_endpoint") or ""
         except Exception as exc:
             logger.warning(
                 "OIDC discovery request failed for %s: %s",
                 safe_url_for_log(discovery_url),
                 exc,
             )
-            if _is_refusal(exc):
-                userinfo_endpoint = ""
-
-        logger.warning(
-            "OIDC discovery failed for %s, using default JWKS path",
-            safe_url_for_log(self.issuer),
-        )
-        return f"{self.issuer}/.well-known/jwks.json", userinfo_endpoint
+            if _is_refusal(exc) and self._userinfo_endpoint is None:
+                self._userinfo_endpoint = ""
+            return
+        if same_issuer(declared, self.issuer):
+            self.declared_issuer = str(declared)
+        elif declared:
+            logger.warning(
+                "The OAuth provider calls itself %s, not %s: its tokens may be refused",
+                safe_url_for_log(str(declared)),
+                safe_url_for_log(self.issuer),
+            )
+        self.issuer_known = True
+        if self._has_own_jwks_uri:
+            return
+        if jwks:
+            logger.info("Discovered JWKS URI: %s", safe_url_for_log(str(jwks)))
+        if userinfo:
+            logger.info("Discovered userinfo endpoint: %s", safe_url_for_log(str(userinfo)))
+        self._jwks_uri = str(jwks) or f"{self.issuer}/.well-known/jwks.json"
+        self._userinfo_endpoint = str(userinfo)
+        self._discovered = True
 
     def fetch_userinfo(self, token: str) -> dict[str, str]:
         """Fetch user profile from the provider's userinfo endpoint.
@@ -489,10 +566,10 @@ class OAuthTokenValidator:
         """
         endpoint = self._userinfo_endpoint  # read once: other threads may set it
         if endpoint is None:  # the provider was down at startup
-            endpoint = self._discover_oidc_config()[1]
+            self.discover()
+            endpoint = self._userinfo_endpoint
             if endpoint is None:
                 raise UserinfoUnavailable("OIDC discovery failed")
-            self._userinfo_endpoint = endpoint
         if not endpoint:
             return {}
         try:
@@ -532,7 +609,7 @@ class OAuthTokenValidator:
         # issuer is rejected without a fetch (and without a 503 in an outage).
         # Reading `iss` before verifying is only a fast reject: the token is
         # fully verified below, with the issuer checked again.
-        if _unverified_claims(token).get("iss") != self.issuer:
+        if not same_issuer(_unverified_claims(token).get("iss"), self.issuer):
             raise jwt.InvalidIssuerError("Invalid issuer")
         kid = jwt.get_unverified_header(token).get("kid")
         if not isinstance(kid, str) or not kid:
@@ -547,7 +624,7 @@ class OAuthTokenValidator:
         kwargs: dict[str, object] = {
             "key": signing_key,
             "algorithms": ["RS256", "ES256"],
-            "issuer": self.issuer,
+            "issuer": [self.issuer, f"{self.issuer}/"],
         }
         if self.audience:
             kwargs["audience"] = self.audience
@@ -574,7 +651,8 @@ class OAuthTokenValidator:
         if "sub" in payload:
             result["oauth_subject"] = str(payload["sub"])
         if "iss" in payload:
-            result["oauth_issuer"] = str(payload["iss"])
+            # Always without the slash, so that a user stays linked if the provider adds one.
+            result["oauth_issuer"] = self.issuer
         # The app that signed the user in; some providers call it azp.
         if client := payload.get("client_id") or payload.get("azp"):
             result["client_id"] = str(client)

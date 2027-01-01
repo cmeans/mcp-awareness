@@ -35,6 +35,7 @@ from . import caller
 from .agent_keys import KEY_PREFIX, is_well_formed, key_hash
 from .failed_keys import FailedKeys, address_group
 from .health import HEALTH_TIMEOUT
+from .oauth import NowAndThen, OAuthTokenValidator
 from .oauth_proxy import resolve_client_ip
 
 logger = logging.getLogger(__name__)
@@ -195,8 +196,15 @@ class HealthMiddleware:
         await self.app(scope, receive, send)
 
 
+RESOURCE_METADATA_PATH = "/.well-known/oauth-protected-resource"
+
+
 class WellKnownMiddleware:
-    """Serve /.well-known/oauth-protected-resource (RFC 9728)."""
+    """Serve /.well-known/oauth-protected-resource (RFC 9728).
+
+    With a secret path it's there too, because that's the address a 401 gives, and a
+    firewall may let nothing else through.
+    """
 
     def __init__(
         self,
@@ -206,14 +214,32 @@ class WellKnownMiddleware:
         mount_path: str = "",
         host: str = "localhost",
         port: int = 8420,
+        find_validator: Callable[[], OAuthTokenValidator | None] = lambda: None,
     ) -> None:
+        """*find_validator* gives what checks the tokens: it knows how the provider writes
+        its issuer, which clients may compare letter by letter."""
         self.app = app
-        self.oauth_issuer = oauth_issuer.rstrip("/")
+        self.oauth_issuer = oauth_issuer
+        self._find_validator = find_validator
+        self._ask_provider = NowAndThen(self._discover)
         mount_path = self.mount_path = mount_path.rstrip("/")
+        self._paths = (RESOURCE_METADATA_PATH, mount_path + RESOURCE_METADATA_PATH)
         # Static resource URL if public_url is configured
         self._static_resource_url = (
             f"{public_url.rstrip('/')}{mount_path}/mcp" if public_url else ""
         )
+
+    def _discover(self) -> None:
+        if validator := self._find_validator():
+            validator.discover()
+
+    async def _issuer(self) -> str:
+        validator = self._find_validator()
+        if validator is None:
+            return self.oauth_issuer
+        if not validator.issuer_known:
+            await self._ask_provider()
+        return validator.declared_issuer
 
     def _resource_url(self, scope: Scope) -> str:
         """Derive the resource URL from config or request headers."""
@@ -229,10 +255,10 @@ class WellKnownMiddleware:
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http":
             path = scope.get("path", "")
-            if path == "/.well-known/oauth-protected-resource":
+            if path in self._paths:
                 metadata = {
                     "resource": self._resource_url(scope),
-                    "authorization_servers": [self.oauth_issuer],
+                    "authorization_servers": [await self._issuer()],
                     "token_methods": ["Bearer"],
                 }
                 resp = JSONResponse(metadata)
@@ -359,7 +385,9 @@ class AuthMiddleware:
         # (the server's _public_health_check). Root /health shows the same either way.
         self._health_paths: set[str] = set()
         if prefix:
-            self._public_paths |= {f"{prefix}{HEALTH_PATH}", f"{prefix}{LIVENESS_PATH}"}
+            self._public_paths |= {
+                f"{prefix}{path}" for path in (HEALTH_PATH, LIVENESS_PATH, RESOURCE_METADATA_PATH)
+            }
             self._health_paths.add(f"{prefix}{HEALTH_PATH}")
         self.jwt_secret = jwt_secret
         self.algorithm = algorithm
@@ -714,8 +742,6 @@ class AuthMiddleware:
         import asyncio
 
         from jwt import PyJWKClientConnectionError
-
-        from .oauth import OAuthTokenValidator
 
         validator: OAuthTokenValidator = self.oauth_validator  # type: ignore[assignment]
         try:
