@@ -171,8 +171,13 @@ class Store(Protocol):
         """
         ...
 
-    def get_entry_by_id(self, owner_id: str, entry_id: str) -> Entry | None:
-        """Get a single active entry by ID, or None if not found or deleted."""
+    def get_entry_by_id(
+        self, owner_id: str, entry_id: str, *, history: bool = True
+    ) -> Entry | None:
+        """Get a single active entry by ID, or None if not found or deleted.
+
+        With its change history, unless *history* is false.
+        """
         ...
 
     def get_entries_by_ids(self, owner_id: str, entry_ids: list[str]) -> list[Entry]:
@@ -271,8 +276,12 @@ class Store(Protocol):
         since: datetime | None = None,
         limit: int | None = None,
         offset: int | None = None,
+        history: bool = False,
     ) -> list[Entry]:
-        """Get all soft-deleted entries (the trash), ordered by deletion time."""
+        """Soft-deleted entries (the trash), ordered by deletion time.
+
+        Without their change history, unless *history* is set.
+        """
         ...
 
     def restore_by_id(self, owner_id: str, entry_id: str) -> bool:
@@ -383,6 +392,7 @@ class Store(Protocol):
         tags: list[str] | None = None,
         limit: int | None = None,
         entry_id: str | None = None,
+        offset: int | None = None,
     ) -> list[Entry]:
         """Get intention entries, optionally filtered by state, source, tags, or ID."""
         ...
