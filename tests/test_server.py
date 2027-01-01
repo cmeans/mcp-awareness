@@ -7332,6 +7332,11 @@ class TestReplySize:
         assert (len(rest["entries"]), rest["has_more"]) == (1, False)
         for i in range(3):
             await server_mod.remind(source="s", tags=[], goal=str(i), learned_from="t")
+        rest = json.loads(await server_mod.get_intentions(limit=20000, offset=2))
+        assert (len(rest["entries"]), rest["offset"], rest["has_more"]) == (1, 2, False)
+        for wrong in ({"limit": -1}, {"offset": -1}):
+            with pytest.raises(ToolError, match="must be non-negative"):
+                await server_mod.get_intentions(**wrong)
         for read in (server_mod.get_intentions, server_mod.get_unread):
             page = json.loads(await read(limit=20000))
             assert (len(page["entries"]), page["limit"], page["has_more"]) == (2, 2, True)

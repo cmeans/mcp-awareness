@@ -1112,8 +1112,9 @@ class PostgresStore:
         since: datetime | None = None,
         limit: int | None = None,
         offset: int | None = None,
+        history: bool = False,
     ) -> list[Entry]:
-        """Get all soft-deleted entries (the trash)."""
+        """Soft-deleted entries (the trash), without their change history unless it's asked for."""
         clauses: list[psql.SQL] = [psql.SQL("owner_id = %s"), psql.SQL("deleted IS NOT NULL")]
         params: list[Any] = [owner_id]
         if since is not None:
@@ -1127,7 +1128,11 @@ class PostgresStore:
         if offset is not None:
             limit_clause += psql.SQL(" OFFSET %s")
             params.append(offset)
-        query = psql.SQL(_load_sql("get_deleted")).format(where=where, limit_clause=limit_clause)
+        query = psql.SQL(_load_sql("get_deleted")).format(
+            data=psql.SQL("data" if history else "data - 'changelog'"),
+            where=where,
+            limit_clause=limit_clause,
+        )
         with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             self._set_rls_context(cur, owner_id)
             cur.execute(query, tuple(params))
@@ -1502,6 +1507,7 @@ class PostgresStore:
         tags: list[str] | None = None,
         limit: int | None = None,
         entry_id: str | None = None,
+        offset: int | None = None,
     ) -> list[Entry]:
         """Get intention entries, optionally filtered by state, source, tags, or ID."""
         clauses: list[psql.SQL] = [psql.SQL("type = %s")]
@@ -1520,7 +1526,7 @@ class PostgresStore:
             clauses.append(psql.SQL("id = %s"))
             params.append(entry_id)
         where = psql.SQL(" AND ").join(clauses)
-        return self._query_entries(owner_id, where, tuple(params), limit=limit)
+        return self._query_entries(owner_id, where, tuple(params), limit=limit, offset=offset)
 
     def update_intention_state(
         self,

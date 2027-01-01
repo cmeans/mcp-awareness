@@ -40,7 +40,7 @@ VALID_ALERT_TYPES = {"threshold", "structural", "baseline"}
 VALID_URGENCY = {"low", "normal", "high"}
 
 DEFAULT_QUERY_LIMIT = 100
-# The most full entries in one reply, so that one call can't use up the memory (#561).
+# The most entries in one reply, to keep the memory that one call takes down (#561).
 MAX_QUERY_LIMIT = 200
 
 

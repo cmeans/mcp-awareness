@@ -396,7 +396,7 @@ If you believe you've found a security issue in `mcp-awareness`, please do **not
 - Store introspection: `get_stats` for entry counts, schemas and tool-call counts and reply sizes, `get_tags` for tag discovery
 - Soft delete with 30-day trash, dry-run confirmation for bulk operations
 - Delete and restore by tags with AND logic
-- Pagination (`limit`/`offset`) on all list queries
+- Pagination (`limit`/`offset`) on list queries, at most 200 entries at once
 - Links between entries: set with `related_ids`, found in both directions with `get_related`
 - **Schema + record entry types** — typed data contracts via JSON Schema Draft 2020-12 (`register_schema`), with records (`create_record`) that validate on write and re-validate on update. Schemas are immutable; family + version form the `logical_key`. Per-owner storage with a shared `_system` namespace for built-in shapes. Schema deletion blocked while live records reference a version
 

@@ -1586,13 +1586,13 @@ async def get_deleted(
     limit, offset = pv
     assert limit is not None  # _validate_pagination guarantees a default
     since_dt = _validate_timestamp(since, "since")
+    history = include_history == "true" and mode != "list"
     entries = _srv.store.get_deleted(
-        _srv._owner_id(), since=since_dt, limit=limit + 1, offset=offset
+        _srv._owner_id(), since=since_dt, limit=limit + 1, offset=offset, history=history
     )
     if mode == "list":
         page = _paginate([e.to_list_dict() for e in entries], limit, offset)
     else:
-        history = include_history == "true"
         page = _paginate([e.to_dict(history=history) for e in entries], limit, offset)
     return to_reply(page)
 
@@ -1836,6 +1836,7 @@ async def get_intentions(
     mode: str | None = None,
     limit: int | None = None,
     entry_id: str | None = None,
+    offset: int | None = None,
 ) -> str:
     """Get intentions, optionally filtered by state, source, tags, or ID.
     Valid states: 'pending', 'fired', 'active', 'completed', 'snoozed', 'cancelled'.
@@ -1847,21 +1848,33 @@ async def get_intentions(
     mode: omit for full entries, 'list' for metadata only, with long goals
     shortened (`goal_cut`). For earlier states, use
     get_knowledge(entry_type='intention', include_history='true').
-    limit: at most 200 (default 100). If has_more is true, narrow it with the filters, or
-    page through get_knowledge(entry_type='intention').
+    Use limit/offset for pagination (e.g., limit=10, offset=0 for first page).
+    A page has at most 200 entries; has_more says if there are more.
     This tool always returns structured JSON."""
-    pv = _validate_pagination(limit, None)
+    pv = _validate_pagination(limit, offset)
     if isinstance(pv, str):
-        _error_response("invalid_parameter", pv, retryable=False, param="limit", value=limit)
-    limit, _ = pv
+        _error_response(
+            "invalid_parameter",
+            pv,
+            retryable=False,
+            param="limit" if "limit" in pv else "offset",
+            value=limit if "limit" in pv else offset,
+        )
+    limit, offset = pv
     assert limit is not None  # _validate_pagination guarantees a default
     entries = _srv.store.get_intentions(
-        _srv._owner_id(), state=state, source=source, tags=tags, limit=limit + 1, entry_id=entry_id
+        _srv._owner_id(),
+        state=state,
+        source=source,
+        tags=tags,
+        limit=limit + 1,
+        entry_id=entry_id,
+        offset=offset,
     )
     if mode == "list":
-        page = _paginate([e.to_list_dict() for e in entries], limit, None)
+        page = _paginate([e.to_list_dict() for e in entries], limit, offset)
     else:
-        page = _paginate([e.to_dict() for e in entries], limit, None)
+        page = _paginate([e.to_dict() for e in entries], limit, offset)
     return to_reply(page)
 
 
@@ -2362,6 +2375,7 @@ async def get_approval_requests(
     """See what was asked of the user with request_approval, newest first, and the answers.
     request_id: only this request.
     state is waiting, approved, declined, canceled or expired.
+    Use limit/offset for pagination, at most 200 requests at once.
     This tool always returns structured JSON."""
     pv = _validate_pagination(limit, offset)
     if isinstance(pv, str):

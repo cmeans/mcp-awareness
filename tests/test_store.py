@@ -4107,11 +4107,66 @@ def test_history_is_loaded_only_when_asked_for(store, monkeypatch):
 
     assert not has_history(lambda: store.get_knowledge(TEST_OWNER))
     assert not has_history(lambda: store.get_unread(TEST_OWNER))
+    assert not has_history(lambda: store.get_entries_without_embeddings(TEST_OWNER, "m"))
     assert not has_history(lambda: store.semantic_search(TEST_OWNER, None, "m", "zebra"))
     assert not has_history(lambda: store.get_entry_by_id(TEST_OWNER, entry.id, history=False))
     assert has_history(lambda: store.get_entry_by_id(TEST_OWNER, entry.id))
     assert has_history(lambda: store.get_knowledge(TEST_OWNER, include_history="true"))
     assert has_history(lambda: store.get_knowledge(TEST_OWNER, include_history="only"))
+
+    store.upsert_embedding(TEST_OWNER, entry.id, "m", 768, "hash", [0.1] * 768)
+    assert not has_history(lambda: store.get_stale_embeddings(TEST_OWNER, "m"))
+    store.soft_delete_by_id(TEST_OWNER, entry.id)
+    assert not has_history(lambda: store.get_deleted(TEST_OWNER))
+    assert has_history(lambda: store.get_deleted(TEST_OWNER, history=True))
+
+
+def test_patterns_come_without_their_history(store):
+    data = {"description": "one", "conditions": {}, "effect": "e", "changelog": [{"old": "x"}]}
+    store.add(
+        TEST_OWNER,
+        Entry(
+            id=make_id(),
+            type=EntryType.PATTERN,
+            source="s",
+            tags=[],
+            created=now_utc(),
+            expires=None,
+            data=data,
+        ),
+    )
+    (pattern,) = (one for some in store.get_all_patterns(TEST_OWNER).values() for one in some)
+    assert pattern.data["description"] == "one"
+    assert "changelog" not in pattern.data
+
+
+def test_pages_are_in_order(store):
+    """The next page starts after the last one, so the order within a page counts."""
+    for i in (2, 0, 3, 1):
+        created = now_utc() - timedelta(hours=i)
+        store.add(
+            TEST_OWNER,
+            Entry(
+                id=f"id-{i}",
+                type=EntryType.NOTE,
+                source="s",
+                tags=[],
+                created=created,
+                expires=None,
+                data={"description": str(i)},
+            ),
+        )
+    newest_first = ["id-0", "id-1", "id-2", "id-3"]
+    assert [e.id for e in store.get_unread(TEST_OWNER)] == newest_first
+    missing = store.get_entries_without_embeddings(TEST_OWNER, "m")
+    assert [e.id for e in missing] == newest_first
+    for entry_id in newest_first:
+        store.upsert_embedding(TEST_OWNER, entry_id, "m", 768, "hash", [0.1] * 768)
+    stale = store.get_stale_embeddings(TEST_OWNER, "m")
+    assert [e.id for e in stale] == newest_first
+    for entry_id in ("id-2", "id-0", "id-1"):
+        store.soft_delete_by_id(TEST_OWNER, entry_id)
+    assert [e.id for e in store.get_deleted(TEST_OWNER)] == ["id-1", "id-0", "id-2"]
 
 
 def test_only_the_page_is_unpacked_to_leave_out_its_history(store):
