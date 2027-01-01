@@ -288,6 +288,24 @@ async def test_only_a_browser_sign_in_counts(
         assert same.status_code == 404
 
 
+@pytest.mark.parametrize("configured", ["", "/"])
+async def test_a_provider_whose_issuer_ends_in_a_slash(
+    browser: httpx2.AsyncClient,
+    provider: Provider,
+    pg_dsn: str,
+    monkeypatch: pytest.MonkeyPatch,
+    configured: str,
+) -> None:
+    """Auth0's does. The user linked without it is found."""
+    issuer = provider.issuer
+    provider.issuer = issuer + configured
+    app = _app(provider, monkeypatch)
+    provider.issuer = issuer + "/"
+    async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url=SITE) as client:
+        assert (await _finish(client, provider, await _start(client))).status_code == 303
+    assert [owner for _, owner in _sessions(pg_dsn)] == [TEST_OWNER]
+
+
 @pytest.mark.parametrize(
     "changes",
     [

@@ -1477,3 +1477,37 @@ def test_a_mount_path_that_ends_in_a_slash(public_url: str) -> None:
     app = WellKnownMiddleware(_dummy_app, "https://idp.example.com", public_url, "/secret/")
     scope = {"type": "http", "scheme": "https", "headers": [(b"host", b"a.example.com")]}
     assert app._resource_url(scope) == "https://a.example.com/secret/mcp"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("mount", ["", "/s3cret"])
+async def test_the_address_a_401_gives_answers(monkeypatch: pytest.MonkeyPatch, mount: str) -> None:
+    """Through the server's own wiring; nothing else under the secret path opens up."""
+    import httpx2
+
+    issuer = "https://tenant.auth0.example.com/"
+    for name, value in {
+        "TRANSPORT": "streamable-http",
+        "AUTH_REQUIRED": True,
+        "MOUNT_PATH": mount,
+        "OAUTH_ISSUER": issuer,
+        "OAUTH_JWKS_URI": f"{issuer}keys",
+        "PUBLIC_URL": "https://a.example.com",
+        "SITE_URL": "",
+    }.items():
+        monkeypatch.setattr(server_mod, name, value)
+    served: list[Any] = []
+    monkeypatch.setattr(server_mod, "_serve", served.append)
+    server_mod._run()
+    transport = httpx2.ASGITransport(app=served[0])
+    async with httpx2.AsyncClient(transport=transport, base_url="https://a.example.com") as client:
+        refused = await client.get(f"{mount}/mcp")
+        assert refused.status_code == 401
+        address = refused.headers["www-authenticate"].split('resource_metadata="')[1].split('"')[0]
+        reply = await client.get(address)
+        assert reply.status_code == 200
+        assert reply.json()["resource"] == f"https://a.example.com{mount}/mcp"
+        assert reply.json()["authorization_servers"] == [issuer]  # as the provider writes it
+        if mount:
+            for path in ("/other", "/oauth-protected-resource/x"):
+                assert (await client.get(f"{mount}/.well-known{path}")).status_code == 401

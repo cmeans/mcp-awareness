@@ -35,6 +35,7 @@ import time
 import urllib.error
 import urllib.request
 from collections import OrderedDict
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import parse_qs
@@ -42,6 +43,7 @@ from urllib.parse import parse_qs
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from .helpers import safe_url_for_log
+from .oauth import NowAndThen
 
 logger = logging.getLogger(__name__)
 
@@ -230,7 +232,7 @@ def discover_oidc_endpoints(issuer: str) -> dict[str, str | None] | None:
 
     Returns a dict with ``authorization_endpoint``, ``token_endpoint``,
     and ``registration_endpoint`` (may be None).  Returns None on failure.
-    Endpoints are pinned at startup — never re-discovered from client input.
+    Once found, endpoints are pinned — never re-discovered from client input.
     """
     discovery_url = f"{issuer.rstrip('/')}/.well-known/openid-configuration"
     try:
@@ -298,14 +300,18 @@ class OAuthProxyMiddleware:
     def __init__(
         self,
         app: ASGIApp,
-        endpoints: dict[str, str | None],
+        endpoints: dict[str, str | None] | None,
         ban_duration: int = 3600,
         ip_headers: list[str] | None = None,
         rate_limits: dict[str, int] | None = None,
         rate_window: int = 60,
+        find_endpoints: Callable[[], dict[str, str | None] | None] = lambda: None,
     ) -> None:
+        """*find_endpoints* is asked when they're needed, if *endpoints* has none yet."""
         self._app = app
-        self._endpoints = endpoints
+        self._endpoints = endpoints or {}
+        self._find_endpoints = find_endpoints
+        self._ask_provider = NowAndThen(self._discover)
         self._ip_headers = ip_headers
         self._stats = ProxyStats()
         limits = rate_limits or {}
@@ -348,6 +354,9 @@ class OAuthProxyMiddleware:
                 len(ip_headers),
                 "y" if len(ip_headers) == 1 else "ies",
             )
+
+    def _discover(self) -> None:
+        self._endpoints = self._find_endpoints() or {}
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         """ASGI entry point."""
@@ -400,6 +409,17 @@ class OAuthProxyMiddleware:
                 429,
                 {"error": "rate_limited"},
                 extra_headers=[(b"retry-after", b"60")],
+            )
+            return
+
+        if not self._endpoints:  # the provider was down when the server started
+            await self._ask_provider()
+        if not self._endpoints:
+            await self._send_json(
+                send,
+                503,
+                {"error": "temporarily_unavailable"},
+                extra_headers=[(b"retry-after", b"30")],
             )
             return
 
