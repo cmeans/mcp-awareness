@@ -3604,8 +3604,8 @@ class TestReadActionTracking:
                 data={"description": "popular entry"},
             ),
         )
-        s.log_read(TEST_OWNER, [entry.id], tool_used="test")
-        s.log_read(TEST_OWNER, [entry.id], tool_used="test")
+        s.log_read(TEST_OWNER, [entry.id], tool_used="test", platform="dev")
+        s.log_read(TEST_OWNER, [entry.id], tool_used="test", platform="qa")
         # A list-mode call isn't a read itself (#425), so the count stays at 2
         listing = json.loads(await server_mod.get_knowledge(mode="list"))["entries"]
         assert len(listing) >= 1

@@ -225,11 +225,11 @@ Written by agents via `create_record`. Content in `data.content`; pinned schema 
 - **In-place updates:** `update_entry` changes `description`, `tags`, `source`, `content`, `content_type`, `language` and `related_ids` on `note`, `pattern`, `context`, `preference`, `intention` and `record` entries. Record content is re-validated against the pinned schema. `content` is refused on `preference` and `intention` entries: a preference's `value` is changed with `set_preference`, and an intention's `goal` can't be changed (`update_intention` changes its `state`). `status`, `alert`, `suppression` and `schema` entries can't be updated this way: status and alerts are replaced by reporting them again, and a schema changes only by registering a new version.
 - **Change tracking:** `update_entry` appends previous field values to the `changelog` array in `data`. Use `get_knowledge(include_history="true")` to see changes (for intentions and records, also pass `entry_type`), or `include_history="only"` to find entries that have been modified.
 - **Hard deletes:** The API only performs soft deletes. Manual SQL `DELETE` statements bypass the trash — that data is gone permanently. Back up regularly.
-- **Read/action cleanup:** The `reads` and `actions` tables use `ON DELETE CASCADE` on `entry_id`. This means read and action records are automatically removed when an entry is **hard deleted** (auto-purge or manual SQL). Soft delete (`delete_entry`) does **not** cascade — reads and actions persist for trashed entries until the 30-day purge.
+- **Read/action cleanup:** The `reads`, `read_totals` and `actions` tables use `ON DELETE CASCADE` on `entry_id`. This means read and action records are automatically removed when an entry is **hard deleted** (auto-purge or manual SQL). Soft delete (`delete_entry`) does **not** cascade — reads and actions persist for trashed entries until the 30-day purge.
 
 ## Table: `reads`
 
-Auto-populated when `get_knowledge`, `get_alerts`, `search` (and its `semantic_search` alias) or `get_related` return full entries: one row per returned entry. Calls with `mode='list'` return metadata only and write no rows, so they don't change `read_count` or `last_read`. Fire-and-forget — read log failures never block tool responses.
+Auto-populated when `get_knowledge`, `get_alerts`, `search` (and its `semantic_search` alias) or `get_related` return full entries: one row per returned entry, unless the same caller read that entry in the last hour. Rows are deleted after 7 days by the background cleanup, in batches; the totals stay in [`read_totals`](#table-read_totals). Calls with `mode='list'` return metadata only and write no rows, so they don't change `read_count` or `last_read`. Fire-and-forget — read log failures never block tool responses.
 
 | Column | Type | Nullable | Description |
 |--------|------|----------|-------------|
@@ -237,7 +237,7 @@ Auto-populated when `get_knowledge`, `get_alerts`, `search` (and its `semantic_s
 | `owner_id` | TEXT | No | Owner identifier. Denormalized from the entry for direct query scoping and RLS. |
 | `entry_id` | TEXT | No | References `entries(id)` with `ON DELETE CASCADE`. |
 | `timestamp` | TIMESTAMPTZ | No | When the read occurred. Default: `now()`. |
-| `platform` | TEXT | Yes | Which platform performed the read (e.g., `"claude-code"`). |
+| `platform` | TEXT | Yes | Who read it: the registered agent whose key was used, or the app that signed the user in. The name comes from the sign-in. `NULL`: not known, or read before this was recorded. |
 | `tool_used` | TEXT | Yes | Which tool triggered the read (e.g., `"get_knowledge"`). |
 
 ### Indexes
@@ -247,6 +247,20 @@ Auto-populated when `get_knowledge`, `get_alerts`, `search` (and its `semantic_s
 | `idx_reads_owner` | `owner_id` | B-tree | Filter by owner |
 | `idx_reads_entry` | `entry_id` | B-tree | Look up reads for a specific entry |
 | `idx_reads_timestamp` | `timestamp` | B-tree | Time-range queries |
+
+## Table: `read_totals`
+
+How often each entry was read by whom, and when last. It gives `read_count` and `last_read` in lists, `get_unread` goes by it, and it's how a repeated read is recognized. The trigger `reads_count` on `reads` adds every new row there. Deleting rows from `reads` doesn't change it.
+
+| Column | Type | Nullable | Description |
+|--------|------|----------|-------------|
+| `entry_id` | TEXT | No | References `entries(id)` with `ON DELETE CASCADE`. |
+| `owner_id` | TEXT | No | Who read it. It differs from the entry's owner for shared `_system` entries. |
+| `reader` | TEXT | No | `platform` of the reads it counts, or `''` if that's `NULL`. |
+| `read_count` | BIGINT | No | Logged reads. Until 2027, each repeated read counted too. |
+| `last_read` | TIMESTAMPTZ | No | The last logged read. |
+
+The primary key is `entry_id, owner_id, reader`. RLS: enabled and forced, with `owner_isolation` and `owner_insert` policies on `owner_id`, like `reads`.
 
 ## Table: `actions`
 

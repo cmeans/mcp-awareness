@@ -19,7 +19,7 @@
 import concurrent.futures
 import threading
 import time
-from datetime import UTC
+from datetime import UTC, timedelta
 
 import psycopg
 import pytest
@@ -1329,9 +1329,8 @@ def test_get_read_counts(store):
             data={"description": "unpopular"},
         ),
     )
-    store.log_read(TEST_OWNER, [e1.id], tool_used="test")
-    store.log_read(TEST_OWNER, [e1.id], tool_used="test")
-    store.log_read(TEST_OWNER, [e1.id], tool_used="test")
+    for agent in ("a", "b", "c"):
+        store.log_read(TEST_OWNER, [e1.id], tool_used="test", platform=agent)
 
     counts = store.get_read_counts(TEST_OWNER, [e1.id, e2.id])
     assert counts[e1.id]["read_count"] == 3
@@ -3959,3 +3958,101 @@ def test_upsert_by_logical_key_record_onto_note_is_refused(store):
     assert saved.data["content"] == "text"
     assert "schema_ref" not in saved.data
     assert "changelog" not in saved.data
+
+
+# ------------------------------------------------------------------
+# The log of reads: repeats, totals and cleanup
+# ------------------------------------------------------------------
+
+
+def _readable(store, owner=TEST_OWNER):
+    data = {"description": "readable"}
+    entry = Entry(
+        id=make_id(),
+        type=EntryType.NOTE,
+        source="s",
+        tags=[],
+        created=now_utc(),
+        expires=None,
+        data=data,
+    )
+    return store.add(owner, entry).id
+
+
+def _age_reads(store, hours):
+    with store._pool.connection() as conn:
+        for table, column in (("reads", "timestamp"), ("read_totals", "last_read")):
+            query = f"UPDATE {table} SET {column} = {column} - make_interval(hours => %s)"
+            conn.execute(query, (hours,))
+
+
+def _count(store, entry_id, owner=TEST_OWNER):
+    return store.get_read_counts(owner, [entry_id]).get(entry_id, {}).get("read_count", 0)
+
+
+def test_a_repeated_read_is_logged_once_an_hour(store):
+    from mcp_awareness import caller
+
+    first, second = _readable(store), _readable(store)
+    with caller.acting_as(caller.Caller("dev", "key")):
+        store.log_read(TEST_OWNER, [first], "search")
+        store.log_read(TEST_OWNER, [second, first], "get_knowledge")
+    assert (_count(store, first), _count(store, second)) == (1, 1)
+    # Someone else's read counts, and so does one by a caller that isn't known.
+    with caller.acting_as(caller.Caller("qa", "key")):
+        store.log_read(TEST_OWNER, [first], "search")
+    for _ in range(2):
+        store.log_read(TEST_OWNER, [first], "search")
+    assert _count(store, first) == 3
+    assert {r["platform"] for r in store.get_reads(TEST_OWNER, entry_id=first)} == {
+        "dev",
+        "qa",
+        None,
+    }
+    _age_reads(store, 1)
+    with caller.acting_as(caller.Caller("dev", "key")):
+        store.log_read(TEST_OWNER, [first], "search")
+    assert _count(store, first) == 4
+
+
+def test_totals_stay_when_old_reads_are_deleted(store):
+    other = "read-cleanup-owner"
+    try:
+        ids = {owner: _readable(store, owner) for owner in (TEST_OWNER, other)}
+        for owner, entry_id in ids.items():
+            store.log_read(owner, [entry_id], "search")
+        _age_reads(store, 7 * 24 - 1)
+        store._do_cleanup()
+        assert all(store.get_reads(owner) for owner in ids)
+        _age_reads(store, 2)
+        before = {owner: store.get_read_counts(owner, [i]) for owner, i in ids.items()}
+        store._do_cleanup()
+        for owner, entry_id in ids.items():
+            assert store.get_reads(owner) == [] and store.get_unread(owner) == []
+            assert store.get_read_counts(owner, [entry_id]) == before[owner] != {}
+        assert len(store.get_unread(TEST_OWNER, since=now_utc() + timedelta(hours=1))) == 1
+    finally:
+        store.clear(other)
+
+
+def test_a_cleanup_deletes_a_limited_number_of_reads(store, monkeypatch):
+    from mcp_awareness import postgres_store
+
+    monkeypatch.setattr(postgres_store, "_READ_CLEANUP_BATCH", 2)
+    monkeypatch.setattr(postgres_store, "_READ_CLEANUP_BATCHES", 2)
+    store.log_read(TEST_OWNER, [_readable(store) for _ in range(5)], "search")
+    _age_reads(store, 8 * 24)
+    store._do_cleanup()
+    assert len(store.get_reads(TEST_OWNER)) == 1
+    store._do_cleanup()
+    assert store.get_reads(TEST_OWNER) == []
+
+
+def test_read_cleanup_logs_errors(store, caplog, monkeypatch):
+    def broken(*args, **kwargs):
+        raise RuntimeError("no connection")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(store._pool, "connection", broken)
+        store._cleanup_reads()
+    assert "Read cleanup failed: RuntimeError: no connection" in caplog.text

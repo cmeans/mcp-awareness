@@ -65,6 +65,13 @@ _DEFAULT_OWNER = default_owner()
 
 # How long tool-call rows are kept before the background cleanup deletes them.
 TOOL_CALL_RETENTION_DAYS = 90
+# Single reads are kept this long. Their totals stay.
+READ_RETENTION_DAYS = 7
+# The same caller reading the same entry again within this time isn't logged.
+READ_REPEAT = timedelta(hours=1)
+# How many reads one cleanup deletes at most: this many batches, each in its own transaction.
+_READ_CLEANUP_BATCHES = 10
+_READ_CLEANUP_BATCH = 5000
 
 logger = logging.getLogger(__name__)
 
@@ -283,6 +290,32 @@ class PostgresStore:
         except Exception as exc:
             logger.error("Cleanup failed: %s: %s", type(exc).__name__, exc)
         self._cleanup_tool_calls()
+        self._cleanup_reads()
+
+    def _cleanup_reads(self) -> None:
+        """Delete single reads older than the retention period, for every owner.
+
+        The first time there can be millions, so each run deletes a limited number, in
+        small batches. The next runs delete the rest.
+        """
+        try:
+            cutoff = datetime.now(UTC) - timedelta(days=READ_RETENTION_DAYS)
+            for _ in range(_READ_CLEANUP_BATCHES):
+                with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+                    cur.execute(_load_sql("get_read_owners_before"), (cutoff, _READ_CLEANUP_BATCH))
+                    owners = [row["owner_id"] for row in cur.fetchall()]
+                deleted = 0
+                for owner_id in owners:
+                    with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+                        self._set_rls_context(cur, owner_id)
+                        cur.execute(
+                            _load_sql("cleanup_reads"), (owner_id, cutoff, _READ_CLEANUP_BATCH)
+                        )
+                        deleted += cur.rowcount
+                if not deleted:
+                    return
+        except Exception as exc:
+            logger.error("Read cleanup failed: %s: %s", type(exc).__name__, exc)
 
     def _cleanup_tool_calls(self) -> None:
         """Delete tool-call rows older than the retention period, for every owner.
@@ -1120,17 +1153,24 @@ class PostgresStore:
     def log_read(
         self, owner_id: str, entry_ids: list[str], tool_used: str, platform: str | None = None
     ) -> None:
-        """Log that entries were read. Fire-and-forget — failures are silent."""
+        """Log that entries were read. Fire-and-forget — failures are silent.
+
+        ``platform`` is who read them, by default the caller the sign-in names. An entry
+        the same one read in the last hour isn't logged again.
+        """
         if not entry_ids:
             return
+        who = caller.current.get()
+        if platform is None and who:
+            platform = who.id
+        since = datetime.now(UTC) - READ_REPEAT
         try:
             with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
                 self._set_rls_context(cur, owner_id)
-                for eid in entry_ids:
-                    cur.execute(
-                        _load_sql("log_read"),
-                        (owner_id, eid, platform, tool_used),
-                    )
+                cur.execute(
+                    _load_sql("log_read"),
+                    (owner_id, platform, tool_used, entry_ids, owner_id, platform, since),
+                )
         except Exception:
             logger.debug("log_read failed", exc_info=True)
 
@@ -1349,12 +1389,10 @@ class PostgresStore:
     ) -> list[Entry]:
         """Get entries with zero reads (optionally since a timestamp). Cleanup candidates."""
         since_clause = psql.SQL("")
-        # since_clause appears before owner_id in SQL, so since param must come first
-        params: list[Any] = []
+        params: list[Any] = [owner_id]
         if since:
-            since_clause = psql.SQL("AND r.timestamp >= %s")
+            since_clause = psql.SQL("AND t.last_read >= %s")
             params.append(since)
-        params.append(owner_id)
         limit_clause = psql.SQL("")
         if limit is not None:
             limit_clause = psql.SQL(" LIMIT %s")
@@ -1420,17 +1458,15 @@ class PostgresStore:
         """Get read_count and last_read for a list of entry IDs. For list mode enrichment."""
         if not entry_ids:
             return {}
-        placeholders = psql.SQL(",").join(psql.SQL("%s") for _ in entry_ids)
-        query = psql.SQL(_load_sql("get_read_counts")).format(placeholders=placeholders)
         with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             self._set_rls_context(cur, owner_id)
-            cur.execute(query, (owner_id, *entry_ids))
+            cur.execute(_load_sql("get_read_counts"), (owner_id, entry_ids))
             rows = cur.fetchall()
         result: dict[str, dict[str, Any]] = {}
         for r in rows:
             result[r["entry_id"]] = {
-                "read_count": r["cnt"],
-                "last_read": to_iso(r["last"]) if r["last"] else None,
+                "read_count": r["read_count"],
+                "last_read": to_iso(r["last_read"]),
             }
         return result
 
@@ -2205,6 +2241,7 @@ class PostgresStore:
             # First, because approving a request locks them before anything else.
             cur.execute(_load_sql("clear_one_time_codes"), (owner_id,))
             cur.execute(_load_sql("clear_reads"), (owner_id,))
+            cur.execute(_load_sql("clear_read_totals"), (owner_id,))
             cur.execute(_load_sql("clear_tool_calls"), (owner_id,))
             cur.execute(_load_sql("clear_actions"), (owner_id,))
             cur.execute(_load_sql("clear_embeddings"), (owner_id,))

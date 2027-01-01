@@ -702,3 +702,82 @@ def test_reply_sizes_migration(migration_test_dsn: str) -> None:
     with psycopg.connect(dsn) as conn:
         conn.execute(old)
         assert conn.execute("SELECT count(*) FROM tool_calls").fetchone() == (3,)
+
+
+class TestReadTotalsMigration:
+    """The migration that keeps totals of an entry's reads (#599)."""
+
+    _REVISION = "v7q8r9s0t1u2"
+    _PREVIOUS = "u6p7q8r9s0t1"
+    _READ = "INSERT INTO reads (owner_id, entry_id, timestamp) VALUES (%s, 'e', %s)"
+    _TOTALS = (
+        "SELECT owner_id, read_count, last_read::date::text FROM read_totals ORDER BY owner_id"
+    )
+
+    def test_upgrade_and_downgrade(self, migration_test_dsn: str) -> None:
+        dsn = migration_test_dsn
+        _upgrade_to(dsn, self._PREVIOUS)
+        with psycopg.connect(dsn) as conn:
+            conn.execute(
+                "INSERT INTO entries (id, owner_id, type, source, created)"
+                " VALUES ('e', 'alice', 'note', 's', now())"
+            )
+            for owner, day in (
+                ("alice", "2026-01-02"),
+                ("alice", "2026-01-01"),
+                ("bob", "2026-01-03"),
+            ):
+                conn.execute(self._READ, (owner, day))
+        # As the role that owns the tables, when it isn't a superuser.
+        with psycopg.connect(dsn, autocommit=True) as conn:
+            _provision_rls_role(conn)
+            conn.execute(f"GRANT CREATE ON SCHEMA public TO {RLS_TEST_ROLE}")
+            for (table,) in conn.execute(
+                "SELECT tablename FROM pg_tables WHERE schemaname = 'public'"
+            ).fetchall():
+                conn.execute(f'ALTER TABLE "{table}" OWNER TO {RLS_TEST_ROLE}')
+        _upgrade_to(f"{dsn}?options=-c%20role%3D{RLS_TEST_ROLE}", self._REVISION)
+        with psycopg.connect(dsn) as conn:
+            assert conn.execute(self._TOTALS).fetchall() == [
+                ("alice", 2, "2026-01-02"),
+                ("bob", 1, "2026-01-03"),
+            ]
+            assert conn.execute(
+                "SELECT bool_and(relrowsecurity AND relforcerowsecurity) FROM pg_class"
+                " WHERE relname IN ('reads', 'read_totals')"
+            ).fetchone() == (True,)
+
+        # A read logged as the release before does it counts too, for that owner only.
+        with psycopg.connect(dsn) as conn, conn.cursor() as cur:
+            _set_rls_ctx(cur, "alice")
+            cur.execute(self._READ, ("alice", "2026-01-04"))
+            cur.execute("DELETE FROM reads")
+            cur.execute(self._TOTALS)
+            assert cur.fetchall() == [("alice", 3, "2026-01-04")]
+
+        command.downgrade(_alembic_config_for(dsn), self._PREVIOUS)
+        with psycopg.connect(dsn) as conn:
+            assert conn.execute("SELECT to_regclass('read_totals')").fetchone() == (None,)
+            conn.execute(self._READ, ("alice", "2026-01-05"))  # no trigger left behind
+
+    def test_same_as_a_new_database(self, migration_test_dsn: str, pg_dsn: str) -> None:
+        _upgrade_to(migration_test_dsn, self._REVISION)
+        PostgresStore(pg_dsn)
+
+        def shape(dsn: str) -> list[object]:
+            with psycopg.connect(dsn) as conn:
+                return [
+                    conn.execute(query).fetchall()
+                    for query in (
+                        "SELECT column_name, data_type, is_nullable FROM information_schema.columns"
+                        " WHERE table_name = 'read_totals' ORDER BY column_name",
+                        "SELECT pg_get_constraintdef(oid) FROM pg_constraint"
+                        " WHERE conrelid = 'read_totals'::regclass AND contype <> 'n' ORDER BY 1",
+                        "SELECT pg_get_triggerdef(oid) FROM pg_trigger"
+                        " WHERE tgname = 'reads_count'",
+                        "SELECT regexp_replace(prosrc, '\\s+', ' ', 'g') FROM pg_proc"
+                        " WHERE proname = 'count_reads'",
+                    )
+                ]
+
+        assert shape(migration_test_dsn) == shape(pg_dsn)

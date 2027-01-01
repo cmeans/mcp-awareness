@@ -1,6 +1,6 @@
 /* name: create_tables */
 /* mode: templated */
-/* DDL for all tables: users, entries, reads, actions, embeddings, tool_calls, agents,
+/* DDL for all tables: users, entries, reads, read_totals, actions, embeddings, tool_calls, agents,
    agent_keys, entry_events, approval_requests, site_sessions,
    one_time_codes.
    Creates tables, indexes (B-tree, GIN, HNSW), and the pgvector extension.
@@ -157,6 +157,43 @@ CREATE TABLE IF NOT EXISTS reads (
 CREATE INDEX IF NOT EXISTS idx_reads_owner ON reads(owner_id);
 CREATE INDEX IF NOT EXISTS idx_reads_entry ON reads(entry_id);
 CREATE INDEX IF NOT EXISTS idx_reads_timestamp ON reads(timestamp);
+
+/* How often each entry was read by whom ('' if not known), and when last. Rows in reads are deleted after a while,
+   and these stay. A trigger keeps them. */
+CREATE TABLE IF NOT EXISTS read_totals (
+    entry_id   TEXT NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+    owner_id   TEXT NOT NULL,
+    reader     TEXT NOT NULL,
+    read_count BIGINT NOT NULL,
+    last_read  TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (entry_id, owner_id, reader)
+);
+DO $do$
+BEGIN
+    IF EXISTS (
+        /* reads the catalog, no entries */
+        SELECT 1 /* semgrep:allow awareness-sql-missing-owner-id */ FROM pg_trigger
+        WHERE tgrelid = 'reads'::regclass AND tgname = 'reads_count'
+    ) THEN
+        RETURN;
+    END IF;
+
+    CREATE FUNCTION count_reads() RETURNS trigger LANGUAGE plpgsql AS $fn$
+        BEGIN
+            INSERT INTO read_totals AS t (entry_id, owner_id, reader, read_count, last_read)
+            SELECT entry_id, owner_id, COALESCE(platform, ''), COUNT(*), MAX(timestamp) FROM added
+            GROUP BY 1, 2, 3 ORDER BY 1, 2, 3
+            ON CONFLICT (entry_id, owner_id, reader) DO UPDATE
+                SET read_count = t.read_count + EXCLUDED.read_count,
+                    last_read = GREATEST(t.last_read, EXCLUDED.last_read);
+            RETURN NULL;
+        END
+    $fn$;
+    CREATE TRIGGER reads_count AFTER INSERT ON reads
+        REFERENCING NEW TABLE AS added
+        FOR EACH STATEMENT EXECUTE FUNCTION count_reads();
+END
+$do$;
 
 CREATE TABLE IF NOT EXISTS actions (
     id       SERIAL PRIMARY KEY,

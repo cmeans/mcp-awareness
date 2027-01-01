@@ -1640,7 +1640,11 @@ async def get_reads(
     """Get read history for entries. Shows which entries have been accessed,
     when, and by which tool. Use to investigate consumption patterns or
     verify that knowledge is being used. Only calls that return full entries
-    are logged; mode='list' calls aren't.
+    are logged; mode='list' calls aren't, and neither is the same agent reading
+    the same entry again within an hour. Single reads are kept for 7 days; an
+    entry's read_count and last_read (mode='list') stay.
+    platform: who read it, as the server knows it from the sign-in: the agent
+    whose key was used, or the app the user signed in with.
     All params optional. No params = recent reads across all entries.
     This tool always returns structured JSON."""
     if limit is None:
@@ -1710,7 +1714,8 @@ async def get_activity(
 ) -> str:
     """Get combined read + action activity feed, chronologically.
     Shows all engagement with the store — reads and actions interleaved.
-    Only calls that return full entries are logged as reads.
+    Only calls that return full entries are logged as reads, an agent's repeated
+    reads of an entry once an hour. Reads are kept for 7 days.
     Useful for inter-agent coordination ('what did other agents access?')
     and auditing.
     This tool always returns structured JSON."""

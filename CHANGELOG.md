@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - When you turn sign-in on, `mcp-awareness-user claim <user>` gives a user the entries saved before. Until now they seemed to be gone. The server's log says so if there are any. [The guide](https://github.com/cmeans/mcp-awareness/blob/main/docs/auth-setup.md#enabling-auth-on-an-existing-instance) has the steps. ([#657](https://github.com/cmeans/mcp-awareness/pull/657))
 
+### Changed
+- The log of reads no longer grows without limit. Single reads, which `get_reads` and `get_activity` show, are kept for 7 days. How often an entry was read, and when last, stays for good. When the same agent reads the same entry again within an hour, that's no longer logged, so read counts go up more slowly. After upgrading, old reads are deleted bit by bit in the background. That doesn't make the database smaller on disk by itself, but the space gets used again. ([#660](https://github.com/cmeans/mcp-awareness/pull/660))
+- `get_reads` and `get_activity` say who read an entry, in `platform`: the agent whose key was used, or the app the user signed in with. ([#660](https://github.com/cmeans/mcp-awareness/pull/660))
+
 ### Fixed
 - With Docker Compose and no `AWARENESS_DEFAULT_OWNER`, what you save without signing in no longer gets a blank owner. It belongs to `awareness`, the name the image runs under. When the server starts, it gives entries with a blank owner to the default owner. With thousands of entries, that first start takes minutes. If `docker compose up` then says that the container is unhealthy, wait until the log says how many entries were moved, and run it again. If you go back to an earlier version afterwards, set `AWARENESS_DEFAULT_OWNER=awareness` there, or you won't see them. ([#657](https://github.com/cmeans/mcp-awareness/pull/657))
 
