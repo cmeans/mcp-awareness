@@ -307,7 +307,7 @@ One row per MCP tool call, for every tool. `get_stats` reads it as counts and re
 |-------|---------|------|---------|
 | `idx_tool_calls_owner_timestamp` | `owner_id, timestamp` | B-tree | Per-owner counts over a time range, and retention cleanup |
 
-RLS: enabled and forced, with `owner_isolation` and `owner_insert` policies on `owner_id`, like `reads` and `actions`. A third policy, `server_cleanup`, here and on `reads`, lets a transaction that has set `app.cleanup` read every owner's rows: the background cleanup looks up that way whose old rows to delete. On `entries` it shows only the `auto_cleanup` preferences.
+RLS: enabled and forced, with `owner_isolation` and `owner_insert` policies on `owner_id`, like `reads` and `actions`. A third policy, `cleanup_lookup`, here and on `reads`, lets a transaction that has set `app.cleanup` read every owner's rows: the background cleanup looks up that way whose old rows to delete. On `entries` it shows only the `auto_cleanup` preferences.
 
 ## Table: `agents`
 

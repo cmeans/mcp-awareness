@@ -26,8 +26,8 @@ so nothing was ever deleted. These policies show the rows to a transaction that 
 ``app.cleanup``, and only for reading. On ``entries`` they show only the preference that turns
 ``auto_cleanup`` on.
 
-Their name sorts after the other policies': Postgres checks them in that order, so a user's own
-rows don't cost an extra check.
+Their name sorts before the other policies': Postgres checks them in reverse order, so a user's
+own rows don't cost an extra check (seen in query plans on Postgres 17).
 
 The release before doesn't set ``app.cleanup``, so for it nothing changes.
 """
@@ -54,7 +54,7 @@ def upgrade() -> None:
     """Add the policy to each table the cleanup looks through."""
     for table, only in _SHOWN.items():
         op.execute(
-            f"CREATE POLICY server_cleanup ON {table} FOR SELECT"
+            f"CREATE POLICY cleanup_lookup ON {table} FOR SELECT"
             f" USING (current_setting('app.cleanup', true) = 'on'{only})"
         )
 
@@ -62,4 +62,4 @@ def upgrade() -> None:
 def downgrade() -> None:
     """Remove the policies. The cleanup then works only for a superuser."""
     for table in _SHOWN:
-        op.execute(f"DROP POLICY IF EXISTS server_cleanup ON {table}")
+        op.execute(f"DROP POLICY IF EXISTS cleanup_lookup ON {table}")

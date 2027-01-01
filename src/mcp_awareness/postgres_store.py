@@ -271,7 +271,7 @@ class PostgresStore:
     def _see_every_owner(cur: psycopg.Cursor[Any]) -> None:
         """Let this transaction look up whose rows the cleanup should delete.
 
-        Row-level security shows them through the ``server_cleanup`` policies, for reading.
+        Row-level security shows them through the ``cleanup_lookup`` policies, for reading.
         Deleting still takes ``_set_rls_context``, one owner at a time.
         """
         cur.execute("SELECT set_config('app.cleanup', 'on', true)")
