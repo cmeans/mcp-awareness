@@ -83,7 +83,7 @@ jobs:
           # Signoff and QA Approved are even further along. A passing
           # CI re-run on those states is a no-op — the success status
           # is visible on its own check, no label transition needed.
-          for QA_STATE in "QA Active" "Ready for QA Signoff" "QA Approved"; do
+          for QA_STATE in "QA Active" "Ready for QA Signoff" "QA Approved" "QA Failed"; do
             if echo "$LABELS" | grep -q "^$QA_STATE$"; then
               echo "$QA_STATE present — skipping promotion (review in progress)"
               exit 0

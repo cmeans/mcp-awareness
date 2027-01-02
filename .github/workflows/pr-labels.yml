@@ -31,8 +31,9 @@ name: PR Label Automation
 # the PR branch and never executes PR code; it only reads PR metadata
 # from `github.event` and writes labels via the GitHub API.
 #
-# The same scripts are in cmeans/awareness-canvas and cmeans/mcp-synology. Issue numbers
-# without a repo are this repo's.
+# From cmeans/awareness-canvas. The difference is in on-unlabel: the fixes of
+# cmeans/mcp-awareness-infra#41, and paging through older CI runs. Issue numbers without a
+# repo are this repo's.
 on:
   pull_request_target:
     branches: [main]
@@ -156,7 +157,9 @@ jobs:
 
   # When Dev Active is removed manually: a review in progress, or a failed one, is left alone.
   # Otherwise it's Ready for QA if the newest CI run passed, and Awaiting CI if not
-  # (on-ci-pass then promotes it when CI completes).
+  # (on-ci-pass then promotes it when CI passes; if CI has already failed, that takes a
+  # re-run of CI or a push). If CI's result can't be read, it's Awaiting CI too, and the job
+  # fails: CI may be done already.
   on-unlabel:
     if: >-
       github.event.action == 'unlabeled'
@@ -177,17 +180,21 @@ jobs:
           set -eu
           # Read now, not from the event, as on-push does: a push or a label since then counts.
           INFO=$(gh pr view "$PR" --repo "$REPO" --json headRefOid,labels \
-            --jq '[.headRefOid, ([.labels[].name] | tojson)] | @tsv')
+            --jq '[.headRefOid, ([.labels[].name] | tojson)] | @tsv') || {
+            echo "::error::Couldn't read the PR, so its labels are as they were: re-run this job"
+            exit 1
+          }
           PR_LABELS=${INFO#*$'\t'}
           if [ "${INFO%%$'\t'*}" != "$HEAD_SHA" ]; then
             echo "A newer commit was pushed — on-push and its CI run set the labels"
             exit 0
           fi
 
-          # A review in progress, or one that failed, isn't disturbed.
-          for QA_STATE in "QA Active" "Ready for QA Signoff" "QA Approved" "QA Failed"; do
-            if echo "$PR_LABELS" | grep -q "\"$QA_STATE\""; then
-              echo "$QA_STATE present — leaving the labels alone"
+          # A review in progress, or one that failed, isn't disturbed. Nor is a PR that Dev is
+          # working on again: Dev Active came back before this job read the labels.
+          for STATE in "Dev Active" "QA Active" "Ready for QA Signoff" "QA Approved" "QA Failed"; do
+            if echo "$PR_LABELS" | grep -q "\"$STATE\""; then
+              echo "$STATE present — leaving the labels alone"
               exit 0
             fi
           done
@@ -205,11 +212,14 @@ jobs:
           # a different code path and return correct results. See #406.
           #
           # Newest first. One page covers only some hours on a busy day, and Dev Active
-          # can come off much later than that (#507). If GitHub can't say, the job fails.
+          # can come off much later than that (#507).
           CI_CONCLUSION=""
           for PAGE in 1 2 3 4 5 6 7 8 9 10; do
             RUNS=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?per_page=100&page=$PAGE" \
-              --jq '(.workflow_runs | length), ([.workflow_runs[] | select(.head_sha == env.HEAD_SHA)][0] // empty | .conclusion // "unfinished")')
+              --jq '(.workflow_runs | length), ([.workflow_runs[] | select(.head_sha == env.HEAD_SHA)][0] // empty | .conclusion // "unfinished")') || {
+              CI_CONCLUSION=unknown
+              break
+            }
             CI_CONCLUSION=$(echo "$RUNS" | sed -n 2p)
             if [ -n "$CI_CONCLUSION" ] || [ "$RUNS" = 0 ]; then
               break
@@ -234,6 +244,13 @@ jobs:
             if ! echo "$PR_LABELS" | grep -q '"Awaiting CI"'; then
               gh pr edit "$PR" --repo "$REPO" --add-label "Awaiting CI"
             fi
+          fi
+
+          # Fail last, so the label above is there if CI is still running.
+          if [ "$CI_CONCLUSION" = unknown ]; then
+            echo "::error::Couldn't read CI's result for $HEAD_SHA: if CI has finished," \
+              "re-run this job, or the PR stays on Awaiting CI"
+            exit 1
           fi
 
   # When a workflow label is added, clean up labels that no longer apply.

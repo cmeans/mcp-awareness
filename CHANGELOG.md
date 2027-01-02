@@ -35,7 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The briefing no longer leaves out open alerts.** It said "All clear" if the alert's source had never sent a status, even for a critical one. And if the source hadn't reported for too long, it said only that. Now it shows the alerts in both cases, critical ones first, and says if a source has more than the one it names. Old alerts that were never closed can show up after upgrading: ask your assistant to resolve those that are over. ([#682](https://github.com/cmeans/mcp-awareness/pull/682))
 
 ### Maintenance
-- The PR label automation is that of awareness-canvas now: a push always resets the QA Gate, only adding `QA Approved` passes it, results for older commits move no labels, and removing `Dev Active` doesn't disturb a review. ([#678](https://github.com/cmeans/mcp-awareness/pull/678))
+- PR labels: a push always resets the QA Gate, only adding `QA Approved` passes it, results for older commits move no labels, and removing `Dev Active` doesn't disturb a review. ([#691](https://github.com/cmeans/mcp-awareness/pull/691))
 
 ## [0.23.0] - 2027-01-01
 

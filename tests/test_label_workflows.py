@@ -154,12 +154,16 @@ def _view(head: str, *labels: str) -> dict[str, Any]:
     return {"headRefOid": head, "labels": [{"name": label} for label in labels]}
 
 
+APPROVED_VIEW = _view("new", "QA Approved", "QA Active")
+
+
 @pytest.mark.parametrize(
     ("labels", "gate", "states"),
     [
         (["QA Approved", "Dev Active"], "pending", ["pending"]),
         (["Dev Active"], "success", ["pending"]),
         (["Dev Active"], "pending", []),
+        (["Dev Active"], "error", ["pending"]),
     ],
 )
 def test_a_push_takes_the_approval_back(
@@ -167,13 +171,25 @@ def test_a_push_takes_the_approval_back(
 ) -> None:
     replies = {
         "pr view": _view("new", *labels),
-        "/status?": {"statuses": [{"context": "QA Gate", "state": gate}]},
+        "/status?": "error"
+        if gate == "error"
+        else {"statuses": [{"context": "QA Gate", "state": gate}]},
     }
     ok, calls = run("pr-labels.yml", "Reset labels on new push", replies)
     assert ok
     assert _states(calls) == states
     removed = ["--remove-label QA Approved"] if "QA Approved" in labels else []
     assert _edits(calls) == [*removed, "--add-label Awaiting CI"]
+
+
+def test_a_gate_that_cant_be_set_fails_the_job(run: Run) -> None:
+    replies = {"--method POST": "error", "pr view": APPROVED_VIEW, "/pulls/7": APPROVED}
+    ok, calls = run("pr-labels.yml", "Reset labels on new push", replies)
+    assert not ok
+    assert _edits(calls) == ["--remove-label QA Approved,QA Active", "--add-label Awaiting CI"]
+    env = {"ACTION": "labeled", "LABEL": "QA Approved", "EVENT_SHA": "new", "HEAD_SHA": "new"}
+    ok, _ = run("qa-gate.yml", "Set QA status", replies, **env)
+    assert not ok
 
 
 READY = ["--remove-label Awaiting CI", "--add-label Ready for QA"]
@@ -209,7 +225,8 @@ def test_dev_active_removed_long_after_the_checks(
         (_view("new", "QA Approved"), _runs(("new", "success")), True, []),
         (_view("new", "QA Failed"), _runs(("new", "success")), True, []),
         (_view("new"), _runs(), True, ["--add-label Awaiting CI"]),
-        (_view("new"), "error", False, []),
+        (_view("new", "Dev Active"), _runs(("new", "success")), True, []),
+        (_view("new"), "error", False, ["--add-label Awaiting CI"]),
         ("error", _runs(("new", "success")), False, []),
     ],
 )
@@ -250,6 +267,22 @@ def test_a_result_moves_labels_only_for_the_newest_commit(
     assert ok
     moved = ["--remove-label Awaiting CI", f"--add-label {label}"]
     assert _edits(calls) == (moved if moves else [])
+
+
+@pytest.mark.parametrize(
+    "label", ["Dev Active", "QA Active", "Ready for QA Signoff", "QA Approved", "QA Failed"]
+)
+def test_passing_checks_dont_disturb_work_or_a_review(run: Run, label: str) -> None:
+    pull = {
+        "number": 7,
+        "headRefOid": "new",
+        "headRepositoryOwner": {"login": "o"},
+        "headRepository": {"name": "r"},
+    }
+    replies = {"pr list": [[pull]], "pr view": _view("new", "Awaiting CI", label)}
+    env = {"HEAD_SHA": "new", "HEAD_REPO": "o/r"}
+    ok, calls = run("pr-labels-ci.yml", "Promote to Ready for QA", replies, **env)
+    assert (ok, _edits(calls)) == (True, [])
 
 
 def test_no_answer_about_the_pr_moves_no_label(run: Run) -> None:
