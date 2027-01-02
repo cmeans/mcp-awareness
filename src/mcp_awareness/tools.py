@@ -1784,7 +1784,9 @@ async def remind(
         deadline transitions pending -> fired and surfaces it).
       • Current/past ISO  → auto-fires on the very next briefing call. Use this for
         self-handoffs and any "I want this surfaced now" case — it's the single-step
-        path; no follow-up update_intention call required.
+        path; no follow-up update_intention call required. Tag a handoff to an agent
+        "handoff", so that many of them don't crowd the user's reminders out of the
+        briefing.
       • Omitted (None)  → open-ended todo. Stays pending until an agent explicitly
         transitions it via update_intention(state='fired') (or 'active'/'completed'
         /'cancelled'/'snoozed') when ready to act.
