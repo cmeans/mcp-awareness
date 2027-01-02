@@ -36,6 +36,30 @@ T = TypeVar("T")
 TRASH_RETENTION_DAYS = 30
 
 
+class NotRestored(NamedTuple):
+    """An entry that stays in the trash, and why.
+
+    - logical_key_in_use: other_id is the entry that has its source and logical_key now.
+    - replaced: other_id is the same alert, or the same preference, reported or set again.
+    - schema_not_found: its schema, named by schema, was deleted; other_id is that one if
+      it's in the trash.
+    - suppression_ended: without its end date it would hide alerts for good."""
+
+    entry_id: str
+    reason: Literal["logical_key_in_use", "replaced", "schema_not_found", "suppression_ended"]
+    other_id: str | None = None
+    schema: str | None = None
+
+
+class Restored(NamedTuple):
+    """What restoring did: the IDs restored, those of them that lost an expiry date in
+    the past, and the entries that stay in the trash."""
+
+    ids: list[str]
+    expiry_removed: list[str]
+    not_restored: list[NotRestored]
+
+
 class SearchHit(NamedTuple):
     """One search result. score is the fused RRF score, which only ranks hits;
     cosine is the raw similarity to 4 decimals, or None if the entry has no embedding;
@@ -284,12 +308,12 @@ class Store(Protocol):
         """
         ...
 
-    def restore_by_id(self, owner_id: str, entry_id: str) -> bool:
-        """Restore a soft-deleted entry. Returns True if restored."""
+    def restore_by_id(self, owner_id: str, entry_id: str) -> Restored:
+        """Restore a soft-deleted entry. All lists are empty if it isn't in the trash."""
         ...
 
-    def restore_by_tags(self, owner_id: str, tags: list[str]) -> int:
-        """Restore all soft-deleted entries matching ALL given tags. Returns count restored."""
+    def restore_by_tags(self, owner_id: str, tags: list[str]) -> Restored:
+        """Restore all soft-deleted entries matching ALL given tags."""
         ...
 
     # Read / action tracking

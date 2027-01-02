@@ -2,7 +2,7 @@
 /* mode: literal */
 /* Each schema version the owner can use (their own and _system's), with how many of
    the owner's records reference it. A version both of them have is listed once. FULL
-   JOIN: records whose schema is gone (a bulk delete, a restored record) are listed too.
+   JOIN: records whose schema is gone (after a bulk delete, for example) are listed too.
    Params: owner_id, owner_id
 */
 SELECT family, version, COALESCE(r.cnt, 0) AS cnt

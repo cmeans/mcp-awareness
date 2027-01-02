@@ -489,13 +489,13 @@ def test_restore_by_id(store):
     store.add(TEST_OWNER, entry)
     store.soft_delete_by_id(TEST_OWNER, entry.id)
     assert len(store.get_patterns(TEST_OWNER)) == 0
-    assert store.restore_by_id(TEST_OWNER, entry.id) is True
+    assert store.restore_by_id(TEST_OWNER, entry.id) == ([entry.id], [], [])
     assert len(store.get_patterns(TEST_OWNER)) == 1
     assert store.get_patterns(TEST_OWNER)[0].data["description"] == "restorable"
 
 
 def test_restore_not_found(store):
-    assert store.restore_by_id(TEST_OWNER, "nonexistent") is False
+    assert store.restore_by_id(TEST_OWNER, "nonexistent") == ([], [], [])
 
 
 def test_soft_deleted_entries_auto_expire(store):
@@ -923,14 +923,14 @@ def test_restore_by_tags(store):
         store.soft_delete_by_id(TEST_OWNER, entry.id)
     assert len(store.get_deleted(TEST_OWNER)) == 3
     restored = store.restore_by_tags(TEST_OWNER, ["qa-test", "batch"])
-    assert restored == 2
+    assert len(restored.ids) == 2
     assert len(store.get_entries(TEST_OWNER)) == 2
     assert len(store.get_deleted(TEST_OWNER)) == 1
 
 
 def test_restore_by_tags_empty(store):
     """Empty tag list restores nothing."""
-    assert store.restore_by_tags(TEST_OWNER, []) == 0
+    assert store.restore_by_tags(TEST_OWNER, []) == ([], [], [])
 
 
 # ------------------------------------------------------------------
