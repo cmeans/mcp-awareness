@@ -1611,7 +1611,9 @@ async def restore_entry(
     - By entry_id: restore a single specific entry.
     - By tags: restore all trashed entries matching ALL given tags (AND logic).
     Call get_deleted first to see what's in the trash.
-    An entry whose expiry date has passed comes back without one: 'expiry_removed'
+    A restored entry stays for good, unless it had an expiry date of its own: the
+    'expires' in get_deleted is when it can leave the trash, and doesn't count anymore.
+    An entry whose own expiry date has passed comes back without one: 'expiry_removed'
     names it. An entry stays in the trash if its logical_key was used again, if the
     same alert or preference exists again, if it's a record whose schema was deleted,
     or if it's a suppression that has ended. By entry_id that's an error; by tags
