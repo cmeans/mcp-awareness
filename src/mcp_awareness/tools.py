@@ -1529,13 +1529,15 @@ def _why_not_restored(entry: NotRestored) -> dict[str, Any]:
     if entry.reason == "logical_key_in_use":
         why["message"] = (
             "Another entry has its source and logical_key now."
-            " To get this one back, delete the other one first. Ask the user which to keep."
+            " To get this one back, delete the other one first, then restore this one by its"
+            " entry_id. Ask the user which to keep."
         )
         why["live_entry_id"] = entry.other_id
     elif entry.reason == "replaced":
         why["message"] = (
-            "The same alert was reported again, or the same preference set again, and both"
-            " can't be active. To get this one back, delete the other one first."
+            "The same alert was reported again, or the same preference set again, and there"
+            " can be only one. To get this one back, delete the other one first, then restore"
+            " this one by its entry_id."
         )
         why["live_entry_id"] = entry.other_id
     elif entry.reason == "schema_not_found":
@@ -1563,9 +1565,8 @@ async def restore_entry(
     An entry whose expiry date has passed comes back without one: 'expiry_removed'
     names it. An entry stays in the trash if its logical_key was used again, if the
     same alert or preference exists again, if it's a record whose schema was deleted,
-    or if it's a suppression that has ended. By
-    entry_id that's an error; by tags the others are restored, and 'not_restored'
-    says which ones weren't, and why."""
+    or if it's a suppression that has ended. By entry_id that's an error; by tags
+    the others are restored, and 'not_restored' says which ones weren't, and why."""
     if entry_id is not None and tags:
         _error_response(
             "invalid_parameter",

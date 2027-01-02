@@ -1828,6 +1828,44 @@ class TestRestoreEntryTool:
             result = restoring.result(timeout=10)
         assert result == ([], [], [(old, "logical_key_in_use", new, None)])
 
+    @pytest.mark.anyio
+    @pytest.mark.parametrize("kind", ["alert", "preference"])
+    async def test_a_newer_one_saved_while_restoring(self, kind: str) -> None:
+        """An old auto_cleanup=true came back beside the false that was saved meanwhile."""
+        store = _store()
+
+        def save() -> str:
+            if kind == "alert":
+                return store.upsert_alert(TEST_OWNER, "s", ["t"], "a", {"alert_id": "a"}).id
+            data = {"key": "auto_cleanup", "scope": "global", "value": "v"}
+            return store.upsert_preference(TEST_OWNER, "auto_cleanup", "global", ["t"], data).id
+
+        old = save()
+        await self._trash(old)
+        looked, go_on = threading.Event(), threading.Event()
+        restore_rows = store._restore_rows
+
+        def slow(*args: Any) -> None:
+            looked.set()
+            go_on.wait(10)
+            restore_rows(*args)
+
+        with (
+            pytest.MonkeyPatch.context() as patch,
+            concurrent.futures.ThreadPoolExecutor(2) as pool,
+        ):
+            patch.setattr(store, "_restore_rows", slow)
+            restoring = pool.submit(store.restore_by_tags, TEST_OWNER, ["t"])
+            assert looked.wait(10)
+            saving = pool.submit(save)
+            try:
+                with pytest.raises(concurrent.futures.TimeoutError):
+                    saving.result(timeout=0.5)
+            finally:
+                go_on.set()
+            assert restoring.result(timeout=10).ids == [old]
+            assert saving.result(timeout=10) == old
+
     def test_restoring_gives_up_in_the_end(self, monkeypatch: pytest.MonkeyPatch) -> None:
         tries = []
 

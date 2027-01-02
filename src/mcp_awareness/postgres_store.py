@@ -96,6 +96,12 @@ TRASH_RETENTION_DAYS = 30
 _MIN_BRANCH_LIMIT = 50
 
 
+def _restore_lock_key(owner_id: str) -> int:
+    """The lock that a restore takes, and that saving an alert or a preference shares. It's
+    one per owner, because one per entry could fill the lock table in a large restore."""
+    return int(hashlib.sha256(f"restore:{owner_id}".encode()).hexdigest(), 16) % 2**63
+
+
 def _schema_lock_key(schema_logical_key: str) -> int:
     """Advisory lock key for a schema version, the same in every process.
 
@@ -453,7 +459,11 @@ class PostgresStore:
         with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             self._set_rls_context(cur, owner_id)
             # Acquire advisory lock — serializes concurrent upserts for this key.
-            cur.execute("SELECT pg_advisory_xact_lock(%s)", (lock_key,))
+            # The first one: no restore brings back an older alert at the same moment.
+            cur.execute(
+                "SELECT pg_advisory_xact_lock_shared(%s), pg_advisory_xact_lock(%s)",
+                (_restore_lock_key(owner_id), lock_key),
+            )
             cur.execute(
                 _load_sql("select_alert_for_update"),
                 (owner_id, EntryType.ALERT.value, source, alert_id),
@@ -498,7 +508,11 @@ class PostgresStore:
             lock_key = int(
                 hashlib.sha256(f"pref:{owner_id}:{key}:{scope}".encode()).hexdigest(), 16
             ) % (2**63)
-            cur.execute("SELECT pg_advisory_xact_lock(%s)", (lock_key,))
+            # The first one: no restore brings back an older value at the same moment.
+            cur.execute(
+                "SELECT pg_advisory_xact_lock_shared(%s), pg_advisory_xact_lock(%s)",
+                (_restore_lock_key(owner_id), lock_key),
+            )
             cur.execute(
                 _load_sql("select_preference_for_update"),
                 (owner_id, EntryType.PREFERENCE.value, key, scope),
@@ -1169,6 +1183,8 @@ class PostgresStore:
         result = Restored([], [], [])
         with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             self._set_rls_context(cur, owner_id)
+            # Before anything else is locked: alerts and preferences saved from here on wait.
+            cur.execute("SELECT pg_advisory_xact_lock(%s)", (_restore_lock_key(owner_id),))
             cur.execute(
                 psql.SQL(_load_sql("entries_to_restore")).format(which=which), (owner_id, *params)
             )
