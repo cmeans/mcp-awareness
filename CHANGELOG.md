@@ -8,8 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.24.0] - 2027-01-02
+
+### Highlights
+- **The briefing is short, and no longer leaves out open alerts.** With many reminders or alerts, it shows the most important ones and counts the rest. An alert from a source that never sent a status was missing until now, even a critical one.
+- **Expired entries no longer come back as if they were current,** and agents are told to use `search` when they look for a topic.
+- **Entries that change often stay fast.** Each change used to save all old versions again. The log of reads no longer grows without limit either.
+- **The Docker image also runs on ARM machines,** such as Macs with Apple Silicon and a Raspberry Pi with a 64-bit system.
+- **Upgrading changes the database, and the tools changed.** Back up first, and in Claude.ai, disconnect and reconnect Awareness afterwards.
+
 ### Added
-- When you turn sign-in on, `mcp-awareness-user claim <user>` gives a user the entries saved before. Until now they seemed to be gone. The server's log says so if there are any. [The guide](https://github.com/cmeans/mcp-awareness/blob/main/docs/auth-setup.md#enabling-auth-on-an-existing-instance) has the steps. ([#657](https://github.com/cmeans/mcp-awareness/pull/657))
+- When you turn sign-in on, `mcp-awareness-user claim <user> --confirm` gives a user the entries saved before. Until now they seemed to be gone. The server's log says so if there are any. [The guide](https://github.com/cmeans/mcp-awareness/blob/main/docs/auth-setup.md#enabling-auth-on-an-existing-instance) has the steps. ([#657](https://github.com/cmeans/mcp-awareness/pull/657))
 - The Docker image also runs on 64-bit ARM machines, such as Macs with Apple Silicon and a Raspberry Pi with a 64-bit system. Until now, the demo and the Compose files stopped there with `no matching manifest`. ([#688](https://github.com/cmeans/mcp-awareness/pull/688))
 
 ### Changed
@@ -23,7 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - `get_knowledge` and `search` no longer return expired entries as if they were current. Nothing is lost: pass `include_expired=true` to get them too, for example for questions about the past. If only expired entries match, the reply says so with `expired_left_out`. The `awareness://knowledge` resource and the `project_context` and `agent_instructions` prompts leave them out too, and `catchup` marks them. Scans with `mode='list'` now say when an entry expires. In Claude.ai, disconnect and reconnect Awareness after upgrading to get the new option. ([#658](https://github.com/cmeans/mcp-awareness/pull/658))
-- With Docker Compose and no `AWARENESS_DEFAULT_OWNER`, what you save without signing in no longer gets a blank owner. It belongs to `awareness`, the name the image runs under. When the server starts, it gives entries with a blank owner to the default owner. With thousands of entries, that first start takes minutes. If `docker compose up` then says that the container is unhealthy, wait until the log says how many entries were moved, and run it again. If you go back to an earlier version afterwards, set `AWARENESS_DEFAULT_OWNER=awareness` there, or you won't see them. ([#657](https://github.com/cmeans/mcp-awareness/pull/657))
+- With Docker Compose and no `AWARENESS_DEFAULT_OWNER`, what you save without signing in no longer gets a blank owner. It belongs to `awareness`, the name the image runs under. When the server starts, it gives entries with a blank owner to the default owner. With thousands of entries, that first start can take a minute or more. If `docker compose up` then says that the container is unhealthy, wait until the log says how many entries were moved, and run it again. If you go back to an earlier version afterwards, set `AWARENESS_DEFAULT_OWNER=awareness` there, or you won't see them. ([#657](https://github.com/cmeans/mcp-awareness/pull/657))
 - The background cleanup works with a database account that isn't a superuser. It used to do nothing then, without saying so: calls older than 90 days stayed, and so did the expired entries of users who had turned on `auto_cleanup`. If you turned that on, those entries are deleted for good soon after upgrading, and so is what you put in the trash more than 30 days ago. ([#670](https://github.com/cmeans/mcp-awareness/pull/670))
 - The Docker image starts with a database account that isn't a superuser. Adding the demo data used to fail, which stopped the container. ([#670](https://github.com/cmeans/mcp-awareness/pull/670))
 - Signing in works with providers whose issuer ends in a slash, such as Auth0. Every sign-in used to fail with them, to the server and to the site. ([#665](https://github.com/cmeans/mcp-awareness/pull/665))
@@ -36,7 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - If several reminders became due since the last briefing, the newest come first now, as they should. ([#679](https://github.com/cmeans/mcp-awareness/pull/679))
 - **The briefing no longer leaves out open alerts.** It said "All clear" if the alert's source had never sent a status, even for a critical one. And if the source hadn't reported for too long, it said only that. Now it shows the alerts in both cases, critical ones first, and says if a source has more than the one it names. Old alerts that were never closed can show up after upgrading: ask your assistant to resolve those that are over. ([#682](https://github.com/cmeans/mcp-awareness/pull/682))
 - If the server stores sessions (`AWARENESS_SESSION_DATABASE_URL`), a user's open sessions no longer block calls from newer clients, which don't use sessions. They got a 429 once the user had 10 sessions open. ([#689](https://github.com/cmeans/mcp-awareness/pull/689))
-- **The briefing stays short if there are many alerts or very long ones.** It lists 20 sources at most, the worst first, with up to 200 characters of each one's worst alert, and counts the others in `sources_note`. `summary` names up to 5 for each kind of problem, `suggested_mention` up to 5 in all, and both count the rest. With 200 sources that have short alerts, it's about 4,000 characters instead of 46,000. ([#696](https://github.com/cmeans/mcp-awareness/pull/696))
+- **The briefing stays short if there are many alerts or very long ones.** It lists 20 sources at most, the worst first, with up to 200 characters of each one's worst alert, and counts the others in `sources_note`. `summary` names up to 5 for each kind of problem, `suggested_mention` up to 5 sources in all, and both count the rest. With 200 sources that have short alerts, it's about 4,000 characters instead of 46,000. ([#696](https://github.com/cmeans/mcp-awareness/pull/696))
 - `report_alert` and `report_status` refuse a blank `source`, except to close an alert that already has one. The briefing used to say "1 critical on ." for such an alert. ([#696](https://github.com/cmeans/mcp-awareness/pull/696))
 - `get_reads`, `get_actions`, `get_unread` and `get_activity` refuse a negative `limit`, as `get_knowledge` and `get_alerts` do. Before, `-1` returned everything but the last row (`get_unread`: an empty list), and lower numbers gave an unrelated message. If a script uses `-1` to get everything, give it a large number instead (`get_unread` returns at most 200). ([#695](https://github.com/cmeans/mcp-awareness/pull/695))
 - **Closing an alert says so when nothing was closed.** The short list of alerts left out the `alert_id` that closing one needs, so assistants used the wrong ID. `report_alert` then saved a new, resolved alert and answered "ok", and the real one stayed open. The list has `alert_id`, `level`, `alert_type` and, if set, `metric` now, and if there's no such alert, the reply's `action` is `nothing_to_resolve`, it lists the source's open alerts, and nothing is saved. In Claude.ai, disconnect and reconnect Awareness to get the new descriptions. ([#694](https://github.com/cmeans/mcp-awareness/pull/694))
@@ -898,7 +907,8 @@ Initial implementation.
 - **Dockerfile** for container deployment
 - Design docs: core spec and collation layer
 
-[Unreleased]: https://github.com/cmeans/mcp-awareness/compare/v0.23.0...HEAD
+[Unreleased]: https://github.com/cmeans/mcp-awareness/compare/v0.24.0...HEAD
+[0.24.0]: https://github.com/cmeans/mcp-awareness/compare/v0.23.0...v0.24.0
 [0.23.0]: https://github.com/cmeans/mcp-awareness/compare/v0.22.1...v0.23.0
 [0.22.1]: https://github.com/cmeans/mcp-awareness/compare/v0.22.0...v0.22.1
 [0.22.0]: https://github.com/cmeans/mcp-awareness/compare/v0.21.0...v0.22.0
