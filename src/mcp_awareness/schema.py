@@ -201,7 +201,7 @@ class Entry:
             "created": to_iso(self.created),
             "updated": to_iso(self.updated) if self.updated else None,
         }
-        # Short type-specific fields: goal/state, key/value/scope, alert_id/level/metric,
+        # Short type-specific fields: goal/state, key/value/scope, alert_id/level/alert_type/metric,
         # metric/suppress_level, schema_ref/schema_version
         if entry_type == "intention":
             d["goal"], cut = shorten(self.data.get("goal", ""))
@@ -215,6 +215,7 @@ class Entry:
         elif entry_type == "alert":
             d["alert_id"] = self.data.get("alert_id")  # what report_alert closes it by
             d["level"] = self.data.get("level")
+            d["alert_type"] = self.data.get("alert_type")
             if self.data.get("metric"):
                 d["metric"] = self.data["metric"]
         elif entry_type == "suppression":

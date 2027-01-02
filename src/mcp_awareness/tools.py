@@ -150,7 +150,7 @@ async def get_alerts(
     and you want alert details. Returns full alert entries with diagnostics.
     To close an alert, call report_alert with its source and alert_id.
     since: ISO 8601 timestamp — only return alerts updated after this time.
-    mode: omit for full entries, 'list' for metadata only, with alert_id and level.
+    mode: omit for full entries, 'list' for metadata only, with alert_id, level and alert_type.
     Use limit/offset for pagination (e.g., limit=10, offset=0 for first page).
     A page has at most 200 entries; has_more says if there are more.
     This tool always returns structured JSON. If you receive an unstructured
@@ -263,7 +263,7 @@ async def get_knowledge(
     description, tags, created, updated, read_count, last_read, logical_key,
     expires, created_by and updated_by if there are any, plus short type-specific
     fields: goal (shortened)/state for intentions, key/value/scope for preferences,
-    alert_id/level for alerts, metric/suppress_level for suppressions,
+    alert_id/level/alert_type/metric for alerts, metric/suppress_level for suppressions,
     schema_ref/schema_version for records — no content or changelog). Use
     'list' to orient before pulling full entries. Only full entries count as
     reads.
@@ -471,20 +471,26 @@ async def report_alert(
 def _nothing_to_resolve(source: str, alert_id: str) -> dict[str, Any]:
     """Not an error: a monitor may report the end of something it never reported."""
     reply: dict[str, Any] = {
-        "status": "not_found",
+        "status": "ok",
         "action": "nothing_to_resolve",
         "alert_id": alert_id,
         "message": "No alert has this source and alert_id. Nothing was saved or closed.",
     }
-    alerts = _srv.store.get_active_alerts(_srv._owner_id(), source, limit=10)
-    if alerts:
+    # Without a source, the store would return the alerts of all sources
+    alerts = _srv.store.get_active_alerts(_srv._owner_id(), source, limit=11) if source else []
+    if not alerts:
+        reply["message"] += " This source has no open alerts: get_alerts(mode='list') has all."
+    else:
         reply["message"] += " To close one of open_alerts, use its alert_id."
+        if len(alerts) > 10:
+            reply["message"] += " These are the newest 10: get_alerts has the others."
         reply["open_alerts"] = [
             {
                 "alert_id": alert.data.get("alert_id"),
+                "level": alert.data.get("level"),
                 "message": shorten(alert.data.get("message", ""), 100)[0],
             }
-            for alert in alerts
+            for alert in alerts[:10]
         ]
     return reply
 

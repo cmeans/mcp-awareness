@@ -735,6 +735,7 @@ class TestReportAlertTool:
         await server_mod.report_alert(**about, alert_id="load", message="High", metric="load_pct")
         load, battery = json.loads(await server_mod.get_alerts(mode="list"))["entries"]
         assert (battery["alert_id"], battery["level"]) == ("battery", "warning")
+        assert battery["alert_type"] == "threshold"
         assert "metric" not in battery
         assert load["metric"] == "load_pct"
 
@@ -743,7 +744,7 @@ class TestReportAlertTool:
             return dict(json.loads(await server_mod.report_alert(**again, resolved=True)))
 
         wrong = await resolve(battery["id"])
-        assert (wrong["status"], wrong["action"]) == ("not_found", "nothing_to_resolve")
+        assert (wrong["status"], wrong["action"]) == ("ok", "nothing_to_resolve")
         assert [alert["alert_id"] for alert in wrong["open_alerts"]] == ["load", "battery"]
         assert all(len(alert["message"]) <= 100 for alert in wrong["open_alerts"])
         assert len(_store().get_entries(TEST_OWNER, EntryType.ALERT)) == 2  # nothing was saved
@@ -754,6 +755,12 @@ class TestReportAlertTool:
         assert "open_alerts" not in await resolve("other")
         assert (await resolve("battery", source="nas"))["action"] == "nothing_to_resolve"
         assert json.loads(await server_mod.get_briefing())["attention_needed"] is False
+
+        for n in range(11):
+            await server_mod.report_alert(**about, alert_id=f"a{n}", message="m")
+        many = await resolve("wrong")
+        assert len(many["open_alerts"]) == 10 and "newest 10" in many["message"]
+        assert "open_alerts" not in await resolve("wrong", source="")
 
 
 class TestLearnPatternTool:
