@@ -54,6 +54,7 @@ _RLS_TABLES = (
     "agents",
     "agent_keys",
     "entry_events",
+    "entry_history",
     "approval_requests",
     "site_sessions",
     "one_time_codes",
@@ -1152,6 +1153,7 @@ class TestRLSAgentKeys:
         exported = json.loads(run(user_main, "export", "alice"))
         assert (len(exported["agent_keys"]), len(exported["tool_calls"])) == (1, 1)
         assert [e["op"] for e in exported["entry_events"]] == ["create"]
+        assert exported["entry_history"] == []
         (total,) = exported["read_totals"]
         assert (total["entry_id"], total["reader"], total["read_count"]) == ("shared", "dev", 1)
         assert [r["state"] for r in exported["approval_requests"]] == ["waiting"]

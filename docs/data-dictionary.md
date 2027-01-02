@@ -127,7 +127,7 @@ Written by agents via `remember`. Permanent unless explicitly deleted. The defau
 | `content_type` | string | No | MIME type of the content (e.g., `"text/plain"`, `"application/json"`, `"text/markdown"`). Default: `"text/plain"`. |
 | `learned_from` | string | No | Platform that recorded this, as the writer reports it. Default: `"conversation"`. |
 | `related_ids` | array | No | IDs of entries this one is linked to. See [Entry relationships](#entry-relationships-related_ids). |
-| `changelog` | array | No | Change history. Populated automatically by `update_entry`. Each element: `{"updated": "<timestamp>", "changed": {"<field>": "<old_value>"}}`. |
+| `changelog` | array | No | Change history, when it's asked for. It's stored in [`entry_history`](#table-entry_history); only the edits that a release before 0.24 made are still here, until the entry is edited again. Each element: `{"updated": "<timestamp>", "changed": {"<field>": "<old_value>"}}`. |
 
 ### `intention` — Goals with conditions
 
@@ -146,7 +146,7 @@ Written by agents via `remind`. Intentions have a lifecycle: they start `pending
 | `state_reason` | string | No | Explanation for the current state (e.g., "completed at Mariano's", "not today"). |
 | `learned_from` | string | No | Platform that created this, as the writer reports it. Default: `"conversation"`. |
 | `related_ids` | array | No | IDs of entries this one is linked to. See [Entry relationships](#entry-relationships-related_ids). |
-| `changelog` | array | No | State transition history. Each element: `{"updated": "<timestamp>", "changed": {"state": "<old_state>"}}`. |
+| `changelog` | array | No | State transition history, stored in [`entry_history`](#table-entry_history) like a note's. Each element: `{"updated": "<timestamp>", "changed": {"state": "<old_state>"}}`. |
 
 ### `suppression` — Alert suppressions
 
@@ -224,7 +224,7 @@ Written by agents via `create_record`. Content in `data.content`; pinned schema 
 - **Auto-purge:** For users who turned on the `auto_cleanup` preference, expired entries (`expires < now`) and old soft-deleted entries are cleaned up by `_cleanup_expired`, which runs on a background thread triggered by write operations, debounced to at most every 10 seconds. Cleanup never blocks the request. **Note:** auto-purge performs a hard `DELETE`. Expired entries bypass the trash entirely.
 - **Staleness:** Status entries with `ttl_sec` are marked stale in the briefing if no update arrives within the TTL window. The entry itself is not deleted.
 - **In-place updates:** `update_entry` changes `description`, `tags`, `source`, `content`, `content_type`, `language` and `related_ids` on `note`, `pattern`, `context`, `preference`, `intention` and `record` entries. Record content is re-validated against the pinned schema. `content` is refused on `preference` and `intention` entries: a preference's `value` is changed with `set_preference`, and an intention's `goal` can't be changed (`update_intention` changes its `state`). `status`, `alert`, `suppression` and `schema` entries can't be updated this way: status and alerts are replaced by reporting them again, and a schema changes only by registering a new version.
-- **Change tracking:** `update_entry` appends previous field values to the `changelog` array in `data`. Use `get_knowledge(include_history="true")` to see changes (for intentions and records, also pass `entry_type`), or `include_history="only"` to find entries that have been modified.
+- **Change tracking:** `update_entry` keeps the previous field values in [`entry_history`](#table-entry_history), and replies show them as the `changelog` array in `data`. Use `get_knowledge(include_history="true")` to see changes (for intentions and records, also pass `entry_type`), or `include_history="only"` to find entries that have been modified.
 - **Hard deletes:** The API only performs soft deletes. Manual SQL `DELETE` statements bypass the trash — that data is gone permanently. Back up regularly.
 - **Read/action cleanup:** The `reads`, `read_totals` and `actions` tables use `ON DELETE CASCADE` on `entry_id`. This means read and action records are automatically removed when an entry is **hard deleted** (auto-purge or manual SQL). Soft delete (`delete_entry`) does **not** cascade — `read_totals` and `actions` rows stay for trashed entries until they're purged, and single reads are deleted after 7 days anyway.
 
@@ -359,7 +359,7 @@ RLS: enabled and forced, with `owner_isolation` and `owner_insert` policies on `
 
 ## Table: `entry_events`
 
-One row per change to an entry: who did what, and when. Triggers on `entries` add them in the same transaction. Statuses have none, because each report replaces the last one; a status's `created_by` says who sent it. Old values aren't here: they stay in the entry's `changelog`. Rows are kept until the user is deleted, even after the entry is purged. `mcp-awareness-user export` and `delete` include a user's rows.
+One row per change to an entry: who did what, and when. Triggers on `entries` add them in the same transaction. Statuses have none, because each report replaces the last one; a status's `created_by` says who sent it. Old values aren't here: they're in [`entry_history`](#table-entry_history). Rows are kept until the user is deleted, even after the entry is purged. `mcp-awareness-user export` and `delete` include a user's rows.
 
 | Column | Type | Nullable | Description |
 |--------|------|----------|-------------|
@@ -387,6 +387,25 @@ A caller with an unnamed token, or on a server without sign-in, isn't known.
 | `idx_entry_events_entry` | `owner_id, entry_id, id` | B-tree | An entry's history |
 
 RLS: enabled and forced. A user's rows can be read, added and deleted (for deleting a user), never changed.
+
+## Table: `entry_history`
+
+One row per edit of an entry, with the whole values from before it. `update_entry`, `update_intention` and saving again with the same `logical_key` add them. Nothing limits how many are kept; an entry's rows are deleted when it's deleted for good. `include_history` shows them as `changelog` in the entry's `data`, oldest first. `mcp-awareness-user export` lists them as `entry_history`.
+
+| Column | Type | Nullable | Description |
+|--------|------|----------|-------------|
+| `id` | BIGINT | No | In order of change. |
+| `owner_id` | TEXT | No | Owner of the entry. Used for query scoping and RLS. |
+| `entry_id` | TEXT | No | The entry. Foreign key to `entries.id`, `ON DELETE CASCADE`. |
+| `change` | JSONB | No | `{"updated": "<timestamp>", "changed": {"<field>": <old value>}}`. The old value is `null` if the entry didn't have the field. |
+
+Releases before 0.24 kept this in the entry itself, in `data.changelog`. An entry's old versions move here the next time it's edited. Until then, they're read from there.
+
+| Index | Columns | Type | Purpose |
+|-------|---------|------|---------|
+| `entry_history_pkey` | `entry_id, id` | B-tree (unique) | Primary key, and an entry's history |
+
+RLS: enabled and forced. A user's rows can be read, added and deleted, never changed.
 
 ## Table: `approval_requests`
 

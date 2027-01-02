@@ -1,8 +1,9 @@
 /* name: _query_entries */
 /* mode: templated */
 /* Select entries with dynamic owner, filter, ordering, and pagination.
-   {{data}} — data, or data without its change history: that holds every old version of the
-   text, so loading it only to drop it can take many times the memory and time (#561).
+   {{data}} — data without its change history, or data_with_history. The history holds every
+   old version of the text, so loading it only to drop it can take many times the memory and
+   time (#561).
    Outside the subquery, so that only the rows of the page are unpacked for it, not
    every row that matches
    {{where}} — conditional WHERE clauses built by caller from optional filters

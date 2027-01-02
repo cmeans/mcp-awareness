@@ -72,7 +72,7 @@ def test_update_entry_keeps_the_other_change(store: Any) -> None:
     )
     saved = store.get_entry_by_id(OWNER, entry_id)
     assert (saved.data["description"], saved.data["content"]) == ("mine", "theirs")
-    assert result.data == saved.data
+    assert result.data == {k: v for k, v in saved.data.items() if k != "changelog"}
 
 
 def test_update_entry_logs_what_it_replaced(store: Any) -> None:

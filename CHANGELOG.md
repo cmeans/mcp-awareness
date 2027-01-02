@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - If several reminders became due since the last briefing, the newest come first now, as they should. ([#679](https://github.com/cmeans/mcp-awareness/pull/679))
 - **The briefing no longer leaves out open alerts.** It said "All clear" if the alert's source had never sent a status, even for a critical one. And if the source hadn't reported for too long, it said only that. Now it shows the alerts in both cases, critical ones first, and says if a source has more than the one it names. Old alerts that were never closed can show up after upgrading: ask your assistant to resolve those that are over. ([#682](https://github.com/cmeans/mcp-awareness/pull/682))
 - If the server stores sessions (`AWARENESS_SESSION_DATABASE_URL`), a user's open sessions no longer block calls from newer clients, which don't use sessions. They got a 429 once the user had 10 sessions open. ([#689](https://github.com/cmeans/mcp-awareness/pull/689))
+- Changing an entry no longer takes longer the more often it was changed before. Every change used to save all old versions of the entry again. They have a table of their own now, and nothing is deleted. **If you go back to 0.23 afterwards,** it doesn't show the old versions of entries changed since the upgrade. They aren't lost: upgrading again shows them. ([#693](https://github.com/cmeans/mcp-awareness/pull/693))
 
 ## [0.23.0] - 2027-01-01
 
