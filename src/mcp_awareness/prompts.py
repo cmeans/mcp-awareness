@@ -244,9 +244,7 @@ async def catchup(hours: int = 24) -> str:
     """Compose a catchup summary of recently updated entries."""
     since = now_utc() - timedelta(hours=hours)
     oid = _srv._owner_id()
-    recent = _srv.store.get_knowledge(
-        oid, include_history="true", since=since, include_expired=True
-    )
+    recent = _srv.store.get_knowledge(oid, since=since, include_expired=True)
     recent_alerts = _srv.store.get_active_alerts(oid, since=since)
 
     parts: list[str] = [f"# Catchup — last {hours} hours"]
@@ -275,8 +273,7 @@ async def catchup(hours: int = 24) -> str:
                 desc = e.data.get("description", "(no description)")
                 if len(desc) > 150:
                     desc = desc[:150] + "..."
-                has_changelog = "changelog" in e.data
-                marker = " [updated]" if has_changelog else " [new]"
+                marker = " [updated]" if e.updated else " [new]"
                 if e.is_expired():
                     marker += " [expired]"
                 parts.append(f"- {desc}{marker}")

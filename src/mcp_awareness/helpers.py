@@ -40,6 +40,8 @@ VALID_ALERT_TYPES = {"threshold", "structural", "baseline"}
 VALID_URGENCY = {"low", "normal", "high"}
 
 DEFAULT_QUERY_LIMIT = 100
+# The most entries in one reply, to keep the memory that one call takes down (#561).
+MAX_QUERY_LIMIT = 200
 
 
 def dsn_to_sqlalchemy_url(dsn: str) -> str:
@@ -199,7 +201,8 @@ def _validate_pagination(
 ) -> tuple[int | None, int | None] | str:
     """Validate and clamp pagination params. Returns (limit, offset) or error string.
 
-    Applies default_limit when the caller omits limit to prevent unbounded queries.
+    Applies default_limit when the caller omits limit, and never goes over
+    MAX_QUERY_LIMIT: has_more says if there's more, and offset gets it.
     """
     if limit is not None and limit < 0:
         return "limit must be non-negative"
@@ -207,7 +210,7 @@ def _validate_pagination(
         return "offset must be non-negative"
     if limit is None:
         limit = default_limit
-    return limit, offset
+    return min(limit, MAX_QUERY_LIMIT), offset
 
 
 def parse_min_similarity(raw: str) -> dict[str, float]:

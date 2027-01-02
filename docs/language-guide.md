@@ -268,7 +268,7 @@ Postgres regconfig (e.g., Chinese, Japanese, Korean), mcp-awareness:
 1. Stores the entry with `language = 'simple'` (FTS still works,
    just without stemming; vector search still works if the language
    is in the embedding model's training set).
-2. Fires an **info-level structural alert** with the tag
+2. Fires an **info-level structural alert** with the alert ID
    `unsupported-language-{iso}` (e.g., `unsupported-language-zh`).
 
 These alerts are upserted per language — you'll see at most one
@@ -276,6 +276,8 @@ alert per unsupported language, not one per entry. They serve as a
 demand signal: if `unsupported-language-ja` fires, the operator
 knows users are writing in Japanese and should consider installing
 Phase 3 language support when it ships.
+
+The briefing leaves them out: they're for whoever runs the server.
 
 You can find current unsupported-language alerts via:
 

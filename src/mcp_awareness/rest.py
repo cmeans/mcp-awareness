@@ -50,7 +50,7 @@ ROUTES = {
     "briefing": {"GET": "get_briefing"},
     "context": {"POST": "add_context"},
     "notes": {"POST": "remember"},
-    "reminders": {"POST": "remind"},
+    "reminders": {"GET": "get_intentions", "POST": "remind"},
     "status": {"POST": "report_status"},
 }
 

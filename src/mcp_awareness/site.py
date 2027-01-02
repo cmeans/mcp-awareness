@@ -55,7 +55,7 @@ from .failed_keys import address_group
 from .helpers import safe_url_for_log
 from .oauth import OAuthTokenValidator, same_issuer
 from .oauth_proxy import RateLimiter, resolve_client_ip
-from .schema import Entry, EntryType, make_id, now_utc, to_iso
+from .schema import SERVER_SOURCE, Entry, EntryType, make_id, now_utc, to_iso
 
 logger = logging.getLogger(__name__)
 
@@ -971,7 +971,7 @@ class SiteMiddleware:
         return Entry(
             id=make_id(),
             type=EntryType.INTENTION,
-            source="awareness-server",
+            source=SERVER_SOURCE,
             tags=["security"],
             created=now,
             expires=None,

@@ -36,7 +36,7 @@ Edge Processes (NAS daemon, calendar processor, CI/CD watcher, etc.)
 │  │  Raw Store   │───▶│  Collator    │───▶│  Briefing      │  │
 │  │              │    │  (background) │    │  Cache         │  │
 │  │  • status    │    │              │    │                │  │
-│  │  • alerts    │    │  • Scans raw │    │  ~200 tokens   │  │
+│  │  • alerts    │    │  • Scans raw │    │ ~200-650 tokens│  │
 │  │  • knowledge │    │    store     │    │  Pre-digested  │  │
 │  │  • inventory │    │  • Applies   │    │  Always fresh  │  │
 │  │  • history   │    │    patterns  │    │                │  │
@@ -66,7 +66,7 @@ Edge Processes (NAS daemon, calendar processor, CI/CD watcher, etc.)
 
 **Design constraints:**
 - Target: under 200 tokens when nothing is wrong
-- Under 500 tokens when there are active issues
+- About 650 tokens when there are many reminders; more with many sources or notices from the server
 - Never includes raw metrics — only conclusions
 - References drill-down resources for details the agent can fetch if needed
 
@@ -144,20 +144,11 @@ def generate_briefing(store: AwarenessStore) -> dict:
         "attention_needed": False,
     }
 
-    for source in store.get_sources():
+    # Every source that sent a status or has an open alert
+    for source in store.get_sources_with_status_or_alerts():
         status = store.get_latest_status(source)
-        alerts = store.get_active_alerts(source)
+        alerts = store.get_active_alerts(source)  # not those with level info
         suppressions = store.get_active_suppressions(source)
-
-        # Check for stale sources (TTL expired)
-        if status and status.is_stale():
-            briefing["sources"][source] = {
-                "status": "stale",
-                "headline": f"{source} has not reported in {status.age_sec}s",
-                "drill_down": f"awareness://status/{source}"
-            }
-            briefing["attention_needed"] = True
-            continue
 
         # Apply suppressions — filter out suppressed alerts
         active_alerts = [a for a in alerts if not is_suppressed(a, suppressions)]
@@ -165,6 +156,9 @@ def generate_briefing(store: AwarenessStore) -> dict:
         # Apply learned patterns — filter out expected anomalies
         patterns = store.get_patterns(source)
         active_alerts = [a for a in active_alerts if not matches_pattern(a, patterns)]
+
+        if status is None and not active_alerts:
+            continue  # nothing says how it is
 
         # Determine source status
         if any(a.level == "critical" for a in active_alerts):
@@ -176,15 +170,29 @@ def generate_briefing(store: AwarenessStore) -> dict:
 
         source_entry = {
             "status": source_status,
-            "last_report": status.timestamp,
+            "last_report": status.timestamp if status else None,
         }
 
         if active_alerts:
             # Use the most severe alert's message as the headline
             top_alert = max(active_alerts, key=lambda a: severity_rank(a.level))
-            source_entry["headline"] = top_alert.message
+            source_entry["headline"] = top_alert.message  # and how many more there are
             source_entry["drill_down"] = f"awareness://alerts/{source}"
             briefing["active_alerts"] += len(active_alerts)
+            briefing["attention_needed"] = True
+
+        # A status that's out of date (TTL expired) doesn't hide the alerts
+        if status and status.is_stale():
+            silent = f"{source} has not reported in {status.age_sec}s"
+            if active_alerts:
+                source_entry["stale"] = True
+                source_entry["headline"] += f" ({silent})"
+            else:
+                source_entry |= {
+                    "status": "stale",
+                    "headline": silent,
+                    "drill_down": f"awareness://status/{source}",
+                }
             briefing["attention_needed"] = True
 
         briefing["sources"][source] = source_entry
@@ -293,7 +301,7 @@ The awareness service needs to be reachable by edge processes (writing) and MCP 
 With the collation layer, the resource hierarchy becomes:
 
 ```
-awareness://briefing              ← Agent reads THIS on every turn (~200 tokens)
+awareness://briefing              ← Agent reads THIS on every turn (~200-650 tokens)
     │
     ├── awareness://alerts            ← Drill-down: all active alerts (if briefing says attention needed)
     │   └── awareness://alerts/{src}  ← Drill-down: alerts from specific source
