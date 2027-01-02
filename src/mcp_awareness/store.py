@@ -36,6 +36,30 @@ T = TypeVar("T")
 TRASH_RETENTION_DAYS = 30
 
 
+class NotRestored(NamedTuple):
+    """An entry that stays in the trash, and why.
+
+    - logical_key_in_use: other_id is the entry that has its source and logical_key now.
+    - replaced: other_id is the same alert, or the same preference, reported or set again.
+    - schema_not_found: its schema, named by schema, was deleted; other_id is that one if
+      it's in the trash.
+    - suppression_ended: without its end date it would hide alerts for good."""
+
+    entry_id: str
+    reason: Literal["logical_key_in_use", "replaced", "schema_not_found", "suppression_ended"]
+    other_id: str | None = None
+    schema: str | None = None
+
+
+class Restored(NamedTuple):
+    """What restoring did: the IDs restored, those of them that lost an expiry date in
+    the past, and the entries that stay in the trash."""
+
+    ids: list[str]
+    expiry_removed: list[str]
+    not_restored: list[NotRestored]
+
+
 class SearchHit(NamedTuple):
     """One search result. score is the fused RRF score, which only ranks hits;
     cosine is the raw similarity to 4 decimals, or None if the entry has no embedding;
@@ -207,7 +231,7 @@ class Store(Protocol):
     ) -> Entry | None:
         """Update a note, pattern, context, preference, intention or record in place.
 
-        Appends previous values to changelog (None for a field that was absent).
+        Keeps the previous values in its history (None for a field that was absent).
 
         schema_version: for a record, the version its new content was validated
         against. Raises SchemaVersionChangedError if the record has moved since.
@@ -224,8 +248,8 @@ class Store(Protocol):
     ) -> tuple[Entry, bool]:
         """Upsert by source + logical_key. Returns (entry, created).
 
-        Changed fields are replaced and their old values logged in the
-        changelog (None for a field the entry didn't have). For records, the
+        Changed fields are replaced and their old values kept in its
+        history (None for a field the entry didn't have). For records, the
         schema_version is replaced like any other changed field; a different
         schema_ref raises SchemaRefMismatchError. An existing entry of another
         type raises EntryTypeMismatchError.
@@ -288,12 +312,12 @@ class Store(Protocol):
         """
         ...
 
-    def restore_by_id(self, owner_id: str, entry_id: str) -> bool:
-        """Restore a soft-deleted entry. Returns True if restored."""
+    def restore_by_id(self, owner_id: str, entry_id: str) -> Restored:
+        """Restore a soft-deleted entry. All lists are empty if it isn't in the trash."""
         ...
 
-    def restore_by_tags(self, owner_id: str, tags: list[str]) -> int:
-        """Restore all soft-deleted entries matching ALL given tags. Returns count restored."""
+    def restore_by_tags(self, owner_id: str, tags: list[str]) -> Restored:
+        """Restore all soft-deleted entries matching ALL given tags."""
         ...
 
     # Read / action tracking
@@ -409,7 +433,7 @@ class Store(Protocol):
         reason: str | None = None,
         from_state: str | None = None,
     ) -> Entry | None:
-        """Transition an intention to a new state. Appends to changelog.
+        """Transition an intention to a new state. Recorded in its history.
 
         With from_state, does nothing (returns None) if it's no longer in that state.
         """

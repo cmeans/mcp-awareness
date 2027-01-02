@@ -360,7 +360,7 @@ class TestClaim:
         self, claim_db: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         old = _add(claim_db, "awareness", type="alert", data={"alert_id": "a"}, age=5)
-        _add(claim_db, "alice", type="alert", data={"alert_id": "a"})
+        new = _add(claim_db, "alice", type="alert", data={"alert_id": "a"})
         when = "SELECT expires FROM entries WHERE id = %s"
         claim_db.execute("UPDATE entries SET expires = now() + interval '3 days'")
         before = claim_db.execute(when, (old,)).fetchone()
@@ -374,8 +374,18 @@ class TestClaim:
             (old,),
         )
         assert caller.fetchall() == [("server",)]
+        # Not beside the newer one.
+        assert server_mod.store.restore_by_id("alice", old).not_restored[0].other_id == new
+        server_mod.store.soft_delete_by_id("alice", new)
         server_mod.store.restore_by_id("alice", old)
         assert claim_db.execute(when, (old,)).fetchone() == before
+
+    def test_old_versions_move_too(self, claim_db: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+        entry_id = _add(claim_db, "awareness", data={"description": "v0"})
+        server_mod.store.update_entry("awareness", entry_id, {"description": "v1"})
+        _claim(monkeypatch, "alice", "--confirm")
+        moved = server_mod.store.get_entry_by_id("alice", entry_id)
+        assert [c["changed"] for c in moved.data["changelog"]] == [{"description": "v0"}]
 
     def test_same_preference_stays(
         self, claim_db: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]

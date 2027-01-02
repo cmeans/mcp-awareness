@@ -54,6 +54,7 @@ _RLS_TABLES = (
     "agents",
     "agent_keys",
     "entry_events",
+    "entry_history",
     "approval_requests",
     "site_sessions",
     "one_time_codes",
@@ -967,7 +968,7 @@ class TestRLSExtendedMutationPaths:
     def test_restore_by_id_cannot_restore_other_owner(self, rls_store: PostgresStore) -> None:
         entry = self._alice_entry(rls_store)
         rls_store.soft_delete_by_id("alice", entry.id)
-        assert rls_store.restore_by_id("bob", entry.id) is False
+        assert rls_store.restore_by_id("bob", entry.id) == ([], [], [])
         # Alice's entry still soft-deleted (hasn't been restored by bob)
         alice_deleted_ids = [e.id for e in rls_store.get_deleted("alice")]
         assert entry.id in alice_deleted_ids
@@ -990,7 +991,7 @@ class TestRLSExtendedMutationPaths:
         rls_store.soft_delete_by_id("alice", alice_entry.id)
         rls_store.soft_delete_by_id("bob", bob_entry.id)
         affected = rls_store.restore_by_tags("bob", [shared_tag])
-        assert affected == 1  # only bob's
+        assert affected.ids == [bob_entry.id]
         # Alice's entry still in trash
         assert alice_entry.id in [e.id for e in rls_store.get_deleted("alice")]
         # Bob's entry restored
@@ -1130,7 +1131,8 @@ class TestRLSAgentKeys:
             return capsys.readouterr().out
 
         run(agent_main, "add", "dev", "--user", "alice")
-        rls_store.upsert_preference("alice", "k", "global", [], {"value": "1"})
+        saved = rls_store.upsert_preference("alice", "k", "global", [], {"value": "1"})
+        rls_store.update_entry("alice", saved.id, {"tags": ["new"]})
         assert rls_store.create_approval_request("alice", "test") is not None
         with psycopg.connect(pg_dsn) as conn:
             conn.execute(
@@ -1151,7 +1153,9 @@ class TestRLSAgentKeys:
         assert "revoked" in run(token_main, "list", "--user", "alice")
         exported = json.loads(run(user_main, "export", "alice"))
         assert (len(exported["agent_keys"]), len(exported["tool_calls"])) == (1, 1)
-        assert [e["op"] for e in exported["entry_events"]] == ["create"]
+        assert [e["op"] for e in exported["entry_events"]] == ["create", "update"]
+        (old,) = exported["entry_history"]
+        assert (old["entry_id"], old["change"]["changed"]) == (saved.id, {"tags": []})
         (total,) = exported["read_totals"]
         assert (total["entry_id"], total["reader"], total["read_count"]) == ("shared", "dev", 1)
         assert [r["state"] for r in exported["approval_requests"]] == ["waiting"]
@@ -1171,6 +1175,7 @@ class TestRLSAgentKeys:
         with psycopg.connect(pg_dsn) as conn:
             left = conn.execute("SELECT COUNT(*) FROM entry_events WHERE owner_id = 'alice'")
             assert left.fetchone() == (0,)
+            assert conn.execute("SELECT COUNT(*) FROM entry_history").fetchone() == (0,)
             assert conn.execute("SELECT COUNT(*) FROM read_totals").fetchone() == (0,)
             conn.execute("DELETE FROM entries WHERE id = 'shared'")
             left = conn.execute("SELECT COUNT(*) FROM approval_requests WHERE owner_id = 'alice'")

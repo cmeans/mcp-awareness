@@ -68,7 +68,7 @@ from .language import (
     resolve_language,
 )
 from .schema import Entry, EntryType, make_id, now_utc, shorten, to_iso
-from .store import SearchResults
+from .store import NotRestored, SearchResults
 from .validation import EntryTypeMismatchError
 
 logger = logging.getLogger(__name__)
@@ -1552,6 +1552,39 @@ async def delete_entry(
     )
 
 
+# The most entries a reply of restore_entry names in each list.
+_RESTORED_NAMED = 50
+
+
+def _why_not_restored(entry: NotRestored) -> dict[str, Any]:
+    """Says why an entry stays in the trash, and what to do about it."""
+    why: dict[str, Any] = {"entry_id": entry.entry_id, "code": entry.reason}
+    if entry.reason == "logical_key_in_use":
+        why["message"] = (
+            "Another entry has its source and logical_key now."
+            " To get this one back, delete the other one first, then restore this one by its"
+            " entry_id. Ask the user which to keep."
+        )
+        why["live_entry_id"] = entry.other_id
+    elif entry.reason == "replaced":
+        why["message"] = (
+            "The same alert was reported again, or the same preference set again, and there"
+            " can be only one. To get this one back, delete the other one first, then restore"
+            " this one by its entry_id."
+        )
+        why["live_entry_id"] = entry.other_id
+    elif entry.reason == "schema_not_found":
+        why["message"] = f"Its schema {entry.schema} was deleted. " + (
+            "Restore the schema first."
+            if entry.other_id
+            else "Register the schema again first, with register_schema."
+        )
+        why["schema_entry_id"] = entry.other_id
+    else:
+        why["message"] = "This suppression has ended. To hide the alerts again, use suppress_alert."
+    return why
+
+
 @_srv.mcp.tool()
 @_timed
 async def restore_entry(
@@ -1561,7 +1594,12 @@ async def restore_entry(
     """Restore soft-deleted entries from the trash. Two modes:
     - By entry_id: restore a single specific entry.
     - By tags: restore all trashed entries matching ALL given tags (AND logic).
-    Call get_deleted first to see what's in the trash."""
+    Call get_deleted first to see what's in the trash.
+    An entry whose expiry date has passed comes back without one: 'expiry_removed'
+    names it. An entry stays in the trash if its logical_key was used again, if the
+    same alert or preference exists again, if it's a record whose schema was deleted,
+    or if it's a suppression that has ended. By entry_id that's an error; by tags
+    the others are restored, and 'not_restored' says which ones weren't, and why."""
     if entry_id is not None and tags:
         _error_response(
             "invalid_parameter",
@@ -1570,21 +1608,33 @@ async def restore_entry(
         )
     if entry_id:
         restored = _srv.store.restore_by_id(_srv._owner_id(), entry_id)
-        return to_reply(
-            {
-                "status": "ok" if restored else "not_found",
-                "restored": 1 if restored else 0,
-                "entry_id": entry_id,
-            }
-        )
-    if tags:
-        count = _srv.store.restore_by_tags(_srv._owner_id(), tags)
-        return to_reply({"status": "ok", "restored": count, "tags": tags})
-    _error_response(
-        "invalid_parameter",
-        "Provide entry_id or tags",
-        retryable=False,
-    )
+        if restored.not_restored:
+            why = _why_not_restored(restored.not_restored[0])
+            _error_response(
+                why.pop("code"),
+                why.pop("message") + " Nothing was restored.",
+                retryable=False,
+                **why,
+            )
+        reply: dict[str, Any] = {
+            "status": "ok" if restored.ids else "not_found",
+            "restored": len(restored.ids),
+            "entry_id": entry_id,
+        }
+    elif tags:
+        restored = _srv.store.restore_by_tags(_srv._owner_id(), tags)
+        reply = {"status": "ok", "restored": len(restored.ids), "tags": tags}
+        if restored.not_restored:
+            reply["not_restored_count"] = len(restored.not_restored)
+            reply["not_restored"] = [
+                _why_not_restored(entry) for entry in restored.not_restored[:_RESTORED_NAMED]
+            ]
+    else:
+        _error_response("invalid_parameter", "Provide entry_id or tags", retryable=False)
+    if restored.expiry_removed:
+        reply["expiry_removed_count"] = len(restored.expiry_removed)
+        reply["expiry_removed"] = restored.expiry_removed[:_RESTORED_NAMED]
+    return to_reply(reply)
 
 
 @_srv.mcp.tool()
