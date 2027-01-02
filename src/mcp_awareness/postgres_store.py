@@ -491,6 +491,16 @@ class PostgresStore:
             self._insert_entry(cur, owner_id, entry)
         return entry
 
+    def get_alert(self, owner_id: str, source: str, alert_id: str) -> Entry | None:
+        """The alert with this source and alert_id, open or resolved."""
+        found = self._query_entries(
+            owner_id,
+            psql.SQL("type = %s AND source = %s AND data->>'alert_id' = %s"),
+            (EntryType.ALERT.value, source, alert_id),
+            limit=1,
+        )
+        return found[0] if found else None
+
     def upsert_preference(
         self, owner_id: str, key: str, scope: str, tags: list[str], data: dict[str, Any]
     ) -> Entry:

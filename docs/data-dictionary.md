@@ -85,7 +85,7 @@ Written by edge processes via `report_status`. One active entry per source (upse
 
 ### `alert` — Active alerts
 
-Written by edge processes via `report_alert`. Keyed by `source` + `alert_id` (upserted). Set `resolved: true` to mark an alert as resolved.
+Written by edge processes via `report_alert`. Keyed by `source` + `alert_id` (upserted). Set `resolved: true` to mark an alert as resolved; if there's none with that `source` and `alert_id`, nothing is saved, and the reply's `action` is `nothing_to_resolve`.
 
 **`data` fields:**
 

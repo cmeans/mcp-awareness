@@ -23,7 +23,7 @@ The address starts like the one your agents use, with `/api/v1` in place of `/mc
 | `POST /context` | Saves something for a while, 30 days unless you set `expires_days` | `source`, `tags`, `description` | `add_context` |
 | `POST /reminders` | Adds a reminder or something to do | `source`, `tags`, `goal` | `remind` |
 | `POST /status` | Says how a system is doing | `source`, `tags`, `metrics` | `report_status` |
-| `POST /alerts` | Reports a problem, or that it's over | `source`, `tags`, `alert_id`, `level`, `alert_type`, `message` | `report_alert` |
+| `POST /alerts` | Reports a problem, or that it's over (`"resolved": true`). If there's no such alert, nothing is saved, and `action` is `nothing_to_resolve` | `source`, `tags`, `alert_id`, `level`, `alert_type`, `message` | `report_alert` |
 | `GET /alerts` | Lists the open alerts | | `get_alerts` |
 | `GET /reminders` | Lists the reminders, or only one with `entry_id` | | `get_intentions` |
 | `GET /briefing` | What needs attention now | | `get_briefing` |

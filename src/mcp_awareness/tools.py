@@ -67,7 +67,7 @@ from .language import (
     detect_language_iso,
     resolve_language,
 )
-from .schema import Entry, EntryType, make_id, now_utc, to_iso
+from .schema import Entry, EntryType, make_id, now_utc, shorten, to_iso
 from .store import NotRestored, SearchResults
 from .validation import EntryTypeMismatchError
 
@@ -148,8 +148,9 @@ async def get_alerts(
     """Get active alerts, optionally filtered by source.
     Drill-down from briefing — call when briefing shows attention_needed
     and you want alert details. Returns full alert entries with diagnostics.
+    To close an alert, call report_alert with its source and alert_id.
     since: ISO 8601 timestamp — only return alerts updated after this time.
-    mode: omit for full entries, 'list' for metadata only.
+    mode: omit for full entries, 'list' for metadata only, with alert_id, level and alert_type.
     Use limit/offset for pagination (e.g., limit=10, offset=0 for first page).
     A page has at most 200 entries; has_more says if there are more.
     This tool always returns structured JSON. If you receive an unstructured
@@ -262,8 +263,8 @@ async def get_knowledge(
     description, tags, created, updated, read_count, last_read, logical_key,
     expires, created_by and updated_by if there are any, plus short type-specific
     fields: goal (shortened)/state for intentions, key/value/scope for preferences,
-    metric/suppress_level for suppressions, schema_ref/schema_version
-    for records — no content or changelog). Use
+    alert_id/level/alert_type/metric for alerts, metric/suppress_level for suppressions,
+    schema_ref/schema_version for records — no content or changelog). Use
     'list' to orient before pulling full entries. Only full entries count as
     reads.
     Use limit/offset for pagination (e.g., limit=10, offset=0 for first page).
@@ -438,12 +439,16 @@ async def report_alert(
 ) -> str:
     """Report an alert or resolve an existing one. Diagnostics should be
     captured at detection time — evidence may be transient. Use resolved=True
-    to mark an existing alert as resolved. Alert levels: 'warning', 'critical'.
+    to mark an existing alert as resolved, with the source and alert_id that
+    get_alerts returns (not its id). If the reply's action is 'nothing_to_resolve',
+    no alert was closed. Alert levels: 'warning', 'critical'.
     Alert types: 'threshold', 'structural', 'baseline'.
     metric: the metric the alert is about (e.g. 'cpu_pct'), so a suppression or a
     learned pattern can name it. Leaving it out of a later report keeps it; "" clears it."""
     _validate_enum(level, "level", VALID_ALERT_LEVELS)
     _validate_enum(alert_type, "alert_type", VALID_ALERT_TYPES)
+    if resolved and _srv.store.get_alert(_srv._owner_id(), source, alert_id) is None:
+        return to_reply(_nothing_to_resolve(source, alert_id))
     data: dict[str, Any] = {
         "alert_id": alert_id,
         "level": level,
@@ -461,6 +466,33 @@ async def report_alert(
     _srv._generate_embedding(entry)
     action = "resolved" if resolved else "reported"
     return to_reply({"status": "ok", "id": entry.id, "action": action, "alert_id": alert_id})
+
+
+def _nothing_to_resolve(source: str, alert_id: str) -> dict[str, Any]:
+    """Not an error: a monitor may report the end of something it never reported."""
+    reply: dict[str, Any] = {
+        "status": "ok",
+        "action": "nothing_to_resolve",
+        "alert_id": alert_id,
+        "message": "No alert has this source and alert_id. Nothing was saved or closed.",
+    }
+    # Without a source, the store would return the alerts of all sources
+    alerts = _srv.store.get_active_alerts(_srv._owner_id(), source, limit=11) if source else []
+    if not alerts:
+        reply["message"] += " This source has no open alerts: get_alerts(mode='list') has all."
+    else:
+        reply["message"] += " To close one of open_alerts, use its alert_id."
+        if len(alerts) > 10:
+            reply["message"] += " These are the newest 10: get_alerts has the others."
+        reply["open_alerts"] = [
+            {
+                "alert_id": alert.data.get("alert_id"),
+                "level": alert.data.get("level"),
+                "message": shorten(alert.data.get("message", ""), 100)[0],
+            }
+            for alert in alerts[:10]
+        ]
+    return reply
 
 
 MAX_LINKS = 50
