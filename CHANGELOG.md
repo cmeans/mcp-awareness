@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - When you turn sign-in on, `mcp-awareness-user claim <user>` gives a user the entries saved before. Until now they seemed to be gone. The server's log says so if there are any. [The guide](https://github.com/cmeans/mcp-awareness/blob/main/docs/auth-setup.md#enabling-auth-on-an-existing-instance) has the steps. ([#657](https://github.com/cmeans/mcp-awareness/pull/657))
+- The Docker image also runs on 64-bit ARM machines, such as Macs with Apple Silicon and a Raspberry Pi with a 64-bit system. Until now, the demo and the Compose files stopped there with `no matching manifest`. ([#688](https://github.com/cmeans/mcp-awareness/pull/688))
 
 ### Changed
 - **Upgrading changes the database.** Run `mcp-awareness-migrate`; the Docker image does it for you. Not during a backup: saving and reading wait until both are done.
@@ -34,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Reading entries that were changed often is faster and takes less memory. The server used to load every old version of them, and then left those out. ([#676](https://github.com/cmeans/mcp-awareness/pull/676))
 - If several reminders became due since the last briefing, the newest come first now, as they should. ([#679](https://github.com/cmeans/mcp-awareness/pull/679))
 - **The briefing no longer leaves out open alerts.** It said "All clear" if the alert's source had never sent a status, even for a critical one. And if the source hadn't reported for too long, it said only that. Now it shows the alerts in both cases, critical ones first, and says if a source has more than the one it names. Old alerts that were never closed can show up after upgrading: ask your assistant to resolve those that are over. ([#682](https://github.com/cmeans/mcp-awareness/pull/682))
+- If the server stores sessions (`AWARENESS_SESSION_DATABASE_URL`), a user's open sessions no longer block calls from newer clients, which don't use sessions. They got a 429 once the user had 10 sessions open. ([#689](https://github.com/cmeans/mcp-awareness/pull/689))
 
 ## [0.23.0] - 2027-01-01
 
