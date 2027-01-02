@@ -968,7 +968,7 @@ class TestRLSExtendedMutationPaths:
     def test_restore_by_id_cannot_restore_other_owner(self, rls_store: PostgresStore) -> None:
         entry = self._alice_entry(rls_store)
         rls_store.soft_delete_by_id("alice", entry.id)
-        assert rls_store.restore_by_id("bob", entry.id) is False
+        assert rls_store.restore_by_id("bob", entry.id) == ([], [], [])
         # Alice's entry still soft-deleted (hasn't been restored by bob)
         alice_deleted_ids = [e.id for e in rls_store.get_deleted("alice")]
         assert entry.id in alice_deleted_ids
@@ -991,7 +991,7 @@ class TestRLSExtendedMutationPaths:
         rls_store.soft_delete_by_id("alice", alice_entry.id)
         rls_store.soft_delete_by_id("bob", bob_entry.id)
         affected = rls_store.restore_by_tags("bob", [shared_tag])
-        assert affected == 1  # only bob's
+        assert affected.ids == [bob_entry.id]
         # Alice's entry still in trash
         assert alice_entry.id in [e.id for e in rls_store.get_deleted("alice")]
         # Bob's entry restored

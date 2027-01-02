@@ -49,7 +49,7 @@ from .codes import Refused
 from .language import SIMPLE
 from .owners import Moved, adopt_blank, count_entries, default_owner, has_blank, signs_in
 from .schema import Entry, EntryType, ensure_dt, ensure_dt_optional, make_id, now_utc, to_iso
-from .store import SearchHit, SearchResults
+from .store import NotRestored, Restored, SearchHit, SearchResults
 from .validation import (
     EntryTypeMismatchError,
     SchemaDeletedError,
@@ -94,6 +94,12 @@ TRASH_RETENTION_DAYS = 30
 
 # Fewest rows each branch of hybrid_search keeps before fusing them
 _MIN_BRANCH_LIMIT = 50
+
+
+def _restore_lock_key(owner_id: str) -> int:
+    """The lock that a restore takes, and that saving an alert or a preference shares. It's
+    one per owner, because one per entry could fill the lock table in a large restore."""
+    return int(hashlib.sha256(f"restore:{owner_id}".encode()).hexdigest(), 16) % 2**63
 
 
 def _schema_lock_key(schema_logical_key: str) -> int:
@@ -453,7 +459,11 @@ class PostgresStore:
         with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             self._set_rls_context(cur, owner_id)
             # Acquire advisory lock — serializes concurrent upserts for this key.
-            cur.execute("SELECT pg_advisory_xact_lock(%s)", (lock_key,))
+            # The first one: no restore brings back an older alert at the same moment.
+            cur.execute(
+                "SELECT pg_advisory_xact_lock_shared(%s), pg_advisory_xact_lock(%s)",
+                (_restore_lock_key(owner_id), lock_key),
+            )
             cur.execute(
                 _load_sql("select_alert_for_update"),
                 (owner_id, EntryType.ALERT.value, source, alert_id),
@@ -498,7 +508,11 @@ class PostgresStore:
             lock_key = int(
                 hashlib.sha256(f"pref:{owner_id}:{key}:{scope}".encode()).hexdigest(), 16
             ) % (2**63)
-            cur.execute("SELECT pg_advisory_xact_lock(%s)", (lock_key,))
+            # The first one: no restore brings back an older value at the same moment.
+            cur.execute(
+                "SELECT pg_advisory_xact_lock_shared(%s), pg_advisory_xact_lock(%s)",
+                (_restore_lock_key(owner_id), lock_key),
+            )
             cur.execute(
                 _load_sql("select_preference_for_update"),
                 (owner_id, EntryType.PREFERENCE.value, key, scope),
@@ -1158,38 +1172,118 @@ class PostgresStore:
             cur.execute(query, tuple(params))
             return [self._row_to_entry(r) for r in cur.fetchall()]
 
-    def restore_by_id(self, owner_id: str, entry_id: str) -> bool:
-        """Restore a soft-deleted entry. Returns True if restored.
+    def restore_by_id(self, owner_id: str, entry_id: str) -> Restored:
+        """Restore a soft-deleted entry; see _restore."""
+        return self._restore(owner_id, psql.SQL("id = %s"), [entry_id])
 
-        Recovers the original expires value that was saved during soft-delete.
-        """
-        with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
-            self._set_rls_context(cur, owner_id)
-            cur.execute(
-                _load_sql("restore_by_id"),
-                (owner_id, entry_id),
-            )
-            affected = cur.rowcount
-        return affected > 0
-
-    def restore_by_tags(self, owner_id: str, tags: list[str]) -> int:
-        """Restore all soft-deleted entries matching ALL given tags (AND logic).
-
-        Returns the number of restored entries.
-        """
+    def restore_by_tags(self, owner_id: str, tags: list[str]) -> Restored:
+        """Restore all soft-deleted entries matching ALL given tags (AND logic); see _restore."""
         if not tags:
-            return 0
-        tag_clauses = psql.SQL(" AND ").join(psql.SQL("tags @> %s::jsonb") for _ in tags)
-        params: list[Any] = [owner_id]
-        params.extend(json.dumps([t]) for t in tags)
+            return Restored([], [], [])
+        which = psql.SQL(" AND ").join(psql.SQL("tags @> %s::jsonb") for _ in tags)
+        return self._restore(owner_id, which, [json.dumps([t]) for t in tags])
+
+    def _restore(self, owner_id: str, which: psql.Composable, params: list[str]) -> Restored:
+        """Restore the entries that can come back, and say why the others can't.
+
+        Each gets its expiry date back, unless that has passed.
+        """
+        attempt = 1
+        while True:
+            try:
+                return self._try_restore(owner_id, which, params)
+            except (psycopg.errors.UniqueViolation, psycopg.errors.DeadlockDetected):
+                # Someone else just used a logical_key, or changed the same entries. Nothing
+                # was restored; the next try sees what they did.
+                if attempt == 3:
+                    raise
+                attempt += 1
+
+    def _try_restore(self, owner_id: str, which: psql.Composable, params: list[str]) -> Restored:
+        result = Restored([], [], [])
         with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             self._set_rls_context(cur, owner_id)
+            # Before anything else is locked: alerts and preferences saved from here on wait.
+            cur.execute("SELECT pg_advisory_xact_lock(%s)", (_restore_lock_key(owner_id),))
             cur.execute(
-                psql.SQL(_load_sql("restore_by_tags")).format(tag_clauses=tag_clauses),
-                tuple(params),
+                psql.SQL(_load_sql("entries_to_restore")).format(which=which), (owner_id, *params)
             )
-            affected = cur.rowcount
-        return affected
+            rows = []
+            for row in cur.fetchall():
+                if row["past_expiry"] and row["type"] == EntryType.SUPPRESSION:
+                    result.not_restored.append(NotRestored(row["id"], "suppression_ended"))
+                else:
+                    rows.append(row)
+
+            # Schemas first, because records need theirs.
+            schemas = [row for row in rows if row["type"] == EntryType.SCHEMA]
+            self._restore_rows(cur, owner_id, schemas, result)
+
+            needs = {
+                row["id"]: compose_schema_logical_key(row["schema_ref"], row["schema_version"])
+                for row in rows
+                if row["type"] == EntryType.RECORD and row["schema_ref"] and row["schema_version"]
+            }
+            missing: dict[str, str | None] = {}
+            # Locked, so none is deleted meanwhile; see upsert_by_logical_key.
+            for key in sorted(set(needs.values()), key=_schema_lock_key):
+                cur.execute("SELECT pg_advisory_xact_lock_shared(%s)", (_schema_lock_key(key),))
+                cur.execute(_load_sql("find_schema"), (key, owner_id, owner_id))
+                if cur.fetchone() is None:
+                    cur.execute(_load_sql("find_deleted_schema"), (owner_id, key))
+                    deleted = cur.fetchone()
+                    missing[key] = deleted["id"] if deleted else None
+            others = []
+            for row in rows:
+                needed = needs.get(row["id"])
+                if needed in missing:
+                    result.not_restored.append(
+                        NotRestored(row["id"], "schema_not_found", missing[needed], needed)
+                    )
+                elif row["type"] != EntryType.SCHEMA:
+                    others.append(row)
+            self._restore_rows(cur, owner_id, others, result)
+        return result
+
+    @staticmethod
+    def _restore_rows(
+        cur: psycopg.Cursor[dict[str, Any]],
+        owner_id: str,
+        rows: list[dict[str, Any]],
+        result: Restored,
+    ) -> None:
+        """Restore these entries, except those whose place is taken, by a live one or by
+        another of them."""
+        if not rows:
+            return
+        cur.execute(_load_sql("find_replacements"), (owner_id, [row["id"] for row in rows]) * 3)
+        replaced = {row["id"]: row["live_id"] for row in cur.fetchall()}
+        places: dict[tuple[str, ...], str] = {}
+        ids = []
+        for row in rows:
+            place: tuple[str, ...] | None = None
+            if row["logical_key"] is not None:
+                place = ("logical_key", row["source"], row["logical_key"])
+            elif row["type"] == EntryType.ALERT and row["alert_id"]:
+                place = ("alert", row["source"], row["alert_id"])
+            elif row["type"] == EntryType.PREFERENCE and row["key"]:
+                place = ("preference", row["key"], row["scope"])
+            other = replaced.get(row["id"]) or (places.get(place) if place else None)
+            if other:
+                reason: Literal["logical_key_in_use", "replaced"] = (
+                    "logical_key_in_use" if row["logical_key"] is not None else "replaced"
+                )
+                result.not_restored.append(NotRestored(row["id"], reason, other))
+                continue
+            if place:
+                places[place] = row["id"]
+            ids.append(row["id"])
+        cur.execute(_load_sql("restore_entries"), (owner_id, ids))
+        restored = {row["id"] for row in cur.fetchall()}
+        result.ids.extend(entry_id for entry_id in ids if entry_id in restored)
+        result.expiry_removed.extend(
+            row["id"] for row in rows if row["past_expiry"] and row["id"] in restored
+        )
 
     # ------------------------------------------------------------------
     # Read / action tracking
