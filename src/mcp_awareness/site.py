@@ -977,9 +977,9 @@ class SiteMiddleware:
             expires=None,
             data={
                 "goal": f"Tell the user: {what} on {self._host_name} at"
-                f" {now:%Y-%m-%d %H:%M} UTC. Once they say it was them, mark this intention"
-                " completed with update_intention, so that nobody asks them again. If it wasn't"
-                " them, leave it open: they should tell whoever runs this server at once.",
+                f" {now:%Y-%m-%d %H:%M} UTC. If it wasn't them, they should tell whoever"
+                " runs this server at once. Mark this intention completed (update_intention) only"
+                " if they clearly say that this one was them.",
                 "state": "pending",
                 "deliver_at": to_iso(now),
                 "urgency": "high",

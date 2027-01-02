@@ -303,7 +303,7 @@ People make keys and approve requests with a six-digit code from an authenticato
 - **Setting up needs a sign-in from the last 10 minutes.** The site asks your provider to check again who it is (`prompt=login`, `max_age=0`), and goes by the time that the ID token gives (`auth_time`). If the provider leaves that out, the site can't tell: it logs that, and accepts the sign-in. Someone using a browser that's still signed in at the provider could then get around the check, so choose a provider that sends `auth_time`.
 - **Approving takes a code; declining doesn't.** No tool can do either, so an agent can't.
 - **Each code works once.** Typing the app code you just used again isn't a wrong try, but five wrong ones in a row stop all codes for 15 minutes.
-- **The user is told** in their next briefing when codes are set up, when new backup codes are made, and after five wrong codes. That's a help, not a safeguard: it's an ordinary entry, so an agent can dismiss it.
+- **The user is told** in their next briefing when codes are set up, when new backup codes are made, and after five wrong codes. That's a help, not a safeguard: it's an ordinary entry, so an agent can dismiss it. It's closed in the same way as [those about keys](#agents-and-their-keys).
 - **Someone lost their phone and their backup codes?** Make sure it's really them, then run `mcp-awareness-user reset-codes <user-id>`. It removes their codes and signs them out of the site.
 
 ### Agents and their keys
@@ -312,7 +312,7 @@ On the site, choose **Agents and their keys** to add an agent, make or cancel it
 
 - **Making a key takes a code**, and so does turning an agent on again. That needs `AWARENESS_SITE_CODES_KEY` on the server, and the person has to [set up their codes](#codes) first. A key lasts 30, 90 or 365 days and is shown once. [Connect your client](#3-connect-your-client) says where to put it.
 - **Canceling a key or turning an agent off takes no code**, so that it's quick.
-- **The user is told** in their next briefing when a key is made or an agent is turned on again. That notice is saved together with the key, so there's never one without the other. Every agent passes it on until one of them marks it completed, which the notice asks for once the user has said that it was them. If several notices are open, also those about codes, the briefing may list only the newest two and say how many more there are.
+- **The user is told** in their next briefing when a key is made or an agent is turned on again. That notice is saved together with the key, so there's never one without the other. It stays open for every agent until one of them closes it. The notice asks for that once the user has clearly said that it was them. If several notices are open, also those about codes, the briefing may list only the newest two and say how many more there are.
 - **The site adds at most 100 agents** for each person.
 - **For each agent, the list shows** how many entries it added, changed and deleted in the last 30 days with its own keys. An entry counts once, however often it changed. Status reports and restored entries aren't counted, nor is anything from before the server was upgraded to 0.20.0.
 - Set `AWARENESS_PUBLIC_URL` so that the page can show the address that agents connect to, and how to put a new key into Claude Code.

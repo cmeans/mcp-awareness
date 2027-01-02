@@ -101,8 +101,10 @@ async def test_an_agent_and_its_key(
     # Any agent can close it once the user has answered, as its text asks, and it's gone for all
     told_now = generate_briefing(store, TEST_OWNER)["fired_intentions"]
     notice = next(one for one in told_now if "'dev-website' was made" in one["goal"])
-    assert "mark this intention completed" in notice["goal"]
-    assert notice["goal"].endswith("they should tell whoever runs this server at once.")
+    first, _, last = notice["goal"].partition(" at once. ")
+    assert len(first) < 190, "a list shows 200 characters, and the warning should be in them"
+    assert "If it wasn't them, they should tell" in first
+    assert last.startswith("Mark this intention completed (update_intention) only if")
     store.update_intention_state(TEST_OWNER, notice["id"], "completed", "It was the user")
     left = generate_briefing(store, TEST_OWNER).get("fired_intentions", [])
     assert notice["id"] not in [one["id"] for one in left]

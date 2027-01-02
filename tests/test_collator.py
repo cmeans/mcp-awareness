@@ -1394,7 +1394,7 @@ class TestGenerateBriefing:
         assert mention.endswith("(11 more intentions ready)")
 
     def test_the_servers_notices_leave_room_for_others(self, store):
-        """Nobody has to close the notices, so they pile up. Reminders still show."""
+        """Notices can pile up if nobody closes them. Reminders still show."""
 
         def add(source: str, goal: str, urgency: str) -> None:
             data = {"goal": goal, "state": "fired", "urgency": urgency}
