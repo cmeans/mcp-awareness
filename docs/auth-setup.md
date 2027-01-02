@@ -312,7 +312,7 @@ On the site, choose **Agents and their keys** to add an agent, make or cancel it
 
 - **Making a key takes a code**, and so does turning an agent on again. That needs `AWARENESS_SITE_CODES_KEY` on the server, and the person has to [set up their codes](#codes) first. A key lasts 30, 90 or 365 days and is shown once. [Connect your client](#3-connect-your-client) says where to put it.
 - **Canceling a key or turning an agent off takes no code**, so that it's quick.
-- **The user is told** in their next briefing when a key is made or an agent is turned on again. That notice is saved together with the key, so there's never one without the other. If several notices are open, also those about codes, the briefing may list only the newest two and say how many more there are.
+- **The user is told** in their next briefing when a key is made or an agent is turned on again. That notice is saved together with the key, so there's never one without the other. Every agent passes it on until one of them marks it completed, which the notice asks for once the user has said that it was them. If several notices are open, also those about codes, the briefing may list only the newest two and say how many more there are.
 - **The site adds at most 100 agents** for each person.
 - **For each agent, the list shows** how many entries it added, changed and deleted in the last 30 days with its own keys. An entry counts once, however often it changed. Status reports and restored entries aren't counted, nor is anything from before the server was upgraded to 0.20.0.
 - Set `AWARENESS_PUBLIC_URL` so that the page can show the address that agents connect to, and how to put a new key into Claude Code.

@@ -33,6 +33,7 @@ from mcp_awareness import caller, postgres_store
 from mcp_awareness import server as server_mod
 from mcp_awareness import site as site_mod
 from mcp_awareness.agent_keys import is_well_formed, key_hash
+from mcp_awareness.collator import generate_briefing
 from mcp_awareness.postgres_store import PostgresStore
 from mcp_awareness.schema import Entry, EntryType, make_id, now_utc
 
@@ -96,6 +97,15 @@ async def test_an_agent_and_its_key(
     assert len(notices) == told + 1
     assert any("A key for the agent 'dev-website' was made" in notice for notice in notices)
     assert not any(key in notice for notice in notices)
+
+    # Any agent can close it once the user has answered, as its text asks, and it's gone for all
+    told_now = generate_briefing(store, TEST_OWNER)["fired_intentions"]
+    notice = next(one for one in told_now if "'dev-website' was made" in one["goal"])
+    assert "mark this intention completed" in notice["goal"]
+    assert notice["goal"].endswith("they should tell whoever runs this server at once.")
+    store.update_intention_state(TEST_OWNER, notice["id"], "completed", "It was the user")
+    left = generate_briefing(store, TEST_OWNER).get("fired_intentions", [])
+    assert notice["id"] not in [one["id"] for one in left]
 
     reply_text = (await browser.get("/site/agents")).text
     assert key not in reply_text and key_hash(key) not in reply_text
