@@ -970,32 +970,67 @@ class TestGenerateBriefing:
         assert set(pattern.data["conditions"]) <= set(PATTERN_CONDITIONS)
         assert pattern.data["effect"]
 
-    def test_evaluation_stale_source_alerts_not_counted(self, store):
-        """Alerts from stale sources are not counted in alerts_checked."""
-        from datetime import datetime, timedelta
-
-        store.upsert_status(TEST_OWNER, "nas", ["infra"], {"metrics": {}, "ttl_sec": 120})
-        store.upsert_alert(
-            TEST_OWNER,
-            "nas",
-            ["infra"],
-            "a1",
-            {"alert_id": "a1", "level": "warning", "message": "test", "resolved": False},
-        )
-        # Backdate to make source stale
+    @pytest.mark.parametrize(
+        ("level", "summary", "label"),
+        [
+            ("critical", "1 critical on nas. nas stale.", "CRITICAL: "),
+            ("warning", "1 warning on nas. nas stale.", "FYI: "),
+        ],
+    )
+    def test_alerts_show_if_the_status_is_out_of_date(self, store, level, summary, label):
+        """Not only that the source hasn't reported: that hid a critical alert (#678)."""
+        store.upsert_status(TEST_OWNER, "nas", [], {"metrics": {}, "ttl_sec": 120})
+        for alert_id, metric in (("a1", "cpu_pct"), ("a2", "disk_pct")):
+            message = f"{alert_id} is failing"
+            alert = _make_alert(alert_id=alert_id, level=level, metric=metric, message=message)
+            store.upsert_alert(TEST_OWNER, "nas", [], alert_id, alert.data)
+        store.add(TEST_OWNER, _make_suppression(metric="disk_pct", suppress_level="critical"))
         old = datetime.now(UTC) - timedelta(seconds=300)
         with store._pool.connection() as conn, conn.cursor() as cur:
             cur.execute(
-                "UPDATE entries SET updated = %s, created = %s"
-                " WHERE type = 'status' AND source = 'nas'",
-                (old, old),
+                "UPDATE entries SET updated = %s, created = %s WHERE type = 'status'", (old, old)
             )
         briefing = generate_briefing(store, TEST_OWNER)
-        ev = briefing["evaluation"]
-        assert ev["stale_sources"] == 1
-        # Alerts from stale sources are skipped, not evaluated
-        assert ev["alerts_checked"] == 0
-        assert ev["surfaced"] == 0
+        nas = briefing["sources"]["nas"]
+        assert (nas["status"], nas["stale"]) == (level, True)
+        assert nas["headline"].startswith("a1 is failing (nas has not reported in 30")
+        assert nas["drill_down"] == "awareness://alerts/nas"
+        assert briefing["summary"] == summary
+        assert briefing["suggested_mention"].startswith(f"{label}a1 is failing (nas has not")
+        counts = briefing["evaluation"]
+        assert (counts["alerts_checked"], counts["suppressed"]) == (2, 1)
+        assert (counts["surfaced"], counts["stale_sources"]) == (1, 1)
+
+    def test_alerts_show_if_the_source_never_sent_a_status(self, store):
+        """The briefing said "All clear" with a critical alert open (#678)."""
+        alert = _make_alert(source="ups", alert_id="c", level="critical", message="UPS is failing")
+        store.upsert_alert(TEST_OWNER, "ups", [], "c", alert.data)
+        briefing = generate_briefing(store, TEST_OWNER)
+        assert briefing["attention_needed"] is True
+        assert briefing["active_alerts"] == 1
+        assert briefing["summary"] == "1 critical on ups."
+        assert briefing["suggested_mention"] == "CRITICAL: UPS is failing"
+        assert briefing["sources"]["ups"] == {
+            "status": "critical",
+            "last_report": None,
+            "headline": "UPS is failing",
+            "drill_down": "awareness://alerts/ups",
+        }
+
+        store.upsert_alert(TEST_OWNER, "ups", [], "c", alert.data | {"resolved": True})
+        briefing = generate_briefing(store, TEST_OWNER)
+        assert (briefing["attention_needed"], briefing["sources"]) == (False, {})
+
+    def test_a_source_with_only_expected_alerts_and_no_status_is_not_ok(self, store):
+        """It's left out, since nothing says how it is."""
+        alert = _make_alert(source="ups", alert_id="c", message="UPS test")
+        store.upsert_alert(TEST_OWNER, "ups", [], "c", alert.data)
+        store.add(
+            TEST_OWNER, _make_pattern(source="ups", effect="UPS test", conditions={"alert_id": "c"})
+        )
+        briefing = generate_briefing(store, TEST_OWNER)
+        assert (briefing["attention_needed"], briefing["sources"]) == (False, {})
+        assert briefing["evaluation"]["pattern_matched"] == 1
 
     def test_evaluation_counts_stale(self, store):
         """Evaluation tracks stale sources."""

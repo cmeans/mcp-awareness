@@ -260,7 +260,7 @@ def compose_summary(briefing: dict[str, Any]) -> str:
     parts = []
     criticals = [s for s, d in sources.items() if d.get("status") == "critical"]
     warnings = [s for s, d in sources.items() if d.get("status") == "warning"]
-    stales = [s for s, d in sources.items() if d.get("status") == "stale"]
+    stales = [s for s, d in sources.items() if d.get("status") == "stale" or d.get("stale")]
 
     if criticals:
         parts.append(f"{len(criticals)} critical on {', '.join(criticals)}")
@@ -355,27 +355,13 @@ def generate_briefing(store: Store, owner_id: str) -> dict[str, Any]:
     global_suppressions = all_suppressions.get("", [])
     global_patterns = all_patterns.get("", [])
 
-    for source in store.get_sources(owner_id):
+    # Also the sources that have alerts but never sent a status (#678)
+    for source in dict.fromkeys([*store.get_sources(owner_id), *all_alerts]):
         status = all_statuses.get(source)
         alerts = all_alerts.get(source, [])
         suppressions = all_suppressions.get(source, []) + global_suppressions
         patterns = all_patterns.get(source, []) + global_patterns
 
-        # Check for stale sources (TTL expired) — alerts from stale sources
-        # are not evaluated (suppression/pattern filtering is skipped)
-        if status and status.is_stale():
-            eval_stale_sources += 1
-            age = int(status.age_sec)
-            briefing["sources"][source] = {
-                "status": "stale",
-                "last_report": to_iso(status.updated or status.created),
-                "headline": f"{source} has not reported in {age}s",
-                "drill_down": f"awareness://status/{source}",
-            }
-            briefing["attention_needed"] = True
-            continue
-
-        # Count alerts only for non-stale sources (we actually evaluate these)
         eval_alerts_checked += len(alerts)
 
         # Apply suppressions — filter out suppressed alerts
@@ -387,6 +373,9 @@ def generate_briefing(store: Store, owner_id: str) -> dict[str, Any]:
         pre_pattern = len(active_alerts)
         active_alerts = [a for a in active_alerts if not matches_pattern(a, patterns)]
         eval_pattern_matched += pre_pattern - len(active_alerts)
+
+        if status is None and not active_alerts:
+            continue  # nothing is known about it but alerts that are suppressed or expected
 
         # Determine source status
         if any(a.data.get("level") == "critical" for a in active_alerts):
@@ -409,6 +398,19 @@ def generate_briefing(store: Store, owner_id: str) -> dict[str, Any]:
             source_entry["headline"] = top_alert.data.get("message", "")
             source_entry["drill_down"] = f"awareness://alerts/{source}"
             briefing["active_alerts"] += len(active_alerts)
+            briefing["attention_needed"] = True
+
+        # Its status is out of date (TTL expired). That doesn't hide its alerts.
+        if status and status.is_stale():
+            eval_stale_sources += 1
+            silent = f"{source} has not reported in {int(status.age_sec)}s"
+            if active_alerts:
+                source_entry["stale"] = True
+                source_entry["headline"] += f" ({silent})"
+            else:
+                source_entry["status"] = "stale"
+                source_entry["headline"] = silent
+                source_entry["drill_down"] = f"awareness://status/{source}"
             briefing["attention_needed"] = True
 
         briefing["sources"][source] = source_entry

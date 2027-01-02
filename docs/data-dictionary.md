@@ -73,7 +73,7 @@ The UNIQUE constraint is on `canonical_email`, not `email`. Users see and use th
 
 ### `status` — System status reports
 
-Written by edge processes via `report_status`. One active entry per source (upserted). If `ttl_sec` elapses without a refresh, the source is marked stale in the briefing.
+Written by edge processes via `report_status`. One active entry per source (upserted). If `ttl_sec` elapses without a refresh, the source is marked stale in the briefing, which still shows its open alerts. A source can have alerts without ever sending a status.
 
 **`data` fields:**
 

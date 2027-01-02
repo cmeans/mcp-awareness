@@ -144,20 +144,11 @@ def generate_briefing(store: AwarenessStore) -> dict:
         "attention_needed": False,
     }
 
-    for source in store.get_sources():
+    # Every source that sent a status or has an open alert
+    for source in store.get_sources_with_status_or_alerts():
         status = store.get_latest_status(source)
         alerts = store.get_active_alerts(source)
         suppressions = store.get_active_suppressions(source)
-
-        # Check for stale sources (TTL expired)
-        if status and status.is_stale():
-            briefing["sources"][source] = {
-                "status": "stale",
-                "headline": f"{source} has not reported in {status.age_sec}s",
-                "drill_down": f"awareness://status/{source}"
-            }
-            briefing["attention_needed"] = True
-            continue
 
         # Apply suppressions — filter out suppressed alerts
         active_alerts = [a for a in alerts if not is_suppressed(a, suppressions)]
@@ -176,7 +167,7 @@ def generate_briefing(store: AwarenessStore) -> dict:
 
         source_entry = {
             "status": source_status,
-            "last_report": status.timestamp,
+            "last_report": status.timestamp if status else None,
         }
 
         if active_alerts:
@@ -185,6 +176,20 @@ def generate_briefing(store: AwarenessStore) -> dict:
             source_entry["headline"] = top_alert.message
             source_entry["drill_down"] = f"awareness://alerts/{source}"
             briefing["active_alerts"] += len(active_alerts)
+            briefing["attention_needed"] = True
+
+        # A status that's out of date (TTL expired) doesn't hide the alerts
+        if status and status.is_stale():
+            silent = f"{source} has not reported in {status.age_sec}s"
+            if active_alerts:
+                source_entry["stale"] = True
+                source_entry["headline"] += f" ({silent})"
+            else:
+                source_entry |= {
+                    "status": "stale",
+                    "headline": silent,
+                    "drill_down": f"awareness://status/{source}",
+                }
             briefing["attention_needed"] = True
 
         briefing["sources"][source] = source_entry
