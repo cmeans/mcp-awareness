@@ -79,6 +79,10 @@ class Store(Protocol):
         """Upsert an alert keyed by source + alert_id."""
         ...
 
+    def get_alert(self, owner_id: str, source: str, alert_id: str) -> Entry | None:
+        """The alert with this source and alert_id, open or resolved."""
+        ...
+
     def upsert_preference(
         self, owner_id: str, key: str, scope: str, tags: list[str], data: dict[str, Any]
     ) -> Entry:

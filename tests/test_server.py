@@ -726,6 +726,35 @@ class TestReportAlertTool:
         assert data["action"] == "resolved"
         assert _store().get_active_alerts(TEST_OWNER, "nas") == []
 
+    @pytest.mark.anyio
+    async def test_resolve_with_what_the_list_returns(self) -> None:
+        """The list had no alert_id, and a wrong one was answered with "ok" (#680)."""
+        about = {"source": "ups", "tags": ["ups"], "level": "warning", "alert_type": "threshold"}
+        text = "The UPS battery needs replacing. " * 20
+        await server_mod.report_alert(**about, alert_id="battery", message=text)
+        await server_mod.report_alert(**about, alert_id="load", message="High", metric="load_pct")
+        load, battery = json.loads(await server_mod.get_alerts(mode="list"))["entries"]
+        assert (battery["alert_id"], battery["level"]) == ("battery", "warning")
+        assert "metric" not in battery
+        assert load["metric"] == "load_pct"
+
+        async def resolve(alert_id: str, source: str = "ups") -> dict[str, Any]:
+            again = {**about, "source": source, "alert_id": alert_id, "message": "Over"}
+            return dict(json.loads(await server_mod.report_alert(**again, resolved=True)))
+
+        wrong = await resolve(battery["id"])
+        assert (wrong["status"], wrong["action"]) == ("not_found", "nothing_to_resolve")
+        assert [alert["alert_id"] for alert in wrong["open_alerts"]] == ["load", "battery"]
+        assert all(len(alert["message"]) <= 100 for alert in wrong["open_alerts"])
+        assert len(_store().get_entries(TEST_OWNER, EntryType.ALERT)) == 2  # nothing was saved
+
+        for alert in (load, battery):
+            assert (await resolve(alert["alert_id"]))["action"] == "resolved"
+        assert (await resolve("battery"))["action"] == "resolved"  # again, which does no harm
+        assert "open_alerts" not in await resolve("other")
+        assert (await resolve("battery", source="nas"))["action"] == "nothing_to_resolve"
+        assert json.loads(await server_mod.get_briefing())["attention_needed"] is False
+
 
 class TestLearnPatternTool:
     @pytest.mark.anyio
