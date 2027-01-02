@@ -737,6 +737,10 @@ async def test_reports_need_a_source() -> None:
         with pytest.raises(ToolError, match="source is blank"):
             await server_mod.report_status(source=blank, tags=[], metrics={})
     assert _store().get_entries(TEST_OWNER) == []
+    # One from before this was refused can still be closed
+    _store().upsert_alert(TEST_OWNER, "", [], "a", {**alert, "resolved": False})
+    await server_mod.report_alert(source="", tags=[], **alert, resolved=True)
+    assert json.loads(await server_mod.get_alerts())["entries"] == []
 
 
 class TestLearnPatternTool:

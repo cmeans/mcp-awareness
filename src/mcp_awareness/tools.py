@@ -456,7 +456,8 @@ async def report_alert(
     Alert types: 'threshold', 'structural', 'baseline'.
     metric: the metric the alert is about (e.g. 'cpu_pct'), so a suppression or a
     learned pattern can name it. Leaving it out of a later report keeps it; "" clears it."""
-    _refuse_blank_source(source)
+    if not resolved:  # an old one with a blank source can still be closed
+        _refuse_blank_source(source)
     _validate_enum(level, "level", VALID_ALERT_LEVELS)
     _validate_enum(alert_type, "alert_type", VALID_ALERT_TYPES)
     data: dict[str, Any] = {

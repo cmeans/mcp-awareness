@@ -48,7 +48,7 @@ In an alert, `level` is `warning` or `critical`, and `alert_type` is `threshold`
 
 With `POST`, send a JSON object and the header `Content-Type: application/json`. With `GET`, put them in the address: `/alerts?source=nas&limit=5`. A `+` in a time has to be written as `%2B` there; a time ending in `Z` has none.
 
-Like the tool, `GET /briefing` also marks reminders that are due as delivered. It lists at most 5 of them, with at most 100 characters of each one's `goal` (600 for notices from the server itself), and `goal_cut` if there's more. For all of it: `/reminders?entry_id=<id>`.
+Like the tool, `GET /briefing` also marks reminders that are due as delivered. It lists at most 5 of them, with at most 100 characters of each one's `goal` (600 for notices from the server itself), and `goal_cut` if there's more. For all of it: `/reminders?entry_id=<id>`. It lists at most 20 sources, the worst first, with up to 200 characters of each one's worst alert, and counts the others in `sources_note`.
 
 ## Examples
 

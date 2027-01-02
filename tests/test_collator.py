@@ -549,7 +549,7 @@ class TestManyAlerts:
         briefing = generate_briefing(store, TEST_OWNER)
         assert len(briefing["sources"]) == 20
         assert next(iter(briefing["sources"])) == "host-150"
-        assert briefing["sources_note"].startswith("181 more, 180 of them with a problem: ")
+        assert briefing["sources_note"].startswith("181 more: 180 warning, 1 ok. ")
         assert briefing["active_alerts"] == 200
         assert briefing["summary"].startswith("1 critical on host-150. 199 warning on host-")
         assert " and 194 more." in briefing["summary"]
@@ -565,7 +565,27 @@ class TestManyAlerts:
         briefing = generate_briefing(store, TEST_OWNER)
         assert briefing["summary"] == "All clear across 25 sources."
         assert len(briefing["sources"]) == 20
-        assert briefing["sources_note"] == "5 more, all ok."
+        assert briefing["sources_note"].startswith("5 more: 5 ok. ")
+
+    def test_the_mention_counts_critical_ones_it_leaves_out(self, store: Any) -> None:
+        for n in range(7):
+            self._alert(store, f"bad-{n}", "critical")
+        self._alert(store, "odd")
+        mention = generate_briefing(store, TEST_OWNER)["suggested_mention"]
+        assert mention.endswith("(3 more sources with a problem, 2 of them critical)")
+
+    def test_newest_first_among_equals(self, store: Any) -> None:
+        for source in ("a-old", "z-new"):
+            self._alert(store, source)
+        for source in ("a-ok", "a-old", "z-new"):
+            store.upsert_status(TEST_OWNER, source, [], {"metrics": {}, "ttl_sec": 120})
+        assert list(generate_briefing(store, TEST_OWNER)["sources"]) == ["z-new", "a-old", "a-ok"]
+
+    def test_long_names(self, store: Any) -> None:
+        self._alert(store, "n" * 2000, text="")
+        briefing = generate_briefing(store, TEST_OWNER)
+        assert len(briefing["sources"]["n" * 2000]["headline"]) <= 200
+        assert len(briefing["summary"]) < 100
 
     def test_long_message(self, store: Any) -> None:
         self._alert(store, "ups", text="The battery is failing. " * 1000)
