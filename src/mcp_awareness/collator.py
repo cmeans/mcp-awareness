@@ -39,6 +39,9 @@ _URGENCY_RANK = {"low": 0, "normal": 1, "high": 2}
 _MAX_FIRED_IN_BRIEFING = 5
 # How many of those the server's own notices leave to the others, if there are that many.
 _KEPT_FOR_OTHERS = 3
+# And how many the handoffs between agents leave to the user's reminders (#684). There can be
+# many handoffs, and an agent finds its own with get_intentions.
+_KEPT_FOR_REMINDERS = 2
 _GOAL = 100
 # The server's own notices say at the end what to do, so they get more room.
 _NOTICE_GOAL = 600
@@ -452,8 +455,12 @@ def generate_briefing(store: Store, owner_id: str) -> dict[str, Any]:
         notices = [i for i in all_fired if i.source == SERVER_SOURCE]
         others = all_fired[len(notices) :]
         room = _MAX_FIRED_IN_BRIEFING - min(len(others), _KEPT_FOR_OTHERS)
+        places = _MAX_FIRED_IN_BRIEFING - len(notices[:room])
+        reminders = [i for i in others if "handoff" not in i.tags][:_KEPT_FOR_REMINDERS]
+        listed = {i.id for i in reminders}
+        listed |= {i.id for i in [i for i in others if i.id not in listed][: places - len(listed)]}
         shown = []
-        for i in (notices[:room] + others)[:_MAX_FIRED_IN_BRIEFING]:
+        for i in notices[:room] + [i for i in others if i.id in listed]:
             goal, cut = shorten(
                 i.data.get("goal", i.data.get("description", "")),
                 _NOTICE_GOAL if i.source == SERVER_SOURCE else _GOAL,

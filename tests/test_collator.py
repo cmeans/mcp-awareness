@@ -1415,6 +1415,38 @@ class TestGenerateBriefing:
             "(18 more intentions ready, 10 of them from the server itself)"
         )
 
+    @pytest.mark.parametrize(
+        ("notices", "reminders", "expected"),
+        [
+            (0, 0, ["Handoff 7", "Handoff 6", "Handoff 5", "Handoff 4", "Handoff 3"]),
+            (0, 1, ["Handoff 7", "Handoff 6", "Handoff 5", "Handoff 4", "Reminder 0"]),
+            (0, 3, ["Handoff 7", "Handoff 6", "Handoff 5", "Reminder 2", "Reminder 1"]),
+            (3, 3, ["Notice 2", "Notice 1", "Handoff 7", "Reminder 2", "Reminder 1"]),
+        ],
+    )
+    def test_handoffs_leave_room_for_the_users_reminders(self, store, notices, reminders, expected):
+        """An older reminder for the user fell out of the list with many handoffs (#684)."""
+        for kind, count, source, tags in (
+            ("Reminder", reminders, "personal", ["health"]),
+            ("Handoff", 8, "project", ["handoff", "dev"]),
+            ("Notice", notices, "awareness-server", []),
+        ):
+            for i in range(count):
+                entry = Entry(
+                    id=make_id(),
+                    type=EntryType.INTENTION,
+                    source=source,
+                    tags=tags,
+                    created=now_utc(),
+                    expires=None,
+                    data={"goal": f"{kind} {i}", "state": "fired", "urgency": "normal"},
+                )
+                store.add(TEST_OWNER, entry)
+        briefing = generate_briefing(store, TEST_OWNER)
+        assert [one["goal"] for one in briefing["fired_intentions"]] == expected
+        left = 8 + reminders + notices - 5
+        assert f"{left} more" in briefing["fired_intentions_note"]
+
     def test_the_newest_of_those_due_at_once_come_first(self, store):
         """After some days away, the newest notices are the ones to see, not the oldest."""
         for source, kind in (("awareness-server", "Notice"), ("personal", "Task")):

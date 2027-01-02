@@ -131,7 +131,7 @@ Written by agents via `remember`. Permanent unless explicitly deleted. The defau
 
 ### `intention` — Goals with conditions
 
-Written by agents via `remind`. Intentions have a lifecycle: they start `pending`, fire when conditions are met (currently time-based via `deliver_at`), and complete when the user acts on them. The collator evaluates pending intentions during briefing generation. Lists show at most 200 characters of a `goal`, and the briefing at most 100 (600 for notices from the server itself).
+Written by agents via `remind`. Intentions have a lifecycle: they start `pending`, fire when conditions are met (currently time-based via `deliver_at`), and complete when the user acts on them. The collator evaluates pending intentions during briefing generation. Lists show at most 200 characters of a `goal`, and the briefing at most 100 (600 for notices from the server itself). The briefing lists 5 intentions; those tagged `handoff` leave up to 2 of the places to others.
 
 **`data` fields:**
 
