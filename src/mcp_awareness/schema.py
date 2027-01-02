@@ -99,6 +99,30 @@ def now_iso() -> str:
     return now_utc().isoformat()
 
 
+# What the server itself tells the user, such as that a key was made. Any agent can save
+# entries with this source too, so it decides only how they're shown.
+SERVER_SOURCE = "awareness-server"
+
+# The most characters of an intention's goal in lists.
+SHORT_GOAL = 200
+
+
+def shorten(text: Any, limit: int = SHORT_GOAL) -> tuple[str, bool]:
+    """The start of a text, on one line, and whether anything was left out."""
+    text = "" if text is None else str(text)
+    if len(text) <= limit:
+        return text, False
+    line = " ".join(text.split())
+    if len(line) <= limit:
+        return line, False
+    start = line[: limit - 1]
+    if line[limit - 1] != " ":
+        # Not in the middle of a word, unless that leaves out a lot: not every language has spaces.
+        words = start.rpartition(" ")[0]
+        start = words if len(words) >= limit * 3 // 4 else start
+    return start.rstrip() + "…", True
+
+
 @dataclass
 class Entry:
     """Common envelope for all awareness store entries."""
@@ -155,7 +179,7 @@ class Entry:
 
         Type-aware: uses message for alerts and reason for suppressions as the
         description, and adds the short fields that say what an entry is:
-        goal+state for intentions, key+value+scope for preferences,
+        goal (shortened)+state for intentions, key+value+scope for preferences,
         metric (when set)+suppress_level for suppressions,
         schema_ref+schema_version for records. Also expires, if the entry does,
         logical_key, and who created and last changed the entry, when known.
@@ -179,7 +203,9 @@ class Entry:
         # Short type-specific fields: goal/state, key/value/scope,
         # metric/suppress_level, schema_ref/schema_version
         if entry_type == "intention":
-            d["goal"] = self.data.get("goal", "")
+            d["goal"], cut = shorten(self.data.get("goal", ""))
+            if cut:
+                d["goal_cut"] = True
             d["state"] = self.data.get("state", "pending")
         elif entry_type == "preference":
             d["key"] = self.data.get("key", "")

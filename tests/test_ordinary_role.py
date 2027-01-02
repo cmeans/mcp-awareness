@@ -136,6 +136,17 @@ class TestCleanup:
         assert _rows(dsn, "bob", notes) == [(2,)]
 
 
+def test_the_cleanup_lets_no_later_request_see_more(store: PostgresStore) -> None:
+    """Its connection goes back to the pool, where a request gets it."""
+    with store._pool.connection() as conn:
+        with conn.transaction(), conn.cursor() as cur:
+            store._see_every_owner(cur)
+            during = cur.execute("SELECT current_setting('app.cleanup', true) AS now").fetchone()
+        after = conn.execute("SELECT current_setting('app.cleanup', true) AS now").fetchone()
+    assert during == {"now": "on"}
+    assert after == {"now": ""}
+
+
 def test_what_the_cleanup_can_see(store: PostgresStore, dsn: str) -> None:
     """Whose rows there are, and the one preference. It can't change anything that way."""
     store.add("alice", _note())

@@ -3830,6 +3830,27 @@ class TestIntentionTools:
         assert body["error"]["code"] == "not_found"
 
     @pytest.mark.anyio
+    async def test_one_intention_in_full(self) -> None:
+        """What the briefing says to call for a goal that it shortened."""
+        goal = "All the details. " * 50
+        for text in (goal, "Another one"):
+            await server_mod.remind(
+                goal=text,
+                source="s",
+                tags=["t"],
+                learned_from="test",
+                deliver_at="2026-01-01T00:00Z",
+            )
+        fired = json.loads(await server_mod.get_briefing())["fired_intentions"]
+        short = next(one for one in fired if "goal_cut" in one)
+        found = json.loads(await server_mod.get_intentions(entry_id=short["id"]))["entries"]
+        assert [one["data"]["goal"] for one in found] == [goal]
+        for other in ({"entry_id": "no-such-id"}, {"entry_id": ""}):
+            assert json.loads(await server_mod.get_intentions(**other))["entries"] == []
+        found = await server_mod.get_intentions(entry_id=short["id"], state="completed")
+        assert json.loads(found)["entries"] == []
+
+    @pytest.mark.anyio
     async def test_briefing_surfaces_fired_intentions(self) -> None:
         from datetime import timedelta
 
@@ -7232,7 +7253,7 @@ class TestServerHealth:
     def test_database_errors_in_an_embed_are_not_an_embeddings_outage(
         self, provider, writes, monkeypatch, caplog
     ) -> None:
-        def timeout(*args: Any) -> Any:
+        def timeout(*args: Any, **kwargs: object) -> Any:
             raise psycopg_pool.PoolTimeout("couldn't get a connection")
 
         monkeypatch.setattr(_store(), "get_entry_by_id", timeout)
@@ -7297,6 +7318,28 @@ class TestServerHealth:
 
 class TestReplySize:
     """What a reply leaves out, because an agent pays for every character of it."""
+
+    @pytest.mark.anyio
+    async def test_a_page_has_a_largest_size(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """So that a few calls can't use up the server's memory (#561)."""
+        monkeypatch.setattr("mcp_awareness.helpers.MAX_QUERY_LIMIT", 2)
+        monkeypatch.setattr("mcp_awareness.tools.MAX_QUERY_LIMIT", 2)
+        for i in range(3):
+            await server_mod.remember(source="s", tags=[], description=str(i), learned_from="t")
+        page = json.loads(await server_mod.get_knowledge(source="s", limit=20000))
+        assert (len(page["entries"]), page["limit"], page["has_more"]) == (2, 2, True)
+        rest = json.loads(await server_mod.get_knowledge(source="s", limit=20000, offset=2))
+        assert (len(rest["entries"]), rest["has_more"]) == (1, False)
+        for i in range(3):
+            await server_mod.remind(source="s", tags=[], goal=str(i), learned_from="t")
+        rest = json.loads(await server_mod.get_intentions(limit=20000, offset=2))
+        assert (len(rest["entries"]), rest["offset"], rest["has_more"]) == (1, 2, False)
+        for wrong in ({"limit": -1}, {"offset": -1}):
+            with pytest.raises(ToolError, match="must be non-negative"):
+                await server_mod.get_intentions(**wrong)
+        for read in (server_mod.get_intentions, server_mod.get_unread):
+            page = json.loads(await read(limit=20000))
+            assert (len(page["entries"]), page["limit"], page["has_more"]) == (2, 2, True)
 
     @pytest.mark.anyio
     async def test_old_versions_only_when_asked_for(self) -> None:

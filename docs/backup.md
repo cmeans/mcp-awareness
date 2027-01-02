@@ -11,7 +11,7 @@ The default Docker Compose stack binds the Postgres data directory to `${AWARENE
 |----------------|-------------|-----|
 | `entries` | **Yes** | The store itself — knowledge, status, alerts, intentions, preferences, records. Irreplaceable. |
 | `embeddings` | Optional | Can be regenerated from `entries` via `backfill_embeddings`. Skipping makes backups much smaller, at the cost of a few minutes of CPU after restore. |
-| `alembic_version` | **Yes** | Tells a fresh Postgres which migrations are already applied. Restoring entries without this breaks `mcp-awareness-migrate`. |
+| `alembic_version` | **Yes** | Tells a fresh Postgres which migrations are already applied. Without it, `mcp-awareness-migrate` has to work out what's missing, which it can't for a database from before 0.17.0. |
 | `pg_ts_config` (system catalog) | No | Postgres-managed. Recreated by the image. |
 | Docker volume files (`~/awareness-pg/*`) | Alternative | A full volume snapshot is equivalent to a full dump — same fidelity, harder to transport between Postgres versions. |
 
@@ -92,6 +92,7 @@ A few things go wrong in practice:
 
 - **`mcp-awareness-migrate` complains about schema drift on first startup.** The `alembic_version` row in the dump must match the code version being deployed. If you restored a dump from v0.17 but the image is v0.18, run `mcp-awareness-migrate` inside the `mcp-awareness` container after restore.
 - **Dump taken during an active write.** `pg_dump` uses a consistent snapshot by default, but if you used any of the `--jobs` parallelism flags without also using `--serializable-deferrable` you may get an inconsistent snapshot. The single-process form shown above is safe; don't add `--jobs` to a backup script unless you understand the implications.
+- **A dump with the server's own database account.** If that account isn't a superuser, `pg_dump` stops with `query would be affected by row-level security policy`. Dump with a superuser or a role that has `BYPASSRLS`. The Docker setup above uses a superuser.
 - **Postgres major version mismatch.** `pg_dump` from PG 17 restores cleanly into PG 17 or later. It does **not** reliably restore into PG 16. If you're rolling back a Postgres version, you need the exact source version.
 
 ## Frequency
