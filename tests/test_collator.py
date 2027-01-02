@@ -1447,6 +1447,28 @@ class TestGenerateBriefing:
         left = 8 + reminders + notices - 5
         assert f"{left} more" in briefing["fired_intentions_note"]
 
+    def test_reminders_that_are_kept_stay_in_order(self, store):
+        """By urgency, and only the exact tag counts as a handoff."""
+        for goal, urgency, tags in (
+            ("Low", "low", ["handoff-notes"]),
+            ("High", "high", ["health"]),
+            *((f"Handoff {i}", "normal", ["dev", "handoff"]) for i in range(8)),
+        ):
+            entry = Entry(
+                id=make_id(),
+                type=EntryType.INTENTION,
+                source="personal",
+                tags=tags,
+                created=now_utc(),
+                expires=None,
+                data={"goal": goal, "state": "fired", "urgency": urgency},
+            )
+            store.add(TEST_OWNER, entry)
+        briefing = generate_briefing(store, TEST_OWNER)
+        goals = [one["goal"] for one in briefing["fired_intentions"]]
+        assert goals == ["High", "Handoff 7", "Handoff 6", "Handoff 5", "Low"]
+        assert briefing["suggested_mention"].startswith("INTENTION: High")
+
     def test_the_newest_of_those_due_at_once_come_first(self, store):
         """After some days away, the newest notices are the ones to see, not the oldest."""
         for source, kind in (("awareness-server", "Notice"), ("personal", "Task")):
