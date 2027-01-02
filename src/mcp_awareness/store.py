@@ -203,7 +203,7 @@ class Store(Protocol):
     ) -> Entry | None:
         """Update a note, pattern, context, preference, intention or record in place.
 
-        Appends previous values to changelog (None for a field that was absent).
+        Keeps the previous values in its history (None for a field that was absent).
 
         schema_version: for a record, the version its new content was validated
         against. Raises SchemaVersionChangedError if the record has moved since.
@@ -220,8 +220,8 @@ class Store(Protocol):
     ) -> tuple[Entry, bool]:
         """Upsert by source + logical_key. Returns (entry, created).
 
-        Changed fields are replaced and their old values logged in the
-        changelog (None for a field the entry didn't have). For records, the
+        Changed fields are replaced and their old values kept in its
+        history (None for a field the entry didn't have). For records, the
         schema_version is replaced like any other changed field; a different
         schema_ref raises SchemaRefMismatchError. An existing entry of another
         type raises EntryTypeMismatchError.
@@ -405,7 +405,7 @@ class Store(Protocol):
         reason: str | None = None,
         from_state: str | None = None,
     ) -> Entry | None:
-        """Transition an intention to a new state. Appends to changelog.
+        """Transition an intention to a new state. Recorded in its history.
 
         With from_state, does nothing (returns None) if it's no longer in that state.
         """

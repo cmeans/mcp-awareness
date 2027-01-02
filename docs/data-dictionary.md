@@ -127,7 +127,7 @@ Written by agents via `remember`. Permanent unless explicitly deleted. The defau
 | `content_type` | string | No | MIME type of the content (e.g., `"text/plain"`, `"application/json"`, `"text/markdown"`). Default: `"text/plain"`. |
 | `learned_from` | string | No | Platform that recorded this, as the writer reports it. Default: `"conversation"`. |
 | `related_ids` | array | No | IDs of entries this one is linked to. See [Entry relationships](#entry-relationships-related_ids). |
-| `changelog` | array | No | Change history, when it's asked for. It's stored in [`entry_history`](#table-entry_history); only the edits that a release before 0.24 made are still here, until the entry is edited again. Each element: `{"updated": "<timestamp>", "changed": {"<field>": "<old_value>"}}`. |
+| `changelog` | array | No | Change history, when it's asked for. It's stored in [`entry_history`](#table-entry_history); only the edits that a release before 0.24 made are still here, until the next one that's recorded there. Each element: `{"updated": "<timestamp>", "changed": {"<field>": "<old_value>"}}`. |
 
 ### `intention` — Goals with conditions
 
@@ -399,7 +399,7 @@ One row per edit of an entry, with the whole values from before it. `update_entr
 | `entry_id` | TEXT | No | The entry. Foreign key to `entries.id`, `ON DELETE CASCADE`. |
 | `change` | JSONB | No | `{"updated": "<timestamp>", "changed": {"<field>": <old value>}}`. The old value is `null` if the entry didn't have the field. |
 
-Releases before 0.24 kept this in the entry itself, in `data.changelog`. An entry's old versions move here the next time it's edited. Until then, they're read from there.
+Releases before 0.24 kept this in the entry itself, in `data.changelog`. An entry's old versions move here with its next edit that adds a row. Until then, they're read from there. `set_preference` adds none: it replaces the value without keeping the old one.
 
 | Index | Columns | Type | Purpose |
 |-------|---------|------|---------|

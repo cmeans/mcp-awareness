@@ -23,9 +23,10 @@ Create Date: 2027-01-01 00:00:00.000000
 An entry carried all its old versions in ``data.changelog``, so every edit saved all of
 them again (#673). Now each edit adds a row here.
 
-Nothing is moved here, so this is quick and blocks nobody. The release before keeps using
-``data.changelog``. This one reads both, and moves an entry's old versions here the next time
-it's edited. A later release moves the rest.
+Nothing is moved here, so this is quick; saving waits for it, and it waits for saves in
+progress. The release before keeps using ``data.changelog``. This one reads both, and moves an
+entry's old versions here at its next edit, which ``set_preference`` isn't: that keeps no
+history. A later release moves the rest.
 """
 
 from __future__ import annotations
