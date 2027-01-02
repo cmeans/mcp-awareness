@@ -46,6 +46,7 @@ from .collator import PATTERN_CONDITIONS, WEEKDAYS, generate_briefing, valid_hou
 from .embeddings import EmbeddingProvider, has_usable_length
 from .helpers import (
     DEFAULT_QUERY_LIMIT,
+    MAX_QUERY_LIMIT,
     VALID_ALERT_LEVELS,
     VALID_ALERT_TYPES,
     VALID_URGENCY,
@@ -122,13 +123,14 @@ def _check_unsupported_language(text: str, resolved: str) -> None:
 @_timed
 async def get_briefing() -> str:
     """Get the awareness briefing. Call this at conversation start.
-    Returns a compact summary (~200 tokens all-clear, ~500 with issues).
+    Returns a compact summary (~200 tokens all-clear, ~650 with many reminders).
     If attention_needed is true, mention the suggested_mention or compose
     your own from the source headlines. If false, nothing to report.
     Pre-filtered through patterns and suppressions — no further processing needed.
     Also fires any pending intentions whose `deliver_at` has passed and
-    surfaces currently-fired intentions inline in the briefing. A follow-up
-    `get_intentions(state='fired')` is redundant after this call.
+    lists currently-fired intentions, at most 5, each with the start of its
+    goal. If one has `goal_cut`, read it in full before acting on it:
+    `get_intentions(entry_id=...)`.
     This tool always returns structured JSON. If you receive an unstructured
     error, the failure is in the transport or platform layer, not in awareness."""
     return to_reply(generate_briefing(_srv.store, _srv._owner_id()))
@@ -149,6 +151,7 @@ async def get_alerts(
     since: ISO 8601 timestamp — only return alerts updated after this time.
     mode: omit for full entries, 'list' for metadata only.
     Use limit/offset for pagination (e.g., limit=10, offset=0 for first page).
+    A page has at most 200 entries; has_more says if there are more.
     This tool always returns structured JSON. If you receive an unstructured
     error, the failure is in the transport or platform layer, not in awareness."""
     pv = _validate_pagination(limit, offset)
@@ -257,12 +260,13 @@ async def get_knowledge(
     mode: omit for full entries, 'list' for metadata only (id, type, source,
     description, tags, created, updated, read_count, last_read, logical_key,
     expires, created_by and updated_by if there are any, plus short type-specific
-    fields: goal/state for intentions, key/value/scope for preferences,
+    fields: goal (shortened)/state for intentions, key/value/scope for preferences,
     metric/suppress_level for suppressions, schema_ref/schema_version
     for records — no content or changelog). Use
     'list' to orient before pulling full entries. Only full entries count as
     reads.
     Use limit/offset for pagination (e.g., limit=10, offset=0 for first page).
+    A page has at most 200 entries; has_more says if there are more.
     language: optional ISO 639-1 code to filter entries by their stored language
     (e.g., language='fr' returns only French entries). Useful for "show me all
     entries in language X" queries.
@@ -1062,7 +1066,7 @@ async def update_entry(
     )
 
     _checked_version: str | None = None  # the schema version a record's new content fits
-    _existing = _srv.store.get_entry_by_id(_srv._owner_id(), entry_id)
+    _existing = _srv.store.get_entry_by_id(_srv._owner_id(), entry_id, history=False)
     updates |= _links(related_ids, _existing)
     if _existing is not None:
         if _existing.type == _EntryType.SCHEMA:
@@ -1421,7 +1425,7 @@ async def delete_entry(
         from mcp_awareness.schema import EntryType
         from mcp_awareness.validation import SchemaInUseError
 
-        _candidate = _srv.store.get_entry_by_id(_srv._owner_id(), entry_id)
+        _candidate = _srv.store.get_entry_by_id(_srv._owner_id(), entry_id, history=False)
         if (
             _candidate is not None
             and _candidate.type == EntryType.SCHEMA
@@ -1612,10 +1616,11 @@ async def get_deleted(
     Returns entries with their IDs so they can be restored via restore_entry.
     If the user turned on auto_cleanup, they're removed for good after 30 days.
     since: ISO 8601 timestamp — only return entries deleted after this time.
-    mode: omit for full entries, 'list' for metadata only.
+    mode: omit for full entries, 'list' for metadata only. In the list, an
+        intention's long goal is shortened (`goal_cut`); full entries have all of it.
     include_history: 'true' to include each entry's change history in full entries;
         omit or 'false' to leave it out.
-    Use limit/offset for pagination."""
+    Use limit/offset for pagination, at most 200 entries at once."""
     if include_history is not None:
         _validate_enum(include_history, "include_history", {"true", "false"})
     pv = _validate_pagination(limit, offset)
@@ -1630,13 +1635,13 @@ async def get_deleted(
     limit, offset = pv
     assert limit is not None  # _validate_pagination guarantees a default
     since_dt = _validate_timestamp(since, "since")
+    history = include_history == "true" and mode != "list"
     entries = _srv.store.get_deleted(
-        _srv._owner_id(), since=since_dt, limit=limit + 1, offset=offset
+        _srv._owner_id(), since=since_dt, limit=limit + 1, offset=offset, history=history
     )
     if mode == "list":
         page = _paginate([e.to_list_dict() for e in entries], limit, offset)
     else:
-        history = include_history == "true"
         page = _paginate([e.to_dict(history=history) for e in entries], limit, offset)
     return to_reply(page)
 
@@ -1763,11 +1768,13 @@ async def get_unread(since: str | None = None, limit: int | None = None) -> str:
     since: optional — only consider reads after this timestamp, so
     'unread in the last 30 days' is possible even if something was read
     6 months ago.
-    limit: max entries to return (default 100).
+    limit: max entries to return (default 100, at most 200). has_more says if there
+    are more; they come up once you've read or deleted these.
     Returns entry metadata (list mode format).
     This tool always returns structured JSON."""
     if limit is None:
         limit = DEFAULT_QUERY_LIMIT
+    limit = min(limit, MAX_QUERY_LIMIT)
     since_dt = _validate_timestamp(since, "since")
     entries = _srv.store.get_unread(_srv._owner_id(), since=since_dt, limit=limit + 1)
     page = _paginate([e.to_list_dict() for e in entries], limit, None)
@@ -1826,13 +1833,15 @@ async def remind(
         deadline transitions pending -> fired and surfaces it).
       • Current/past ISO  → auto-fires on the very next briefing call. Use this for
         self-handoffs and any "I want this surfaced now" case — it's the single-step
-        path; no follow-up update_intention call required.
+        path; no follow-up update_intention call required. Tag a handoff to an agent
+        "handoff", so that many of them don't crowd the user's reminders out of the
+        briefing.
       • Omitted (None)  → open-ended todo. Stays pending until an agent explicitly
         transitions it via update_intention(state='fired') (or 'active'/'completed'
         /'cancelled'/'snoozed') when ready to act.
     `get_briefing` is the trigger that both fires due intentions and surfaces
-    fired ones — no separate read is needed to see your own handoff once it
-    auto-fires.
+    fired ones. It shows the first 100 characters of a goal, so start with what it's
+    about. get_intentions(entry_id=...) returns all of it.
     constraints: optional preferences or requirements (e.g., 'organic, budget-conscious').
     urgency: 'low', 'normal', or 'high'. High-urgency intentions surface more prominently.
     recurrence: reserved for future use. Currently only one-shot intentions are supported.
@@ -1877,26 +1886,46 @@ async def get_intentions(
     tags: list[str] | None = None,
     mode: str | None = None,
     limit: int | None = None,
+    entry_id: str | None = None,
+    offset: int | None = None,
 ) -> str:
-    """Get intentions, optionally filtered by state, source, or tags.
+    """Get intentions, optionally filtered by state, source, tags, or ID.
     Valid states: 'pending', 'fired', 'active', 'completed', 'snoozed', 'cancelled'.
-    Fired intentions are already included in `get_briefing`'s output; use
-    this tool to drill into other states ('active', 'pending', 'snoozed') or
-    to filter by source/tags. Pending intentions without `deliver_at` are
-    not auto-fired by `get_briefing` — surface them via state='pending'
-    when you want to act on the open-ended backlog.
-    mode: omit for full entries, 'list' for metadata only. For earlier states, use
+    `get_briefing` lists up to 5 fired intentions, with long goals shortened.
+    entry_id: only this intention, to read its whole goal. Use the other filters
+    for other states ('active', 'pending', 'snoozed') or a source or tags.
+    Pending intentions without `deliver_at` are not auto-fired by `get_briefing` —
+    surface them via state='pending' when you want to act on the open-ended backlog.
+    mode: omit for full entries, 'list' for metadata only, with long goals
+    shortened (`goal_cut`). For earlier states, use
     get_knowledge(entry_type='intention', include_history='true').
+    Use limit/offset for pagination (e.g., limit=10, offset=0 for first page).
+    A page has at most 200 entries; has_more says if there are more.
     This tool always returns structured JSON."""
-    if limit is None:
-        limit = DEFAULT_QUERY_LIMIT
+    pv = _validate_pagination(limit, offset)
+    if isinstance(pv, str):
+        _error_response(
+            "invalid_parameter",
+            pv,
+            retryable=False,
+            param="limit" if "limit" in pv else "offset",
+            value=limit if "limit" in pv else offset,
+        )
+    limit, offset = pv
+    assert limit is not None  # _validate_pagination guarantees a default
     entries = _srv.store.get_intentions(
-        _srv._owner_id(), state=state, source=source, tags=tags, limit=limit + 1
+        _srv._owner_id(),
+        state=state,
+        source=source,
+        tags=tags,
+        limit=limit + 1,
+        entry_id=entry_id,
+        offset=offset,
     )
     if mode == "list":
-        page = _paginate([e.to_list_dict() for e in entries], limit, None)
+        page = _paginate([e.to_list_dict() for e in entries], limit, offset)
     else:
-        page = _paginate([e.to_dict() for e in entries], limit, None)
+        page = _paginate([e.to_dict() for e in entries], limit, offset)
     return to_reply(page)
 
 
@@ -2326,7 +2355,7 @@ async def get_related(
     intention or a record, also pass its entry_type; for an expired one,
     include_expired=true)."""
     oid = _srv._owner_id()
-    entry = _srv.store.get_entry_by_id(oid, entry_id)
+    entry = _srv.store.get_entry_by_id(oid, entry_id, history=False)
     if entry is None:
         _error_response(
             "not_found",
@@ -2397,6 +2426,7 @@ async def get_approval_requests(
     """See what was asked of the user with request_approval, newest first, and the answers.
     request_id: only this request.
     state is waiting, approved, declined, canceled or expired.
+    Use limit/offset for pagination, at most 200 requests at once.
     This tool always returns structured JSON."""
     pv = _validate_pagination(limit, offset)
     if isinstance(pv, str):

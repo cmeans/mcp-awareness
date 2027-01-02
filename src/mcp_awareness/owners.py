@@ -24,9 +24,10 @@ from typing import Any, NamedTuple
 from psycopg import sql
 
 from .caller import SERVER
+from .schema import SERVER_SOURCE
 
 # The server's own status and alerts. It writes them again by itself.
-HEALTH_SOURCE = "awareness-server"
+HEALTH_SOURCE = SERVER_SOURCE
 
 # How long a move waits for others to finish with the tables
 LOCK_TIMEOUT = "10s"

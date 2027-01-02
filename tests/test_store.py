@@ -1788,7 +1788,7 @@ def test_sql_pagination_limit_offset(store):
 
 
 def test_get_knowledge_include_history_only_with_pagination(store):
-    """include_history='only' with limit/offset uses Python-side pagination."""
+    """include_history='only' with limit/offset counts only entries with a history."""
     now = now_utc()
     for i in range(3):
         entry = Entry(
@@ -4080,3 +4080,120 @@ def test_someone_elses_read_of_a_shared_entry(store):
     shared = _readable(store, "_system")
     store.log_read(TEST_OWNER, [shared], "search")
     assert [e.id for e in store.get_unread("_system")] == [shared]
+
+
+def test_history_is_loaded_only_when_asked_for(store, monkeypatch):
+    """It can be many times the size of the entry, so it isn't read just to be dropped (#561)."""
+    entry = Entry(
+        id=make_id(),
+        type=EntryType.NOTE,
+        source="s",
+        tags=["t"],
+        created=now_utc(),
+        expires=None,
+        data={"description": "zebra one"},
+    )
+    store.add(TEST_OWNER, entry)
+    store.update_entry(TEST_OWNER, entry.id, {"description": "zebra two"})
+    loaded = []
+    convert = store._row_to_entry
+    monkeypatch.setattr(store, "_row_to_entry", lambda row: loaded.append(row) or convert(row))
+
+    def has_history(read) -> bool:
+        loaded.clear()
+        read()
+        assert [row["data"]["description"] for row in loaded] == ["zebra two"]
+        return "changelog" in loaded[0]["data"]
+
+    assert not has_history(lambda: store.get_knowledge(TEST_OWNER))
+    assert not has_history(lambda: store.get_unread(TEST_OWNER))
+    assert not has_history(lambda: store.get_entries_without_embeddings(TEST_OWNER, "m"))
+    assert not has_history(lambda: store.semantic_search(TEST_OWNER, None, "m", "zebra"))
+    assert not has_history(lambda: store.get_entry_by_id(TEST_OWNER, entry.id, history=False))
+    assert has_history(lambda: store.get_entry_by_id(TEST_OWNER, entry.id))
+    assert has_history(lambda: store.get_knowledge(TEST_OWNER, include_history="true"))
+    assert has_history(lambda: store.get_knowledge(TEST_OWNER, include_history="only"))
+
+    store.upsert_embedding(TEST_OWNER, entry.id, "m", 768, "hash", [0.1] * 768)
+    assert not has_history(lambda: store.get_stale_embeddings(TEST_OWNER, "m"))
+    store.soft_delete_by_id(TEST_OWNER, entry.id)
+    assert not has_history(lambda: store.get_deleted(TEST_OWNER))
+    assert has_history(lambda: store.get_deleted(TEST_OWNER, history=True))
+
+
+def test_patterns_come_without_their_history(store):
+    data = {"description": "one", "conditions": {}, "effect": "e", "changelog": [{"old": "x"}]}
+    store.add(
+        TEST_OWNER,
+        Entry(
+            id=make_id(),
+            type=EntryType.PATTERN,
+            source="s",
+            tags=[],
+            created=now_utc(),
+            expires=None,
+            data=data,
+        ),
+    )
+    (pattern,) = (one for some in store.get_all_patterns(TEST_OWNER).values() for one in some)
+    assert pattern.data["description"] == "one"
+    assert "changelog" not in pattern.data
+
+
+def test_pages_are_in_order(store):
+    """The next page starts after the last one, so the order within a page counts."""
+    for i in (2, 0, 3, 1):
+        created = now_utc() - timedelta(hours=i)
+        store.add(
+            TEST_OWNER,
+            Entry(
+                id=f"id-{i}",
+                type=EntryType.NOTE,
+                source="s",
+                tags=[],
+                created=created,
+                expires=None,
+                data={"description": str(i)},
+            ),
+        )
+    newest_first = ["id-0", "id-1", "id-2", "id-3"]
+    assert [e.id for e in store.get_unread(TEST_OWNER)] == newest_first
+    missing = store.get_entries_without_embeddings(TEST_OWNER, "m")
+    assert [e.id for e in missing] == newest_first
+    for entry_id in newest_first:
+        store.upsert_embedding(TEST_OWNER, entry_id, "m", 768, "hash", [0.1] * 768)
+    stale = store.get_stale_embeddings(TEST_OWNER, "m")
+    assert [e.id for e in stale] == newest_first
+    for entry_id in ("id-2", "id-0", "id-1"):
+        store.soft_delete_by_id(TEST_OWNER, entry_id)
+    assert [e.id for e in store.get_deleted(TEST_OWNER)] == ["id-1", "id-0", "id-2"]
+
+
+def test_only_the_page_is_unpacked_to_leave_out_its_history(store):
+    """Not every entry that matches: with long histories, that took ten times as long (#561)."""
+    for read in (
+        lambda: store.get_knowledge(TEST_OWNER, limit=1),
+        lambda: store.get_unread(TEST_OWNER, limit=1),
+    ):
+        statements = []
+        execute = psycopg.Cursor.execute
+
+        def spy(self, query, params=None, statements=statements, execute=execute, **kwargs):
+            statements.append((query, params))
+            return execute(self, query, params, **kwargs)
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(psycopg.Cursor, "execute", spy)
+            read()
+        query, params = next(one for one in statements if "changelog" in _as_text(one[0]))
+        with store._pool.connection() as conn, conn.cursor() as cur:
+            explain = sql.SQL("EXPLAIN (VERBOSE, COSTS OFF) ") + query
+            plan = [row["QUERY PLAN"] for row in cur.execute(explain, params).fetchall()]
+        unpacking = next(i for i, line in enumerate(plan) if "'changelog'" in line)
+        limiting = next(i for i, line in enumerate(plan) if "Limit" in line)
+        assert unpacking < limiting, plan
+        assert sum("'changelog'" in line for line in plan[limiting:]) == 0, plan
+
+
+def _as_text(query) -> str:
+    return query.as_string(None) if isinstance(query, sql.Composable) else str(query)
