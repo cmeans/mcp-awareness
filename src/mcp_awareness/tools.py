@@ -216,7 +216,8 @@ async def get_knowledge(
     language: str | None = None,
     include_expired: bool = False,
 ) -> str:
-    """Get knowledge entries: learned patterns, historical context, preferences, notes.
+    """List knowledge entries: learned patterns, historical context, preferences, notes.
+    This lists by source, tags, type or date. To find something by topic, use search.
     Knowledge belongs to the system, not any specific agent. Call when you need
     context about a system's normal behavior, operational patterns, or stored notes.
     Filter by source, tags, and/or entry_type to reduce response size.
@@ -2085,9 +2086,10 @@ async def search(
     min_similarity: float | None = None,
     include_expired: bool = False,
 ) -> str:
-    """Search knowledge by meaning — hybrid vector + full-text search with RRF fusion.
-    Use when tag-based filtering (get_knowledge) isn't specific enough,
-    or when you need to find entries related to a concept without knowing exact tags.
+    """Find knowledge by topic: searches all entries by meaning and by words.
+    This is the way to find something, such as what is known about a subject or the
+    answer to a question. To list entries by source, tags, type or date instead, use
+    get_knowledge.
     Example: search(query="retirement planning") finds entries
     about 401k, pension, financial goals — even if not tagged that way.
     Combines with filters: source, tags, entry_type, since, until.

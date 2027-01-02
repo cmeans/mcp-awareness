@@ -27,6 +27,7 @@ from typing import Any
 
 import anyio
 import psycopg
+from mcp_types.version import HANDSHAKE_PROTOCOL_VERSIONS
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -222,6 +223,16 @@ class SessionStore:
         self._pool.close()
 
 
+def _has_no_session(scope: Scope) -> bool:
+    """Whether the client's protocol version has no sessions, as from 2026-07-28 on.
+
+    The SDK goes by the same header, and uses the first one if there are several. Without
+    the header, it opens a session.
+    """
+    version = next((v for k, v in scope["headers"] if k == b"mcp-protocol-version"), None)
+    return version is not None and version.decode("latin-1") not in HANDSHAKE_PROTOCOL_VERSIONS
+
+
 class SessionRegistryMiddleware:
     """ASGI middleware for MCP session persistence."""
 
@@ -250,6 +261,10 @@ class SessionRegistryMiddleware:
         method = scope.get("method", "")
 
         if path != self.mcp_path or method not in ("GET", "POST", "DELETE"):
+            await self.app(scope, receive, send)
+            return
+
+        if _has_no_session(scope):  # so the limit on sessions isn't for it either (#648)
             await self.app(scope, receive, send)
             return
 

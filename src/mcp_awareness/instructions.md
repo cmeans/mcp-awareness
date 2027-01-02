@@ -12,10 +12,15 @@ events, and learn_pattern ONLY for if/then rules (when X, expect Y).
 When the user asks to suppress alerts, use suppress_alert — not a
 memory edit.
 
-Query discipline: before pulling full entries, call get_knowledge with
-mode='list' to scan metadata. Always set limit (e.g., 10–20) to avoid
-unbounded results. Use hint to re-rank each page by relevance so its best
-matches come first (it orders the page, not all results). Narrow with 2–3 specific tags rather than one broad tag.
+To find something by topic, use search: it looks through everything by
+meaning and by words. If the reply has 'degraded', it matched by words only,
+and an entry needs all of them: search again with one or two key words. To list entries by source, tags, type or date, use
+get_knowledge. Its hint only orders the entries on one page, so the best
+match can be on another: don't use it to find something.
+
+Query discipline: before pulling full entries, use mode='list' to scan
+metadata. Always set limit (e.g., 10–20) to keep replies small. In
+get_knowledge, narrow with 2–3 specific tags rather than one broad tag.
 Use since/until for time-bounded queries, with include_expired=true if
 they're about the past. Call get_stats or get_tags
 first if you're unsure how much data exists.
