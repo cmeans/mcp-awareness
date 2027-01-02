@@ -27,6 +27,7 @@ import re
 import string
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import quote
 
 from . import caller
 from .schema import SERVER_SOURCE, Entry, severity_rank, shorten, to_iso
@@ -290,7 +291,7 @@ def compose_mention(briefing: dict[str, Any], hidden_notices: int = 0) -> str:
     upcoming = briefing.get("upcoming", [])
     parts = []
 
-    for _source, info in sources.items():
+    for info in sorted(sources.values(), key=lambda one: one.get("status") != "critical"):
         headline = info.get("headline")
         if headline:
             status = info.get("status", "")
@@ -323,12 +324,11 @@ def compose_mention(briefing: dict[str, Any], hidden_notices: int = 0) -> str:
 def generate_briefing(store: Store, owner_id: str) -> dict[str, Any]:
     """Generate a compact briefing from the raw store.
 
-    This is the core collation logic. It:
-    1. Checks each source for staleness (TTL expiry)
-    2. Filters alerts through active suppressions
-    3. Filters alerts through learned patterns
-    4. Determines per-source status (ok/warning/critical/stale)
-    5. Composes a summary line and suggested mention
+    This is the core collation logic. For each source with a status or an open alert, it:
+    1. Filters alerts through active suppressions
+    2. Filters alerts through learned patterns
+    3. Determines its status (ok/warning/critical), and whether that's out of date (stale)
+    Then it lists the intentions that are due, and composes a summary line and suggested mention.
     """
     now = datetime.now(UTC)
     briefing: dict[str, Any] = {
@@ -395,8 +395,13 @@ def generate_briefing(store: Store, owner_id: str) -> dict[str, Any]:
                 active_alerts,
                 key=lambda a: severity_rank(a.data.get("level", "warning")),
             )
-            source_entry["headline"] = top_alert.data.get("message", "")
-            source_entry["drill_down"] = f"awareness://alerts/{source}"
+            message = str(top_alert.data.get("message") or "").strip()
+            source_entry["headline"] = message or (
+                f"{source} has an alert without a message: {top_alert.data.get('alert_id')}"
+            )
+            if len(active_alerts) > 1:
+                source_entry["headline"] += f" (+{len(active_alerts) - 1} more)"
+            source_entry["drill_down"] = f"awareness://alerts/{quote(source, safe='')}"
             briefing["active_alerts"] += len(active_alerts)
             briefing["attention_needed"] = True
 
@@ -410,7 +415,7 @@ def generate_briefing(store: Store, owner_id: str) -> dict[str, Any]:
             else:
                 source_entry["status"] = "stale"
                 source_entry["headline"] = silent
-                source_entry["drill_down"] = f"awareness://status/{source}"
+                source_entry["drill_down"] = f"awareness://status/{quote(source, safe='')}"
             briefing["attention_needed"] = True
 
         briefing["sources"][source] = source_entry

@@ -157,6 +157,9 @@ def generate_briefing(store: AwarenessStore) -> dict:
         patterns = store.get_patterns(source)
         active_alerts = [a for a in active_alerts if not matches_pattern(a, patterns)]
 
+        if status is None and not active_alerts:
+            continue  # nothing says how it is
+
         # Determine source status
         if any(a.level == "critical" for a in active_alerts):
             source_status = "critical"
@@ -173,7 +176,7 @@ def generate_briefing(store: AwarenessStore) -> dict:
         if active_alerts:
             # Use the most severe alert's message as the headline
             top_alert = max(active_alerts, key=lambda a: severity_rank(a.level))
-            source_entry["headline"] = top_alert.message
+            source_entry["headline"] = top_alert.message  # and how many more there are
             source_entry["drill_down"] = f"awareness://alerts/{source}"
             briefing["active_alerts"] += len(active_alerts)
             briefing["attention_needed"] = True

@@ -750,6 +750,7 @@ class TestGenerateBriefing:
         assert briefing["attention_needed"] is True
         assert briefing["sources"]["nas"]["status"] == "stale"
         assert "not reported" in briefing["sources"]["nas"]["headline"]
+        assert briefing["sources"]["nas"]["drill_down"] == "awareness://status/nas"
 
     def test_resolved_alert_not_counted(self, store):
         store.upsert_status(TEST_OWNER, "nas", ["infra"], {"metrics": {}, "ttl_sec": 3600})
@@ -1020,6 +1021,34 @@ class TestGenerateBriefing:
         store.upsert_alert(TEST_OWNER, "ups", [], "c", alert.data | {"resolved": True})
         briefing = generate_briefing(store, TEST_OWNER)
         assert (briefing["attention_needed"], briefing["sources"]) == (False, {})
+
+    def test_no_alert_is_left_out_without_a_word(self, store):
+        """It names one for each source: the worst. It says if there are more."""
+
+        def alert(source: str, alert_id: str, level: str, message: str) -> None:
+            data = _make_alert(alert_id=alert_id, level=level, message=message).data
+            store.upsert_alert(TEST_OWNER, source, [], alert_id, data)
+
+        store.upsert_status(TEST_OWNER, "nas", [], {"metrics": {}, "ttl_sec": 3600})
+        alert("nas", "disk", "warning", "Disk is filling up")
+        alert("home/attic", "smoke", "critical", "Smoke in the attic")
+        alert("home/attic", "battery", "warning", "Battery is low")
+        alert("home/attic", "window", "warning", "Window is open")
+        briefing = generate_briefing(store, TEST_OWNER)
+        assert briefing["suggested_mention"] == (
+            "CRITICAL: Smoke in the attic (+2 more) FYI: Disk is filling up"
+        )
+        assert briefing["sources"]["home/attic"]["drill_down"] == "awareness://alerts/home%2Fattic"
+
+    @pytest.mark.parametrize("message", ["", " ", None])
+    @pytest.mark.parametrize("ttl_sec", [3600, -1])
+    def test_an_alert_without_a_message_is_named(self, store, message, ttl_sec):
+        store.upsert_status(TEST_OWNER, "ups", [], {"metrics": {}, "ttl_sec": ttl_sec})
+        alert = _make_alert(alert_id="power", level="critical", message=message)
+        store.upsert_alert(TEST_OWNER, "ups", [], "power", alert.data)
+        assert generate_briefing(store, TEST_OWNER)["suggested_mention"].startswith(
+            "CRITICAL: ups has an alert without a message: power"
+        )
 
     def test_a_source_with_only_expected_alerts_and_no_status_is_not_ok(self, store):
         """It's left out, since nothing says how it is."""
