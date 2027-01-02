@@ -1040,6 +1040,26 @@ class TestGenerateBriefing:
         )
         assert briefing["sources"]["home/attic"]["drill_down"] == "awareness://alerts/home%2Fattic"
 
+    def test_the_servers_notes_for_its_operator_are_left_out(self, store):
+        """One note in a language without full search isn't a problem for the user."""
+        note = _make_alert(source="mcp-awareness", alert_id="unsupported-language-cy", level="info")
+        store.upsert_alert(TEST_OWNER, "mcp-awareness", [], note.data["alert_id"], note.data)
+        briefing = generate_briefing(store, TEST_OWNER)
+        assert (briefing["attention_needed"], briefing["sources"]) == (False, {})
+        assert briefing["summary"].startswith("All clear")
+        assert briefing["evaluation"]["alerts_checked"] == 0
+
+        alert = _make_alert(alert_id="c", level="critical", message="Fan stopped")
+        store.upsert_alert(TEST_OWNER, "mcp-awareness", [], "c", alert.data)
+        briefing = generate_briefing(store, TEST_OWNER)
+        assert briefing["suggested_mention"] == "CRITICAL: Fan stopped"
+        assert briefing["active_alerts"] == 1
+
+    def test_the_link_to_a_silent_source_works_for_any_name(self, store):
+        store.upsert_status(TEST_OWNER, "home/attic", [], {"metrics": {}, "ttl_sec": -1})
+        attic = generate_briefing(store, TEST_OWNER)["sources"]["home/attic"]
+        assert attic["drill_down"] == "awareness://status/home%2Fattic"
+
     @pytest.mark.parametrize("message", ["", " ", None])
     @pytest.mark.parametrize("ttl_sec", [3600, -1])
     def test_an_alert_without_a_message_is_named(self, store, message, ttl_sec):

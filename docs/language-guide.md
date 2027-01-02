@@ -277,6 +277,8 @@ demand signal: if `unsupported-language-ja` fires, the operator
 knows users are writing in Japanese and should consider installing
 Phase 3 language support when it ships.
 
+The briefing leaves them out: they're for whoever runs the server.
+
 You can find current unsupported-language alerts via:
 
 ```

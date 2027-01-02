@@ -361,7 +361,9 @@ def generate_briefing(store: Store, owner_id: str) -> dict[str, Any]:
     # Also the sources that have alerts but never sent a status (#678)
     for source in dict.fromkeys([*store.get_sources(owner_id), *all_alerts]):
         status = all_statuses.get(source)
-        alerts = all_alerts.get(source, [])
+        # Alerts with level info are the server's own notes for whoever runs it, such as about
+        # a language without full search. Nobody else can do anything about them.
+        alerts = [a for a in all_alerts.get(source, []) if a.data.get("level") != "info"]
         suppressions = all_suppressions.get(source, []) + global_suppressions
         patterns = all_patterns.get(source, []) + global_patterns
 
