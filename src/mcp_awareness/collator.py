@@ -29,13 +29,16 @@ from datetime import UTC, datetime
 from typing import Any
 
 from . import caller
-from .schema import SERVER_SOURCE, SHORT_GOAL, Entry, severity_rank, shorten, to_iso
+from .schema import SERVER_SOURCE, Entry, severity_rank, shorten, to_iso
 from .store import Store
 
 _URGENCY_RANK = {"low": 0, "normal": 1, "high": 2}
-_MAX_FIRED_IN_BRIEFING = 10
+# Every session reads the briefing, so it has to stay short when there are many
+# reminders (#677): a few of them, and only the start of each.
+_MAX_FIRED_IN_BRIEFING = 5
 # How many of those the server's own notices leave to the others, if there are that many.
-_KEPT_FOR_OTHERS = 5
+_KEPT_FOR_OTHERS = 3
+_GOAL = 100
 # The server's own notices say at the end what to do, so they get more room.
 _NOTICE_GOAL = 600
 
@@ -276,7 +279,12 @@ def compose_summary(briefing: dict[str, Any]) -> str:
     return ". ".join(parts) + "." if parts else f"All clear across {total} sources."
 
 
-def compose_mention(briefing: dict[str, Any]) -> str:
+def _from_server(hidden: int) -> str:
+    """How many of the intentions left out are the server's own: they can be about security."""
+    return f", {hidden} of them from the server itself" if hidden else ""
+
+
+def compose_mention(briefing: dict[str, Any], hidden_notices: int = 0) -> str:
     """Generate a suggested mention the agent can use or rephrase."""
     sources = briefing.get("sources", {})
     upcoming = briefing.get("upcoming", [])
@@ -306,7 +314,8 @@ def compose_mention(briefing: dict[str, Any]) -> str:
     parts.extend(f"INTENTION: {one['goal']}" for one in named)
     total = briefing.get("evaluation", {}).get("intentions_fired", len(fired))
     if named and (more := total - len(named)) > 0:
-        parts.append(f"({more} more intention{'s' if more > 1 else ''} ready)")
+        plural = "s" if more > 1 else ""
+        parts.append(f"({more} more intention{plural} ready{_from_server(hidden_notices)})")
 
     return " ".join(parts)
 
@@ -409,7 +418,8 @@ def generate_briefing(store: Store, owner_id: str) -> dict[str, Any]:
     # Auto-fire path: pending intentions whose deliver_at has passed transition to "fired"
     auto_fired = store.get_fired_intentions(owner_id)
     with caller.acting_as(caller.SERVER):  # not a change by whoever asked for the briefing
-        for intention in auto_fired:
+        # The newest last, so that it's still the newest by when it was changed
+        for intention in reversed(auto_fired):
             store.update_intention_state(
                 owner_id,
                 intention.id,
@@ -430,8 +440,8 @@ def generate_briefing(store: Store, owner_id: str) -> dict[str, Any]:
             -(i.updated or i.created).timestamp(),
         )
     )
+    hidden = 0
     if all_fired:
-        # Every session reads the briefing, so it says only what each one is about.
         notices = [i for i in all_fired if i.source == SERVER_SOURCE]
         others = all_fired[len(notices) :]
         room = _MAX_FIRED_IN_BRIEFING - min(len(others), _KEPT_FOR_OTHERS)
@@ -439,28 +449,27 @@ def generate_briefing(store: Store, owner_id: str) -> dict[str, Any]:
         for i in (notices[:room] + others)[:_MAX_FIRED_IN_BRIEFING]:
             goal, cut = shorten(
                 i.data.get("goal", i.data.get("description", "")),
-                _NOTICE_GOAL if i.source == SERVER_SOURCE else SHORT_GOAL,
+                _NOTICE_GOAL if i.source == SERVER_SOURCE else _GOAL,
             )
             one = {
                 "id": i.id,
                 "goal": goal,
                 "source": i.source,
-                "tags": i.tags,
                 "urgency": i.data.get("urgency", "normal"),
-                "updated": to_iso(i.updated or i.created),
+                "updated": (i.updated or i.created).astimezone(UTC).strftime("%Y-%m-%dT%H:%MZ"),
             }
             shown.append(one | {"goal_cut": True} if cut else one)
         briefing["fired_intentions"] = shown
+        hidden = len(notices) - sum(one["source"] == SERVER_SOURCE for one in shown)
         notes = []
         if any("goal_cut" in one for one in shown):
             notes.append(
-                "Goals with goal_cut are shortened. Before acting on one, read it in full:"
-                " get_intentions(entry_id='<id>'). If your tool has no entry_id, use"
-                " state='fired' with its source and tags."
+                "goal_cut: before acting on one, read it in full:"
+                " get_intentions(entry_id='<id>'). No entry_id? Use state='fired' and its source."
             )
         if len(all_fired) > len(shown):
             notes.append(
-                f"{len(all_fired) - len(shown)} more aren't shown:"
+                f"{len(all_fired) - len(shown)} more{_from_server(hidden)}:"
                 " get_intentions(state='fired', mode='list')."
             )
         if notes:
@@ -483,6 +492,6 @@ def generate_briefing(store: Store, owner_id: str) -> dict[str, Any]:
     briefing["summary"] = compose_summary(briefing)
 
     if briefing["attention_needed"]:
-        briefing["suggested_mention"] = compose_mention(briefing)
+        briefing["suggested_mention"] = compose_mention(briefing, hidden)
 
     return briefing

@@ -16,7 +16,7 @@
 
 """Tests for collation logic: suppression evaluation, pattern matching, briefing generation."""
 
-import json
+import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
@@ -31,6 +31,7 @@ from mcp_awareness.collator import (
     is_suppressed,
     matches_pattern,
 )
+from mcp_awareness.helpers import to_reply
 from mcp_awareness.schema import Entry, EntryType, make_id, now_utc
 
 TEST_OWNER = "test-owner"
@@ -1157,7 +1158,7 @@ class TestGenerateBriefing:
         assert briefing["evaluation"]["intentions_fired"] == 1
 
     def test_briefing_caps_fired_intention_list(self, store):
-        """When many intentions are fired, briefing lists at most 10 but counts all."""
+        """When many intentions are fired, briefing lists at most 5 but counts all."""
         ids = []
         for i in range(15):
             eid = make_id()
@@ -1183,19 +1184,19 @@ class TestGenerateBriefing:
 
         briefing = generate_briefing(store, TEST_OWNER)
         fired = briefing.get("fired_intentions", [])
-        assert len(fired) == 10
+        assert len(fired) == 5
         assert briefing["evaluation"]["intentions_fired"] == 15
         # Strict slot check: high-urgency entries occupy the first three slots.
         # A count-only assertion would also pass if the sort key flipped
-        # direction (high-urgency entries at slots 7-9 instead of 0-2).
+        # direction (high-urgency entries at the end instead of slots 0-2).
         assert [f["urgency"] for f in fired[:3]] == ["high", "high", "high"]
         assert all(f["urgency"] == "normal" for f in fired[3:])
 
     def test_briefing_summary_reports_total_fired_count_not_capped(self, store):
         """compose_summary must report the full fired count, not the capped
         displayed list length. Regression guard: prior implementation used
-        len(fired_intentions) which is capped at 10, silently under-reporting
-        backlogs of 11+ fired handoffs."""
+        len(fired_intentions) which is capped, silently under-reporting
+        backlogs of more fired handoffs."""
         for i in range(15):
             eid = make_id()
             store.add(
@@ -1218,9 +1219,9 @@ class TestGenerateBriefing:
 
         briefing = generate_briefing(store, TEST_OWNER)
         assert briefing["evaluation"]["intentions_fired"] == 15
-        assert len(briefing["fired_intentions"]) == 10
+        assert len(briefing["fired_intentions"]) == 5
         assert "15 intentions ready" in briefing["summary"]
-        assert "10 intentions ready" not in briefing["summary"]
+        assert " 5 intentions ready" not in briefing["summary"]
 
     def test_briefing_shortens_long_goals(self, store):
         """The list and the mention stay short, and say how to get the rest."""
@@ -1249,12 +1250,36 @@ class TestGenerateBriefing:
         long = by_goal["Handoff 1."]
         assert long["goal_cut"] is True
         assert long["goal"].startswith("Handoff 1. All the details. All")
-        assert all(len(one["goal"]) <= 200 for one in fired)
+        assert all(len(one["goal"]) <= 100 for one in fired)
         assert "get_intentions(entry_id=" in briefing["fired_intentions_note"]
-        assert "2 more aren't shown" in briefing["fired_intentions_note"]
+        assert "Use state='fired' and its source." in briefing["fired_intentions_note"]
+        assert "7 more: get_intentions(" in briefing["fired_intentions_note"]
         mention = briefing["suggested_mention"]
         assert mention == f"INTENTION: {fired[0]['goal']} (11 more intentions ready)"
-        assert len(json.dumps(briefing)) < 6000
+
+    def test_briefing_with_many_long_handoffs_stays_short(self, store):
+        """Every session reads it, so what's added to it costs everyone (#677)."""
+        for i in range(10):
+            data = {
+                "goal": f"SHUTDOWN handoff {i}, dev-mcp-awareness. " + "All the details. " * 200,
+                "state": "fired",
+                "urgency": "normal",
+            }
+            entry = Entry(
+                id=make_id(),
+                type=EntryType.INTENTION,
+                source="mcp-awareness-project",
+                tags=["handoff", "wip", "self-handoff", "mcp-awareness", "dev", "shutdown"],
+                created=now_utc(),
+                expires=None,
+                data=data,
+            )
+            store.add(TEST_OWNER, entry)
+        briefing = generate_briefing(store, TEST_OWNER)
+        for one in briefing["fired_intentions"]:
+            assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\dZ", one["updated"])
+        # About 650 tokens: IDs and times take more of them than words do
+        assert len(to_reply(briefing)) <= 2050
 
     def test_briefing_always_tells_the_servers_own_notices(self, store):
         """They're first, whole, and in the mention, however many others are more urgent."""
@@ -1307,16 +1332,54 @@ class TestGenerateBriefing:
         add("personal", "Take the medicine", "high")
         briefing = generate_briefing(store, TEST_OWNER)
         goals = [one["goal"] for one in briefing["fired_intentions"]]
-        assert len(goals) == 10
+        assert len(goals) == 5
         assert goals[-1] == "Take the medicine"
         assert "Take the medicine" in briefing["suggested_mention"]
-        assert "3 more aren't shown" in briefing["fired_intentions_note"]
+        assert (
+            "8 more, 8 of them from the server itself: get_intentions("
+            in briefing["fired_intentions_note"]
+        )
 
         for i in range(8):
             add("personal", f"Later {i}", "low")
-        goals = [one["goal"] for one in generate_briefing(store, TEST_OWNER)["fired_intentions"]]
-        assert [goal.startswith("Notice") for goal in goals] == [True] * 5 + [False] * 5
-        assert goals[5] == "Take the medicine"
+        briefing = generate_briefing(store, TEST_OWNER)
+        goals = [one["goal"] for one in briefing["fired_intentions"]]
+        assert [goal.startswith("Notice") for goal in goals] == [True] * 2 + [False] * 3
+        assert goals[2] == "Take the medicine"
+        assert "16 more, 10 of them from the server itself: " in briefing["fired_intentions_note"]
+        assert briefing["suggested_mention"].endswith(
+            "(18 more intentions ready, 10 of them from the server itself)"
+        )
+
+    def test_the_newest_of_those_due_at_once_come_first(self, store):
+        """After some days away, the newest notices are the ones to see, not the oldest."""
+        for source, kind in (("awareness-server", "Notice"), ("personal", "Task")):
+            for i in range(6):
+                created = now_utc() - timedelta(days=6 - i)
+                entry = Entry(
+                    id=make_id(),
+                    type=EntryType.INTENTION,
+                    source=source,
+                    tags=[],
+                    created=created,
+                    expires=None,
+                    data={
+                        "goal": f"{kind} {i}",
+                        "state": "pending",
+                        "deliver_at": created.isoformat(),
+                        "urgency": "normal",
+                    },
+                )
+                store.add(TEST_OWNER, entry)
+        for _ in range(2):
+            fired = generate_briefing(store, TEST_OWNER)["fired_intentions"]
+            assert [one["goal"] for one in fired] == [
+                "Notice 5",
+                "Notice 4",
+                "Task 5",
+                "Task 4",
+                "Task 3",
+            ]
 
     @pytest.mark.parametrize(("length", "cut"), [(600, False), (601, True)])
     def test_the_servers_notices_have_a_limit_too(self, store, length, cut):
