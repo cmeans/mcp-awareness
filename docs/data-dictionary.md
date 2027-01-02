@@ -73,7 +73,7 @@ The UNIQUE constraint is on `canonical_email`, not `email`. Users see and use th
 
 ### `status` — System status reports
 
-Written by edge processes via `report_status`. One active entry per source (upserted). If `ttl_sec` elapses without a refresh, the source is marked stale in the briefing.
+Written by edge processes via `report_status`. One active entry per source (upserted). If `ttl_sec` elapses without a refresh, the source is marked stale in the briefing, which still shows its open alerts. A source can have alerts without ever sending a status.
 
 **`data` fields:**
 
@@ -92,7 +92,7 @@ Written by edge processes via `report_alert`. Keyed by `source` + `alert_id` (up
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `alert_id` | string | Yes | Unique identifier within the source (e.g., `"struct-pihole-stopped"`). Used for upsert matching. |
-| `level` | string | Yes | Severity: `"warning"` or `"critical"`. Critical alerts break through warning-level suppressions. |
+| `level` | string | Yes | Severity: `"warning"` or `"critical"`. Critical alerts break through warning-level suppressions. The server's own notices about languages have `"info"`, and the briefing leaves those out. |
 | `alert_type` | string | Yes | Detection method: `"threshold"`, `"structural"`, or `"baseline"`. |
 | `message` | string | Yes | Human-readable alert description. Used in briefing summaries and suppression matching. |
 | `resolved` | boolean | Yes | `false` = active, `true` = resolved. Resolved alerts are excluded from the briefing. |

@@ -32,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_stats` works again on a database that the server made itself with 0.19.0 to 0.21.0, and tool calls are recorded there. Both had stopped working with 0.22.0. ([#671](https://github.com/cmeans/mcp-awareness/pull/671))
 - Reading entries that were changed often is faster and takes less memory. The server used to load every old version of them, and then left those out. ([#676](https://github.com/cmeans/mcp-awareness/pull/676))
 - If several reminders became due since the last briefing, the newest come first now, as they should. ([#679](https://github.com/cmeans/mcp-awareness/pull/679))
+- **The briefing no longer leaves out open alerts.** It said "All clear" if the alert's source had never sent a status, even for a critical one. And if the source hadn't reported for too long, it said only that. Now it shows the alerts in both cases, critical ones first, and says if a source has more than the one it names. Old alerts that were never closed can show up after upgrading: ask your assistant to resolve those that are over. ([#682](https://github.com/cmeans/mcp-awareness/pull/682))
 
 ## [0.23.0] - 2027-01-01
 
