@@ -80,7 +80,9 @@ scored AS (
            AS cosine
   FROM fused f LEFT JOIN embeddings emb ON emb.entry_id = f.id AND emb.model = %s
 )
-SELECT e.*, c.score AS similarity, c.cosine, w.word_match,
+SELECT e.id, e.type, e.source, e.tags, e.created, e.updated, e.expires,
+       e.logical_key, e.language, e.created_by, e.updated_by,
+       e.data - 'changelog' AS data, c.score AS similarity, c.cosine, w.word_match,
        MAX(c.cosine) OVER () AS best_cosine, BOOL_OR(w.word_match) OVER () AS any_word_match
 FROM scored c JOIN entries e ON e.id = c.id
 CROSS JOIN LATERAL (

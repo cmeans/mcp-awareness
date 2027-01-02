@@ -16,6 +16,7 @@
 
 """Tests for collation logic: suppression evaluation, pattern matching, briefing generation."""
 
+import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
@@ -30,6 +31,7 @@ from mcp_awareness.collator import (
     is_suppressed,
     matches_pattern,
 )
+from mcp_awareness.helpers import to_reply
 from mcp_awareness.schema import Entry, EntryType, make_id, now_utc
 
 TEST_OWNER = "test-owner"
@@ -748,6 +750,7 @@ class TestGenerateBriefing:
         assert briefing["attention_needed"] is True
         assert briefing["sources"]["nas"]["status"] == "stale"
         assert "not reported" in briefing["sources"]["nas"]["headline"]
+        assert briefing["sources"]["nas"]["drill_down"] == "awareness://status/nas"
 
     def test_resolved_alert_not_counted(self, store):
         store.upsert_status(TEST_OWNER, "nas", ["infra"], {"metrics": {}, "ttl_sec": 3600})
@@ -968,32 +971,115 @@ class TestGenerateBriefing:
         assert set(pattern.data["conditions"]) <= set(PATTERN_CONDITIONS)
         assert pattern.data["effect"]
 
-    def test_evaluation_stale_source_alerts_not_counted(self, store):
-        """Alerts from stale sources are not counted in alerts_checked."""
-        from datetime import datetime, timedelta
-
-        store.upsert_status(TEST_OWNER, "nas", ["infra"], {"metrics": {}, "ttl_sec": 120})
-        store.upsert_alert(
-            TEST_OWNER,
-            "nas",
-            ["infra"],
-            "a1",
-            {"alert_id": "a1", "level": "warning", "message": "test", "resolved": False},
-        )
-        # Backdate to make source stale
+    @pytest.mark.parametrize(
+        ("level", "summary", "label"),
+        [
+            ("critical", "1 critical on nas. nas stale.", "CRITICAL: "),
+            ("warning", "1 warning on nas. nas stale.", "FYI: "),
+        ],
+    )
+    def test_alerts_show_if_the_status_is_out_of_date(self, store, level, summary, label):
+        """Not only that the source hasn't reported: that hid a critical alert (#678)."""
+        store.upsert_status(TEST_OWNER, "nas", [], {"metrics": {}, "ttl_sec": 120})
+        for alert_id, metric in (("a1", "cpu_pct"), ("a2", "disk_pct")):
+            message = f"{alert_id} is failing"
+            alert = _make_alert(alert_id=alert_id, level=level, metric=metric, message=message)
+            store.upsert_alert(TEST_OWNER, "nas", [], alert_id, alert.data)
+        store.add(TEST_OWNER, _make_suppression(metric="disk_pct", suppress_level="critical"))
         old = datetime.now(UTC) - timedelta(seconds=300)
         with store._pool.connection() as conn, conn.cursor() as cur:
             cur.execute(
-                "UPDATE entries SET updated = %s, created = %s"
-                " WHERE type = 'status' AND source = 'nas'",
-                (old, old),
+                "UPDATE entries SET updated = %s, created = %s WHERE type = 'status'", (old, old)
             )
         briefing = generate_briefing(store, TEST_OWNER)
-        ev = briefing["evaluation"]
-        assert ev["stale_sources"] == 1
-        # Alerts from stale sources are skipped, not evaluated
-        assert ev["alerts_checked"] == 0
-        assert ev["surfaced"] == 0
+        nas = briefing["sources"]["nas"]
+        assert (nas["status"], nas["stale"]) == (level, True)
+        assert nas["headline"].startswith("a1 is failing (nas has not reported in 30")
+        assert nas["drill_down"] == "awareness://alerts/nas"
+        assert briefing["summary"] == summary
+        assert briefing["suggested_mention"].startswith(f"{label}a1 is failing (nas has not")
+        counts = briefing["evaluation"]
+        assert (counts["alerts_checked"], counts["suppressed"]) == (2, 1)
+        assert (counts["surfaced"], counts["stale_sources"]) == (1, 1)
+
+    def test_alerts_show_if_the_source_never_sent_a_status(self, store):
+        """The briefing said "All clear" with a critical alert open (#678)."""
+        alert = _make_alert(source="ups", alert_id="c", level="critical", message="UPS is failing")
+        store.upsert_alert(TEST_OWNER, "ups", [], "c", alert.data)
+        briefing = generate_briefing(store, TEST_OWNER)
+        assert briefing["attention_needed"] is True
+        assert briefing["active_alerts"] == 1
+        assert briefing["summary"] == "1 critical on ups."
+        assert briefing["suggested_mention"] == "CRITICAL: UPS is failing"
+        assert briefing["sources"]["ups"] == {
+            "status": "critical",
+            "last_report": None,
+            "headline": "UPS is failing",
+            "drill_down": "awareness://alerts/ups",
+        }
+
+        store.upsert_alert(TEST_OWNER, "ups", [], "c", alert.data | {"resolved": True})
+        briefing = generate_briefing(store, TEST_OWNER)
+        assert (briefing["attention_needed"], briefing["sources"]) == (False, {})
+
+    def test_no_alert_is_left_out_without_a_word(self, store):
+        """It names one for each source: the worst. It says if there are more."""
+
+        def alert(source: str, alert_id: str, level: str, message: str) -> None:
+            data = _make_alert(alert_id=alert_id, level=level, message=message).data
+            store.upsert_alert(TEST_OWNER, source, [], alert_id, data)
+
+        store.upsert_status(TEST_OWNER, "nas", [], {"metrics": {}, "ttl_sec": 3600})
+        alert("nas", "disk", "warning", "Disk is filling up")
+        alert("home/attic", "smoke", "critical", "Smoke in the attic")
+        alert("home/attic", "battery", "warning", "Battery is low")
+        alert("home/attic", "window", "warning", "Window is open")
+        briefing = generate_briefing(store, TEST_OWNER)
+        assert briefing["suggested_mention"] == (
+            "CRITICAL: Smoke in the attic (+2 more) FYI: Disk is filling up"
+        )
+        assert briefing["sources"]["home/attic"]["drill_down"] == "awareness://alerts/home%2Fattic"
+
+    def test_the_servers_notes_for_its_operator_are_left_out(self, store):
+        """One note in a language without full search isn't a problem for the user."""
+        note = _make_alert(source="mcp-awareness", alert_id="unsupported-language-cy", level="info")
+        store.upsert_alert(TEST_OWNER, "mcp-awareness", [], note.data["alert_id"], note.data)
+        briefing = generate_briefing(store, TEST_OWNER)
+        assert (briefing["attention_needed"], briefing["sources"]) == (False, {})
+        assert briefing["summary"].startswith("All clear")
+        assert briefing["evaluation"]["alerts_checked"] == 0
+
+        alert = _make_alert(alert_id="c", level="critical", message="Fan stopped")
+        store.upsert_alert(TEST_OWNER, "mcp-awareness", [], "c", alert.data)
+        briefing = generate_briefing(store, TEST_OWNER)
+        assert briefing["suggested_mention"] == "CRITICAL: Fan stopped"
+        assert briefing["active_alerts"] == 1
+
+    def test_the_link_to_a_silent_source_works_for_any_name(self, store):
+        store.upsert_status(TEST_OWNER, "home/attic", [], {"metrics": {}, "ttl_sec": -1})
+        attic = generate_briefing(store, TEST_OWNER)["sources"]["home/attic"]
+        assert attic["drill_down"] == "awareness://status/home%2Fattic"
+
+    @pytest.mark.parametrize("message", ["", " ", None])
+    @pytest.mark.parametrize("ttl_sec", [3600, -1])
+    def test_an_alert_without_a_message_is_named(self, store, message, ttl_sec):
+        store.upsert_status(TEST_OWNER, "ups", [], {"metrics": {}, "ttl_sec": ttl_sec})
+        alert = _make_alert(alert_id="power", level="critical", message=message)
+        store.upsert_alert(TEST_OWNER, "ups", [], "power", alert.data)
+        assert generate_briefing(store, TEST_OWNER)["suggested_mention"].startswith(
+            "CRITICAL: ups has an alert without a message: power"
+        )
+
+    def test_a_source_with_only_expected_alerts_and_no_status_is_not_ok(self, store):
+        """It's left out, since nothing says how it is."""
+        alert = _make_alert(source="ups", alert_id="c", message="UPS test")
+        store.upsert_alert(TEST_OWNER, "ups", [], "c", alert.data)
+        store.add(
+            TEST_OWNER, _make_pattern(source="ups", effect="UPS test", conditions={"alert_id": "c"})
+        )
+        briefing = generate_briefing(store, TEST_OWNER)
+        assert (briefing["attention_needed"], briefing["sources"]) == (False, {})
+        assert briefing["evaluation"]["pattern_matched"] == 1
 
     def test_evaluation_counts_stale(self, store):
         """Evaluation tracks stale sources."""
@@ -1156,7 +1242,7 @@ class TestGenerateBriefing:
         assert briefing["evaluation"]["intentions_fired"] == 1
 
     def test_briefing_caps_fired_intention_list(self, store):
-        """When many intentions are fired, briefing lists at most 10 but counts all."""
+        """When many intentions are fired, briefing lists at most 5 but counts all."""
         ids = []
         for i in range(15):
             eid = make_id()
@@ -1182,19 +1268,19 @@ class TestGenerateBriefing:
 
         briefing = generate_briefing(store, TEST_OWNER)
         fired = briefing.get("fired_intentions", [])
-        assert len(fired) == 10
+        assert len(fired) == 5
         assert briefing["evaluation"]["intentions_fired"] == 15
         # Strict slot check: high-urgency entries occupy the first three slots.
         # A count-only assertion would also pass if the sort key flipped
-        # direction (high-urgency entries at slots 7-9 instead of 0-2).
+        # direction (high-urgency entries at the end instead of slots 0-2).
         assert [f["urgency"] for f in fired[:3]] == ["high", "high", "high"]
         assert all(f["urgency"] == "normal" for f in fired[3:])
 
     def test_briefing_summary_reports_total_fired_count_not_capped(self, store):
         """compose_summary must report the full fired count, not the capped
         displayed list length. Regression guard: prior implementation used
-        len(fired_intentions) which is capped at 10, silently under-reporting
-        backlogs of 11+ fired handoffs."""
+        len(fired_intentions) which is capped, silently under-reporting
+        backlogs of more fired handoffs."""
         for i in range(15):
             eid = make_id()
             store.add(
@@ -1217,9 +1303,257 @@ class TestGenerateBriefing:
 
         briefing = generate_briefing(store, TEST_OWNER)
         assert briefing["evaluation"]["intentions_fired"] == 15
-        assert len(briefing["fired_intentions"]) == 10
+        assert len(briefing["fired_intentions"]) == 5
         assert "15 intentions ready" in briefing["summary"]
-        assert "10 intentions ready" not in briefing["summary"]
+        assert " 5 intentions ready" not in briefing["summary"]
+
+    def test_briefing_shortens_long_goals(self, store):
+        """The list and the mention stay short, and say how to get the rest."""
+        for i in range(12):
+            entry = Entry(
+                id=make_id(),
+                type=EntryType.INTENTION,
+                source="personal",
+                tags=["handoff"],
+                created=now_utc(),
+                expires=None,
+                data={
+                    "goal": "Buy milk"
+                    if i == 0
+                    else f"Handoff {i}.\n\n" + "All the details. " * 200,
+                    "state": "fired",
+                    "urgency": {0: "high", 1: "high"}.get(i, "normal"),
+                },
+            )
+            store.add(TEST_OWNER, entry)
+
+        briefing = generate_briefing(store, TEST_OWNER)
+        fired = briefing["fired_intentions"]
+        by_goal = {one["goal"][:10]: one for one in fired}
+        assert "goal_cut" not in by_goal["Buy milk"]
+        long = by_goal["Handoff 1."]
+        assert long["goal_cut"] is True
+        assert long["goal"].startswith("Handoff 1. All the details. All")
+        assert all(len(one["goal"]) <= 100 for one in fired)
+        assert "get_intentions(entry_id=" in briefing["fired_intentions_note"]
+        assert "Use state='fired' and its source." in briefing["fired_intentions_note"]
+        assert "7 more: get_intentions(" in briefing["fired_intentions_note"]
+        mention = briefing["suggested_mention"]
+        assert mention == f"INTENTION: {fired[0]['goal']} (11 more intentions ready)"
+
+    def test_briefing_with_many_long_handoffs_stays_short(self, store):
+        """Every session reads it, so what's added to it costs everyone (#677)."""
+        for i in range(10):
+            data = {
+                "goal": f"SHUTDOWN handoff {i}, dev-mcp-awareness. " + "All the details. " * 200,
+                "state": "fired",
+                "urgency": "normal",
+            }
+            entry = Entry(
+                id=make_id(),
+                type=EntryType.INTENTION,
+                source="mcp-awareness-project",
+                tags=["handoff", "wip", "self-handoff", "mcp-awareness", "dev", "shutdown"],
+                created=now_utc(),
+                expires=None,
+                data=data,
+            )
+            store.add(TEST_OWNER, entry)
+        briefing = generate_briefing(store, TEST_OWNER)
+        for one in briefing["fired_intentions"]:
+            assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\dZ", one["updated"])
+        # About 650 tokens: IDs and times take more of them than words do
+        assert len(to_reply(briefing)) <= 2050
+
+    def test_briefing_always_tells_the_servers_own_notices(self, store):
+        """They're first, whole, and in the mention, however many others are more urgent."""
+        notice = "Tell the user: a key was made. " + "a-long-name " * 30 + "If not, act at once."
+        for i in range(14):
+            store.add(
+                TEST_OWNER,
+                Entry(
+                    id=make_id(),
+                    type=EntryType.INTENTION,
+                    source="awareness-server" if i < 2 else "project",
+                    tags=[],
+                    created=now_utc(),
+                    expires=None,
+                    data={
+                        "goal": f"{notice} {i}" if i < 2 else f"Handoff {i}",
+                        "state": "fired",
+                        "urgency": "high",
+                    },
+                ),
+            )
+        briefing = generate_briefing(store, TEST_OWNER)
+        first = [one["goal"] for one in briefing["fired_intentions"][:2]]
+        assert sorted(first) == [f"{notice} 0", f"{notice} 1"]
+        mention = briefing["suggested_mention"]
+        assert all(goal in mention for goal in first)
+        assert mention.count("Handoff") == 1
+        assert mention.endswith("(11 more intentions ready)")
+
+    def test_the_servers_notices_leave_room_for_others(self, store):
+        """Nobody has to close the notices, so they pile up. Reminders still show."""
+
+        def add(source: str, goal: str, urgency: str) -> None:
+            data = {"goal": goal, "state": "fired", "urgency": urgency}
+            store.add(
+                TEST_OWNER,
+                Entry(
+                    id=make_id(),
+                    type=EntryType.INTENTION,
+                    source=source,
+                    tags=[],
+                    created=now_utc(),
+                    expires=None,
+                    data=data,
+                ),
+            )
+
+        for i in range(12):
+            add("awareness-server", f"Notice {i}", "high")
+        add("personal", "Take the medicine", "high")
+        briefing = generate_briefing(store, TEST_OWNER)
+        goals = [one["goal"] for one in briefing["fired_intentions"]]
+        assert len(goals) == 5
+        assert goals[-1] == "Take the medicine"
+        assert "Take the medicine" in briefing["suggested_mention"]
+        assert (
+            "8 more, 8 of them from the server itself: get_intentions("
+            in briefing["fired_intentions_note"]
+        )
+
+        for i in range(8):
+            add("personal", f"Later {i}", "low")
+        briefing = generate_briefing(store, TEST_OWNER)
+        goals = [one["goal"] for one in briefing["fired_intentions"]]
+        assert [goal.startswith("Notice") for goal in goals] == [True] * 2 + [False] * 3
+        assert goals[2] == "Take the medicine"
+        assert "16 more, 10 of them from the server itself: " in briefing["fired_intentions_note"]
+        assert briefing["suggested_mention"].endswith(
+            "(18 more intentions ready, 10 of them from the server itself)"
+        )
+
+    @pytest.mark.parametrize(
+        ("notices", "reminders", "expected"),
+        [
+            (0, 0, ["Handoff 7", "Handoff 6", "Handoff 5", "Handoff 4", "Handoff 3"]),
+            (0, 1, ["Handoff 7", "Handoff 6", "Handoff 5", "Handoff 4", "Reminder 0"]),
+            (0, 3, ["Handoff 7", "Handoff 6", "Handoff 5", "Reminder 2", "Reminder 1"]),
+            (3, 3, ["Notice 2", "Notice 1", "Handoff 7", "Reminder 2", "Reminder 1"]),
+        ],
+    )
+    def test_handoffs_leave_room_for_the_users_reminders(self, store, notices, reminders, expected):
+        """An older reminder for the user fell out of the list with many handoffs (#684)."""
+        for kind, count, source, tags in (
+            ("Reminder", reminders, "personal", ["health"]),
+            ("Handoff", 8, "project", ["handoff", "dev"]),
+            ("Notice", notices, "awareness-server", []),
+        ):
+            for i in range(count):
+                entry = Entry(
+                    id=make_id(),
+                    type=EntryType.INTENTION,
+                    source=source,
+                    tags=tags,
+                    created=now_utc(),
+                    expires=None,
+                    data={"goal": f"{kind} {i}", "state": "fired", "urgency": "normal"},
+                )
+                store.add(TEST_OWNER, entry)
+        briefing = generate_briefing(store, TEST_OWNER)
+        assert [one["goal"] for one in briefing["fired_intentions"]] == expected
+        left = 8 + reminders + notices - 5
+        assert f"{left} more" in briefing["fired_intentions_note"]
+
+    def test_reminders_that_are_kept_stay_in_order(self, store):
+        """By urgency, and only the exact tag counts as a handoff."""
+        for goal, urgency, tags in (
+            ("Low", "low", ["handoff-notes"]),
+            ("High", "high", ["health"]),
+            *((f"Handoff {i}", "normal", ["dev", "handoff"]) for i in range(8)),
+        ):
+            entry = Entry(
+                id=make_id(),
+                type=EntryType.INTENTION,
+                source="personal",
+                tags=tags,
+                created=now_utc(),
+                expires=None,
+                data={"goal": goal, "state": "fired", "urgency": urgency},
+            )
+            store.add(TEST_OWNER, entry)
+        briefing = generate_briefing(store, TEST_OWNER)
+        goals = [one["goal"] for one in briefing["fired_intentions"]]
+        assert goals == ["High", "Handoff 7", "Handoff 6", "Handoff 5", "Low"]
+        assert briefing["suggested_mention"].startswith("INTENTION: High")
+
+    def test_the_newest_of_those_due_at_once_come_first(self, store):
+        """After some days away, the newest notices are the ones to see, not the oldest."""
+        for source, kind in (("awareness-server", "Notice"), ("personal", "Task")):
+            for i in range(6):
+                created = now_utc() - timedelta(days=6 - i)
+                entry = Entry(
+                    id=make_id(),
+                    type=EntryType.INTENTION,
+                    source=source,
+                    tags=[],
+                    created=created,
+                    expires=None,
+                    data={
+                        "goal": f"{kind} {i}",
+                        "state": "pending",
+                        "deliver_at": created.isoformat(),
+                        "urgency": "normal",
+                    },
+                )
+                store.add(TEST_OWNER, entry)
+        for _ in range(2):
+            fired = generate_briefing(store, TEST_OWNER)["fired_intentions"]
+            assert [one["goal"] for one in fired] == [
+                "Notice 5",
+                "Notice 4",
+                "Task 5",
+                "Task 4",
+                "Task 3",
+            ]
+
+    @pytest.mark.parametrize(("length", "cut"), [(600, False), (601, True)])
+    def test_the_servers_notices_have_a_limit_too(self, store, length, cut):
+        store.add(
+            TEST_OWNER,
+            Entry(
+                id=make_id(),
+                type=EntryType.INTENTION,
+                source="awareness-server",
+                tags=[],
+                created=now_utc(),
+                expires=None,
+                data={"goal": "n" * length, "state": "fired"},
+            ),
+        )
+        (one,) = generate_briefing(store, TEST_OWNER)["fired_intentions"]
+        assert len(one["goal"]) == 600
+        assert ("goal_cut" in one) is cut
+
+    def test_briefing_has_no_note_when_everything_is_shown(self, store):
+        for goal in ("Buy milk", "Call the dentist"):
+            store.add(
+                TEST_OWNER,
+                Entry(
+                    id=make_id(),
+                    type=EntryType.INTENTION,
+                    source="personal",
+                    tags=[],
+                    created=now_utc(),
+                    expires=None,
+                    data={"goal": goal, "state": "fired"},
+                ),
+            )
+        briefing = generate_briefing(store, TEST_OWNER)
+        assert "fired_intentions_note" not in briefing
+        assert briefing["suggested_mention"].endswith("(1 more intention ready)")
 
     def test_briefing_no_intentions_when_none_pending(self, store):
         """Briefing doesn't include intentions when none exist."""
