@@ -147,7 +147,7 @@ def generate_briefing(store: AwarenessStore) -> dict:
     # Every source that sent a status or has an open alert
     for source in store.get_sources_with_status_or_alerts():
         status = store.get_latest_status(source)
-        alerts = store.get_active_alerts(source)
+        alerts = store.get_active_alerts(source)  # not those with level info
         suppressions = store.get_active_suppressions(source)
 
         # Apply suppressions — filter out suppressed alerts
