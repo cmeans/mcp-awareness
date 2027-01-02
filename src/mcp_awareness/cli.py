@@ -606,6 +606,13 @@ def _user_export(dsn: str, args: argparse.Namespace) -> None:
             event["timestamp"] = event["timestamp"].isoformat()
         data["entry_events"] = entry_events
 
+        # The values from before each edit
+        cur.execute(
+            "SELECT * FROM entry_history WHERE owner_id = %s ORDER BY id",
+            (args.user_id,),
+        )
+        data["entry_history"] = cur.fetchall()
+
         # Registered agents
         cur.execute(
             "SELECT * FROM agents WHERE owner_id = %s ORDER BY name",
@@ -684,7 +691,7 @@ def _user_delete(dsn: str, args: argparse.Namespace) -> None:
         _set_owner(cur, args.user_id)
         # Codes first: approving a request locks them before anything else.
         cur.execute("DELETE FROM one_time_codes WHERE owner_id = %s", (args.user_id,))
-        # Delete cascading data first (entries cascade to embeddings)
+        # Delete cascading data first (entries cascade to embeddings and entry_history)
         cur.execute("DELETE FROM reads WHERE owner_id = %s", (args.user_id,))
         reads_deleted = cur.rowcount
         # Shared entries stay, and so would these.

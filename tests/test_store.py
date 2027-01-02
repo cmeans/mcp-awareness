@@ -489,13 +489,13 @@ def test_restore_by_id(store):
     store.add(TEST_OWNER, entry)
     store.soft_delete_by_id(TEST_OWNER, entry.id)
     assert len(store.get_patterns(TEST_OWNER)) == 0
-    assert store.restore_by_id(TEST_OWNER, entry.id) is True
+    assert store.restore_by_id(TEST_OWNER, entry.id) == ([entry.id], [], [])
     assert len(store.get_patterns(TEST_OWNER)) == 1
     assert store.get_patterns(TEST_OWNER)[0].data["description"] == "restorable"
 
 
 def test_restore_not_found(store):
-    assert store.restore_by_id(TEST_OWNER, "nonexistent") is False
+    assert store.restore_by_id(TEST_OWNER, "nonexistent") == ([], [], [])
 
 
 def test_soft_deleted_entries_auto_expire(store):
@@ -923,14 +923,14 @@ def test_restore_by_tags(store):
         store.soft_delete_by_id(TEST_OWNER, entry.id)
     assert len(store.get_deleted(TEST_OWNER)) == 3
     restored = store.restore_by_tags(TEST_OWNER, ["qa-test", "batch"])
-    assert restored == 2
+    assert len(restored.ids) == 2
     assert len(store.get_entries(TEST_OWNER)) == 2
     assert len(store.get_deleted(TEST_OWNER)) == 1
 
 
 def test_restore_by_tags_empty(store):
     """Empty tag list restores nothing."""
-    assert store.restore_by_tags(TEST_OWNER, []) == 0
+    assert store.restore_by_tags(TEST_OWNER, []) == ([], [], [])
 
 
 # ------------------------------------------------------------------
@@ -1496,8 +1496,8 @@ def test_update_intention_state(store):
     assert result is not None
     assert result.data["state"] == "fired"
     assert result.data["state_reason"] == "time-based trigger"
-    assert len(result.data["changelog"]) == 1
-    assert result.data["changelog"][0]["changed"]["state"] == "pending"
+    saved = store.get_entry_by_id(TEST_OWNER, entry.id)
+    assert [c["changed"] for c in saved.data["changelog"]] == [{"state": "pending"}]
 
 
 def test_update_intention_state_not_found(store):
@@ -3066,8 +3066,8 @@ class TestConcurrency:
         assert result2.tags == ["v2"]
         assert result2.data["description"] == "updated description"
         # Changelog should record the change
-        assert "changelog" in result2.data
-        assert len(result2.data["changelog"]) >= 1
+        saved = store.get_entry_by_id(TEST_OWNER, entry1.id)
+        assert len(saved.data["changelog"]) == 1
 
         # Verify only one entry exists for this logical_key
         results = store.get_knowledge(TEST_OWNER, source=source)

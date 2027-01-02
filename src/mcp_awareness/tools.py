@@ -67,8 +67,8 @@ from .language import (
     detect_language_iso,
     resolve_language,
 )
-from .schema import Entry, EntryType, make_id, now_utc, to_iso
-from .store import SearchResults
+from .schema import Entry, EntryType, make_id, now_utc, shorten, to_iso
+from .store import NotRestored, SearchResults
 from .validation import EntryTypeMismatchError
 
 logger = logging.getLogger(__name__)
@@ -149,8 +149,9 @@ async def get_alerts(
     """Get active alerts, optionally filtered by source.
     Drill-down from briefing — call when briefing shows attention_needed
     and you want alert details. Returns full alert entries with diagnostics.
+    To close an alert, call report_alert with its source and alert_id.
     since: ISO 8601 timestamp — only return alerts updated after this time.
-    mode: omit for full entries, 'list' for metadata only.
+    mode: omit for full entries, 'list' for metadata only, with alert_id, level and alert_type.
     Use limit/offset for pagination (e.g., limit=10, offset=0 for first page).
     A page has at most 200 entries; has_more says if there are more.
     This tool always returns structured JSON. If you receive an unstructured
@@ -263,8 +264,8 @@ async def get_knowledge(
     description, tags, created, updated, read_count, last_read, logical_key,
     expires, created_by and updated_by if there are any, plus short type-specific
     fields: goal (shortened)/state for intentions, key/value/scope for preferences,
-    metric/suppress_level for suppressions, schema_ref/schema_version
-    for records — no content or changelog). Use
+    alert_id/level/alert_type/metric for alerts, metric/suppress_level for suppressions,
+    schema_ref/schema_version for records — no content or changelog). Use
     'list' to orient before pulling full entries. Only full entries count as
     reads.
     Use limit/offset for pagination (e.g., limit=10, offset=0 for first page).
@@ -452,7 +453,9 @@ async def report_alert(
 ) -> str:
     """Report an alert or resolve an existing one. Diagnostics should be
     captured at detection time — evidence may be transient. Use resolved=True
-    to mark an existing alert as resolved. Alert levels: 'warning', 'critical'.
+    to mark an existing alert as resolved, with the source and alert_id that
+    get_alerts returns (not its id). If the reply's action is 'nothing_to_resolve',
+    no alert was closed. Alert levels: 'warning', 'critical'.
     Alert types: 'threshold', 'structural', 'baseline'.
     metric: the metric the alert is about (e.g. 'cpu_pct'), so a suppression or a
     learned pattern can name it. Leaving it out of a later report keeps it; "" clears it."""
@@ -460,6 +463,8 @@ async def report_alert(
         _refuse_blank_source(source)
     _validate_enum(level, "level", VALID_ALERT_LEVELS)
     _validate_enum(alert_type, "alert_type", VALID_ALERT_TYPES)
+    if resolved and _srv.store.get_alert(_srv._owner_id(), source, alert_id) is None:
+        return to_reply(_nothing_to_resolve(source, alert_id))
     data: dict[str, Any] = {
         "alert_id": alert_id,
         "level": level,
@@ -477,6 +482,33 @@ async def report_alert(
     _srv._generate_embedding(entry)
     action = "resolved" if resolved else "reported"
     return to_reply({"status": "ok", "id": entry.id, "action": action, "alert_id": alert_id})
+
+
+def _nothing_to_resolve(source: str, alert_id: str) -> dict[str, Any]:
+    """Not an error: a monitor may report the end of something it never reported."""
+    reply: dict[str, Any] = {
+        "status": "ok",
+        "action": "nothing_to_resolve",
+        "alert_id": alert_id,
+        "message": "No alert has this source and alert_id. Nothing was saved or closed.",
+    }
+    # Without a source, the store would return the alerts of all sources
+    alerts = _srv.store.get_active_alerts(_srv._owner_id(), source, limit=11) if source else []
+    if not alerts:
+        reply["message"] += " This source has no open alerts: get_alerts(mode='list') has all."
+    else:
+        reply["message"] += " To close one of open_alerts, use its alert_id."
+        if len(alerts) > 10:
+            reply["message"] += " These are the newest 10: get_alerts has the others."
+        reply["open_alerts"] = [
+            {
+                "alert_id": alert.data.get("alert_id"),
+                "level": alert.data.get("level"),
+                "message": shorten(alert.data.get("message", ""), 100)[0],
+            }
+            for alert in alerts[:10]
+        ]
+    return reply
 
 
 MAX_LINKS = 50
@@ -1536,6 +1568,39 @@ async def delete_entry(
     )
 
 
+# The most entries a reply of restore_entry names in each list.
+_RESTORED_NAMED = 50
+
+
+def _why_not_restored(entry: NotRestored) -> dict[str, Any]:
+    """Says why an entry stays in the trash, and what to do about it."""
+    why: dict[str, Any] = {"entry_id": entry.entry_id, "code": entry.reason}
+    if entry.reason == "logical_key_in_use":
+        why["message"] = (
+            "Another entry has its source and logical_key now."
+            " To get this one back, delete the other one first, then restore this one by its"
+            " entry_id. Ask the user which to keep."
+        )
+        why["live_entry_id"] = entry.other_id
+    elif entry.reason == "replaced":
+        why["message"] = (
+            "The same alert was reported again, or the same preference set again, and there"
+            " can be only one. To get this one back, delete the other one first, then restore"
+            " this one by its entry_id."
+        )
+        why["live_entry_id"] = entry.other_id
+    elif entry.reason == "schema_not_found":
+        why["message"] = f"Its schema {entry.schema} was deleted. " + (
+            "Restore the schema first."
+            if entry.other_id
+            else "Register the schema again first, with register_schema."
+        )
+        why["schema_entry_id"] = entry.other_id
+    else:
+        why["message"] = "This suppression has ended. To hide the alerts again, use suppress_alert."
+    return why
+
+
 @_srv.mcp.tool()
 @_timed
 async def restore_entry(
@@ -1545,7 +1610,12 @@ async def restore_entry(
     """Restore soft-deleted entries from the trash. Two modes:
     - By entry_id: restore a single specific entry.
     - By tags: restore all trashed entries matching ALL given tags (AND logic).
-    Call get_deleted first to see what's in the trash."""
+    Call get_deleted first to see what's in the trash.
+    An entry whose expiry date has passed comes back without one: 'expiry_removed'
+    names it. An entry stays in the trash if its logical_key was used again, if the
+    same alert or preference exists again, if it's a record whose schema was deleted,
+    or if it's a suppression that has ended. By entry_id that's an error; by tags
+    the others are restored, and 'not_restored' says which ones weren't, and why."""
     if entry_id is not None and tags:
         _error_response(
             "invalid_parameter",
@@ -1554,21 +1624,33 @@ async def restore_entry(
         )
     if entry_id:
         restored = _srv.store.restore_by_id(_srv._owner_id(), entry_id)
-        return to_reply(
-            {
-                "status": "ok" if restored else "not_found",
-                "restored": 1 if restored else 0,
-                "entry_id": entry_id,
-            }
-        )
-    if tags:
-        count = _srv.store.restore_by_tags(_srv._owner_id(), tags)
-        return to_reply({"status": "ok", "restored": count, "tags": tags})
-    _error_response(
-        "invalid_parameter",
-        "Provide entry_id or tags",
-        retryable=False,
-    )
+        if restored.not_restored:
+            why = _why_not_restored(restored.not_restored[0])
+            _error_response(
+                why.pop("code"),
+                why.pop("message") + " Nothing was restored.",
+                retryable=False,
+                **why,
+            )
+        reply: dict[str, Any] = {
+            "status": "ok" if restored.ids else "not_found",
+            "restored": len(restored.ids),
+            "entry_id": entry_id,
+        }
+    elif tags:
+        restored = _srv.store.restore_by_tags(_srv._owner_id(), tags)
+        reply = {"status": "ok", "restored": len(restored.ids), "tags": tags}
+        if restored.not_restored:
+            reply["not_restored_count"] = len(restored.not_restored)
+            reply["not_restored"] = [
+                _why_not_restored(entry) for entry in restored.not_restored[:_RESTORED_NAMED]
+            ]
+    else:
+        _error_response("invalid_parameter", "Provide entry_id or tags", retryable=False)
+    if restored.expiry_removed:
+        reply["expiry_removed_count"] = len(restored.expiry_removed)
+        reply["expiry_removed"] = restored.expiry_removed[:_RESTORED_NAMED]
+    return to_reply(reply)
 
 
 @_srv.mcp.tool()
@@ -1668,6 +1750,21 @@ async def acted_on(
     )
 
 
+def _limit_or_default(limit: int | None) -> int:
+    """For tools without offset: no upper limit, because has_more couldn't be followed."""
+    if limit is None:
+        return DEFAULT_QUERY_LIMIT
+    if limit < 0:
+        _error_response(
+            "invalid_parameter",
+            "limit must be non-negative",
+            retryable=False,
+            param="limit",
+            value=limit,
+        )
+    return limit
+
+
 @_srv.mcp.tool()
 @_timed
 async def get_reads(
@@ -1686,8 +1783,7 @@ async def get_reads(
     whose key was used, or the app the user signed in with.
     All params optional. No params = recent reads across all entries.
     This tool always returns structured JSON."""
-    if limit is None:
-        limit = DEFAULT_QUERY_LIMIT
+    limit = _limit_or_default(limit)
     since_dt = _validate_timestamp(since, "since")
     reads = _srv.store.get_reads(
         _srv._owner_id(), entry_id=entry_id, since=since_dt, platform=platform, limit=limit + 1
@@ -1709,8 +1805,7 @@ async def get_actions(
     The audit trail for knowledge-to-action causality.
     Filter by entry_id, time, platform, or tags.
     This tool always returns structured JSON."""
-    if limit is None:
-        limit = DEFAULT_QUERY_LIMIT
+    limit = _limit_or_default(limit)
     since_dt = _validate_timestamp(since, "since")
     actions = _srv.store.get_actions(
         _srv._owner_id(),
@@ -1740,8 +1835,7 @@ async def get_unread(since: str | None = None, limit: int | None = None) -> str:
     are more; they come up once you've read or deleted these.
     Returns entry metadata (list mode format).
     This tool always returns structured JSON."""
-    if limit is None:
-        limit = DEFAULT_QUERY_LIMIT
+    limit = _limit_or_default(limit)
     limit = min(limit, MAX_QUERY_LIMIT)
     since_dt = _validate_timestamp(since, "since")
     entries = _srv.store.get_unread(_srv._owner_id(), since=since_dt, limit=limit + 1)
@@ -1763,8 +1857,7 @@ async def get_activity(
     Useful for inter-agent coordination ('what did other agents access?')
     and auditing.
     This tool always returns structured JSON."""
-    if limit is None:
-        limit = DEFAULT_QUERY_LIMIT
+    limit = _limit_or_default(limit)
     since_dt = _validate_timestamp(since, "since")
     activity = _srv.store.get_activity(
         _srv._owner_id(), since=since_dt, platform=platform, limit=limit + 1

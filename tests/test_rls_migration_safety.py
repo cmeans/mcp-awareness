@@ -824,3 +824,57 @@ class TestReadTotalsMigration:
                 ]
 
         assert shape(migration_test_dsn) == shape(pg_dsn)
+
+
+def test_entry_history_up_and_down(migration_test_dsn: str) -> None:
+    """The table keeps users apart, and going back loses no old version, even for a role that
+    isn't a superuser."""
+    dsn = migration_test_dsn
+    _upgrade_to(dsn, "0024_entry_history")
+    role = f"migrator_{uuid.uuid4().hex[:8]}"
+    with psycopg.connect(dsn, autocommit=True) as conn, conn.cursor() as cur:
+        _provision_rls_role(conn)
+        cur.execute(f"GRANT SELECT, INSERT, UPDATE, DELETE ON entry_history TO {RLS_TEST_ROLE}")
+        for owner in ("alice", "bob"):
+            cur.execute(
+                "INSERT INTO entries (id, owner_id, type, source, created, updated, data)"
+                """ VALUES (%s, %s, 'note', 's', now(), now(), '{"changelog": [3]}')""",
+                (owner, owner),
+            )
+            cur.execute(
+                "INSERT INTO entry_history (owner_id, entry_id, change)"
+                " VALUES (%s, %s, '1'), (%s, %s, '2')",
+                (owner, owner, owner, owner),
+            )
+        cur.execute("SELECT COUNT(*) FROM entry_events")
+        events = cur.fetchone()
+    with psycopg.connect(dsn) as conn, conn.cursor() as cur:
+        _set_rls_ctx(cur, "alice")
+        cur.execute("SELECT DISTINCT entry_id FROM entry_history")
+        assert cur.fetchall() == [("alice",)]
+        cur.execute("UPDATE entry_history SET change = '0'")
+        assert cur.rowcount == 0
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            cur.execute(
+                "INSERT INTO entry_history (owner_id, entry_id, change) VALUES ('bob', 'bob', '4')"
+            )
+
+    with psycopg.connect(dsn, autocommit=True) as conn, conn.cursor() as cur:
+        cur.execute(f"CREATE ROLE {role} LOGIN PASSWORD 'x' NOSUPERUSER NOBYPASSRLS")
+        cur.execute(f"GRANT USAGE, CREATE ON SCHEMA public TO {role}")
+        cur.execute("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")
+        for (table,) in cur.fetchall():
+            cur.execute(f'ALTER TABLE "{table}" OWNER TO {role}')
+    url = urlparse(dsn)
+    as_role = urlunparse(url._replace(netloc=f"{role}:x@{url.hostname}:{url.port}"))
+    command.downgrade(_alembic_config_for(as_role), "0023_cleanup_lookup")
+
+    with psycopg.connect(dsn, autocommit=True) as conn, conn.cursor() as cur:
+        cur.execute("SELECT id, data->'changelog' FROM entries ORDER BY id")
+        assert cur.fetchall() == [("alice", [1, 2, 3]), ("bob", [1, 2, 3])]
+        cur.execute("SELECT relforcerowsecurity FROM pg_class WHERE relname = 'entries'")
+        assert cur.fetchone() == (True,)
+        cur.execute("SELECT COUNT(*) FROM entry_events")
+        assert cur.fetchone() == events  # not recorded as a change
+        cur.execute(f"DROP OWNED BY {role} CASCADE")
+        cur.execute(f"DROP ROLE {role}")

@@ -180,6 +180,7 @@ class Entry:
         Type-aware: uses message for alerts and reason for suppressions as the
         description, and adds the short fields that say what an entry is:
         goal (shortened)+state for intentions, key+value+scope for preferences,
+        alert_id+level (+metric when set) for alerts,
         metric (when set)+suppress_level for suppressions,
         schema_ref+schema_version for records. Also expires, if the entry does,
         logical_key, and who created and last changed the entry, when known.
@@ -200,7 +201,7 @@ class Entry:
             "created": to_iso(self.created),
             "updated": to_iso(self.updated) if self.updated else None,
         }
-        # Short type-specific fields: goal/state, key/value/scope,
+        # Short type-specific fields: goal/state, key/value/scope, alert_id/level/alert_type/metric,
         # metric/suppress_level, schema_ref/schema_version
         if entry_type == "intention":
             d["goal"], cut = shorten(self.data.get("goal", ""))
@@ -211,6 +212,12 @@ class Entry:
             d["key"] = self.data.get("key", "")
             d["value"] = self.data.get("value", "")
             d["scope"] = self.data.get("scope", "global")
+        elif entry_type == "alert":
+            d["alert_id"] = self.data.get("alert_id")  # what report_alert closes it by
+            d["level"] = self.data.get("level")
+            d["alert_type"] = self.data.get("alert_type")
+            if self.data.get("metric"):
+                d["metric"] = self.data["metric"]
         elif entry_type == "suppression":
             # A whole-source suppression has no metric: leave the key out.
             if self.data.get("metric") is not None:

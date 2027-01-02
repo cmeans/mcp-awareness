@@ -350,7 +350,7 @@ The server exposes 32 MCP tools. Clients that support MCP resources also get 6 r
 |------|-------------|
 | `update_entry` | Update an entry in place (note, pattern, context, preference, intention, record; record content is re-validated against its schema). Tracks changes in `changelog`. Status, alert, suppression and schema entries can't be updated. |
 | `delete_entry` | Soft-delete entries (30-day trash). By ID, or by tags, source and type: an entry has to match all that are given. Bulk deletes require `confirm=True` (dry-run by default). |
-| `restore_entry` | Restore a soft-deleted entry from trash. |
+| `restore_entry` | Restore soft-deleted entries from the trash, by ID or tags. If one can't come back, such as when its `logical_key` was used again, it stays there and the reply says why. |
 | `get_deleted` | List all entries in trash with IDs for restore. |
 | `backfill_embeddings` | Generate embeddings for entries that don't have one yet, and re-embed stale entries whose content changed. The server also does this by itself in the background. Requires embedding provider. |
 

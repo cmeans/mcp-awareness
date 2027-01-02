@@ -1,7 +1,7 @@
 /* name: create_tables */
 /* mode: templated */
 /* DDL for all tables: users, entries, reads, read_totals, actions, embeddings, tool_calls, agents,
-   agent_keys, entry_events, approval_requests, site_sessions,
+   agent_keys, entry_events, entry_history, approval_requests, site_sessions,
    one_time_codes.
    Creates tables, indexes (B-tree, GIN, HNSW), and the pgvector extension.
    {{default_owner}} — escaped default owner ID for column DEFAULT values
@@ -317,6 +317,15 @@ CREATE TABLE IF NOT EXISTS entry_events (
 );
 CREATE INDEX IF NOT EXISTS idx_entry_events_entry
     ON entry_events(owner_id, entry_id, id);
+
+/* One row per edit of an entry, with the values from before it. */
+CREATE TABLE IF NOT EXISTS entry_history (
+    id       BIGINT GENERATED ALWAYS AS IDENTITY,
+    owner_id TEXT NOT NULL,
+    entry_id TEXT NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+    change   JSONB NOT NULL,
+    PRIMARY KEY (entry_id, id)
+);
 
 /* What agents asked the user to approve, and the answers. */
 CREATE TABLE IF NOT EXISTS approval_requests (

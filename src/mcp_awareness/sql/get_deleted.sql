@@ -1,7 +1,7 @@
 /* name: get_deleted */
 /* mode: templated */
 /* Get soft-deleted entries from the trash with optional filters and pagination.
-   {{data}} — data, or data without its change history (see query_entries.sql)
+   {{data}} — data without its change history, or data_with_history (see query_entries.sql)
    {{where}} — conditional WHERE clauses built by caller (owner_id, deleted IS NOT NULL, optionally since)
    {{limit_clause}} — LIMIT and/or OFFSET clause appended when provided
    Params: owner_id, [since], [limit], [offset]

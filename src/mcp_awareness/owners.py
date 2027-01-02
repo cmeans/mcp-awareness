@@ -33,7 +33,7 @@ HEALTH_SOURCE = SERVER_SOURCE
 LOCK_TIMEOUT = "10s"
 
 # What belongs to an entry, and moves with it.
-_OF_ENTRIES = ("reads", "actions", "embeddings", "entry_events")
+_OF_ENTRIES = ("reads", "actions", "embeddings", "entry_events", "entry_history")
 
 
 def default_owner() -> str:
