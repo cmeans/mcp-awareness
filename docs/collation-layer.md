@@ -66,7 +66,7 @@ Edge Processes (NAS daemon, calendar processor, CI/CD watcher, etc.)
 
 **Design constraints:**
 - Target: under 200 tokens when nothing is wrong
-- About 650 tokens when there are many reminders; more with many sources or notices from the server
+- About 650 tokens when there are many reminders; more with many sources or notices from the server. At most 20 sources are listed, the worst first, with up to 200 characters of each one's worst alert; `sources_note` counts the others
 - Never includes raw metrics — only conclusions
 - References drill-down resources for details the agent can fetch if needed
 

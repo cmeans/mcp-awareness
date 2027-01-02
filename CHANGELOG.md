@@ -36,6 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - If several reminders became due since the last briefing, the newest come first now, as they should. ([#679](https://github.com/cmeans/mcp-awareness/pull/679))
 - **The briefing no longer leaves out open alerts.** It said "All clear" if the alert's source had never sent a status, even for a critical one. And if the source hadn't reported for too long, it said only that. Now it shows the alerts in both cases, critical ones first, and says if a source has more than the one it names. Old alerts that were never closed can show up after upgrading: ask your assistant to resolve those that are over. ([#682](https://github.com/cmeans/mcp-awareness/pull/682))
 - If the server stores sessions (`AWARENESS_SESSION_DATABASE_URL`), a user's open sessions no longer block calls from newer clients, which don't use sessions. They got a 429 once the user had 10 sessions open. ([#689](https://github.com/cmeans/mcp-awareness/pull/689))
+- **The briefing stays short if there are many alerts or very long ones.** It lists 20 sources at most, those with problems first, with up to 200 characters of each one's worst alert, and counts the others in `sources_note`. `summary` and `suggested_mention` name up to 5 for each kind of problem and count the rest. With 200 sources, it's about 4,000 characters instead of 46,000. ([#696](https://github.com/cmeans/mcp-awareness/pull/696))
+- `report_alert` and `report_status` refuse a blank `source`. The briefing used to say "1 critical on ." for such an alert. ([#696](https://github.com/cmeans/mcp-awareness/pull/696))
 
 ## [0.23.0] - 2027-01-01
 

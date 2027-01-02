@@ -727,6 +727,18 @@ class TestReportAlertTool:
         assert _store().get_active_alerts(TEST_OWNER, "nas") == []
 
 
+@pytest.mark.anyio
+async def test_reports_need_a_source() -> None:
+    """The briefing said "1 critical on ." (#683)."""
+    alert = {"alert_id": "a", "level": "critical", "alert_type": "threshold", "message": "m"}
+    for blank in ("", "  "):
+        with pytest.raises(ToolError, match="source is blank"):
+            await server_mod.report_alert(source=blank, tags=[], **alert)
+        with pytest.raises(ToolError, match="source is blank"):
+            await server_mod.report_status(source=blank, tags=[], metrics={})
+    assert _store().get_entries(TEST_OWNER) == []
+
+
 class TestLearnPatternTool:
     @pytest.mark.anyio
     async def test_learn_pattern(self) -> None:
