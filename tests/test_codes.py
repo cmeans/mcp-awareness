@@ -37,7 +37,7 @@ from mcp_awareness.caller import SERVER
 from mcp_awareness.codes import BACKUP_CODES, LOCKED_FOR, SETUP_LIFETIME, Codes, Refused, make_code
 from mcp_awareness.collator import generate_briefing
 from mcp_awareness.postgres_store import PostgresStore
-from mcp_awareness.schema import now_utc
+from mcp_awareness.schema import SERVER_SOURCE, now_utc
 
 from .conftest import TEST_OWNER
 from .test_site import SITE, Provider, _finish, _start
@@ -247,6 +247,7 @@ def _notices(store: PostgresStore) -> list[str]:
     fired = generate_briefing(store, TEST_OWNER).get("fired_intentions", [])
     for notice in store.get_intentions(TEST_OWNER):
         assert notice.created_by == SERVER._asdict()
+        assert notice.source == SERVER_SOURCE  # the briefing puts these first
     return [notice["goal"] for notice in fired]
 
 

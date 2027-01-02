@@ -130,6 +130,9 @@ async def test_every_call(api: httpx2.AsyncClient, store: PostgresStore) -> None
     briefing = (await api.get("/api/v1/briefing")).json()
     assert briefing["attention_needed"] is True
     assert [one["goal"] for one in briefing["fired_intentions"]] == ["Change the filter"]
+    one = {"entry_id": briefing["fired_intentions"][0]["id"], "limit": 1}
+    found = (await api.get("/api/v1/reminders", params=one)).json()["entries"]
+    assert [entry["data"]["goal"] for entry in found] == ["Change the filter"]
 
     resolved = {**about, **alert, "message": "Fine again", "resolved": True}
     assert (await api.post("/api/v1/alerts", json=resolved)).json()["action"] == "resolved"
@@ -138,7 +141,7 @@ async def test_every_call(api: httpx2.AsyncClient, store: PostgresStore) -> None
     # Counted like an agent's calls.
     server_mod._tool_call_pool.submit(lambda: None).result(timeout=10)
     counts = store.get_caller_counts(TEST_OWNER, now_utc() - timedelta(days=1))
-    assert [(row["caller"], row["calls"]) for row in counts] == [("backup-job", 10)]
+    assert [(row["caller"], row["calls"]) for row in counts] == [("backup-job", 11)]
 
 
 async def test_what_is_refused(api: httpx2.AsyncClient, store: PostgresStore) -> None:
@@ -151,6 +154,10 @@ async def test_what_is_refused(api: httpx2.AsyncClient, store: PostgresStore) ->
     )
     assert _code(bad, 400) == "invalid_parameter"
     assert _code(await api.get("/api/v1/alerts?since=yesterday"), 400) == "invalid_parameter"
+    for limit in (-1, -5):
+        refused = await api.get("/api/v1/reminders", params={"limit": limit})
+        assert _code(refused, 400) == "invalid_parameter"
+        assert "non-negative" in refused.text
     for body in ("", "{", "[" * 100_000):
         json_type = {"Content-Type": "application/json; charset=utf-8"}
         assert _code(await api.post(path, content=body, headers=json_type), 400) == "invalid_json"

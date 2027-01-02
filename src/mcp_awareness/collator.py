@@ -27,13 +27,24 @@ import re
 import string
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import quote
 
 from . import caller
-from .schema import Entry, severity_rank, to_iso
+from .schema import SERVER_SOURCE, Entry, severity_rank, shorten, to_iso
 from .store import Store
 
 _URGENCY_RANK = {"low": 0, "normal": 1, "high": 2}
-_MAX_FIRED_IN_BRIEFING = 10
+# Every session reads the briefing, so it has to stay short when there are many
+# reminders (#677): a few of them, and only the start of each.
+_MAX_FIRED_IN_BRIEFING = 5
+# How many of those the server's own notices leave to the others, if there are that many.
+_KEPT_FOR_OTHERS = 3
+# And how many the handoffs between agents leave to the user's reminders (#684). There can be
+# many handoffs, and an agent finds its own with get_intentions.
+_KEPT_FOR_REMINDERS = 2
+_GOAL = 100
+# The server's own notices say at the end what to do, so they get more room.
+_NOTICE_GOAL = 600
 
 # Pattern conditions that must equal the alert's own values. The specific ones are enough
 # to match an alert; the broad ones cover many, so the pattern's effect must match too.
@@ -253,7 +264,7 @@ def compose_summary(briefing: dict[str, Any]) -> str:
     parts = []
     criticals = [s for s, d in sources.items() if d.get("status") == "critical"]
     warnings = [s for s, d in sources.items() if d.get("status") == "warning"]
-    stales = [s for s, d in sources.items() if d.get("status") == "stale"]
+    stales = [s for s, d in sources.items() if d.get("status") == "stale" or d.get("stale")]
 
     if criticals:
         parts.append(f"{len(criticals)} critical on {', '.join(criticals)}")
@@ -272,13 +283,18 @@ def compose_summary(briefing: dict[str, Any]) -> str:
     return ". ".join(parts) + "." if parts else f"All clear across {total} sources."
 
 
-def compose_mention(briefing: dict[str, Any]) -> str:
+def _from_server(hidden: int) -> str:
+    """How many of the intentions left out are the server's own: they can be about security."""
+    return f", {hidden} of them from the server itself" if hidden else ""
+
+
+def compose_mention(briefing: dict[str, Any], hidden_notices: int = 0) -> str:
     """Generate a suggested mention the agent can use or rephrase."""
     sources = briefing.get("sources", {})
     upcoming = briefing.get("upcoming", [])
     parts = []
 
-    for _source, info in sources.items():
+    for info in sorted(sources.values(), key=lambda one: one.get("status") != "critical"):
         headline = info.get("headline")
         if headline:
             status = info.get("status", "")
@@ -294,10 +310,16 @@ def compose_mention(briefing: dict[str, Any]) -> str:
         if summary:
             parts.append(summary)
 
-    for intention in briefing.get("fired_intentions", []):
-        goal = intention.get("goal", "")
-        if goal:
-            parts.append(f"INTENTION: {goal}")
+    # The server's own notices, which come first in the list, and the most urgent of the
+    # others. The list has the rest.
+    fired = [one for one in briefing.get("fired_intentions", []) if one.get("goal")]
+    notices = [one for one in fired if one.get("source") == SERVER_SOURCE]
+    named = notices + [one for one in fired if one not in notices][:1]
+    parts.extend(f"INTENTION: {one['goal']}" for one in named)
+    total = briefing.get("evaluation", {}).get("intentions_fired", len(fired))
+    if named and (more := total - len(named)) > 0:
+        plural = "s" if more > 1 else ""
+        parts.append(f"({more} more intention{plural} ready{_from_server(hidden_notices)})")
 
     return " ".join(parts)
 
@@ -305,12 +327,11 @@ def compose_mention(briefing: dict[str, Any]) -> str:
 def generate_briefing(store: Store, owner_id: str) -> dict[str, Any]:
     """Generate a compact briefing from the raw store.
 
-    This is the core collation logic. It:
-    1. Checks each source for staleness (TTL expiry)
-    2. Filters alerts through active suppressions
-    3. Filters alerts through learned patterns
-    4. Determines per-source status (ok/warning/critical/stale)
-    5. Composes a summary line and suggested mention
+    This is the core collation logic. For each source with a status or an open alert, it:
+    1. Filters alerts through active suppressions
+    2. Filters alerts through learned patterns
+    3. Determines its status (ok/warning/critical), and whether that's out of date (stale)
+    Then it lists the intentions that are due, and composes a summary line and suggested mention.
     """
     now = datetime.now(UTC)
     briefing: dict[str, Any] = {
@@ -337,27 +358,15 @@ def generate_briefing(store: Store, owner_id: str) -> dict[str, Any]:
     global_suppressions = all_suppressions.get("", [])
     global_patterns = all_patterns.get("", [])
 
-    for source in store.get_sources(owner_id):
+    # Also the sources that have alerts but never sent a status (#678)
+    for source in dict.fromkeys([*store.get_sources(owner_id), *all_alerts]):
         status = all_statuses.get(source)
-        alerts = all_alerts.get(source, [])
+        # Alerts with level info are the server's own notes for whoever runs it, such as about
+        # a language without full search. Nobody else can do anything about them.
+        alerts = [a for a in all_alerts.get(source, []) if a.data.get("level") != "info"]
         suppressions = all_suppressions.get(source, []) + global_suppressions
         patterns = all_patterns.get(source, []) + global_patterns
 
-        # Check for stale sources (TTL expired) — alerts from stale sources
-        # are not evaluated (suppression/pattern filtering is skipped)
-        if status and status.is_stale():
-            eval_stale_sources += 1
-            age = int(status.age_sec)
-            briefing["sources"][source] = {
-                "status": "stale",
-                "last_report": to_iso(status.updated or status.created),
-                "headline": f"{source} has not reported in {age}s",
-                "drill_down": f"awareness://status/{source}",
-            }
-            briefing["attention_needed"] = True
-            continue
-
-        # Count alerts only for non-stale sources (we actually evaluate these)
         eval_alerts_checked += len(alerts)
 
         # Apply suppressions — filter out suppressed alerts
@@ -369,6 +378,9 @@ def generate_briefing(store: Store, owner_id: str) -> dict[str, Any]:
         pre_pattern = len(active_alerts)
         active_alerts = [a for a in active_alerts if not matches_pattern(a, patterns)]
         eval_pattern_matched += pre_pattern - len(active_alerts)
+
+        if status is None and not active_alerts:
+            continue  # nothing is known about it but alerts that are suppressed or expected
 
         # Determine source status
         if any(a.data.get("level") == "critical" for a in active_alerts):
@@ -388,9 +400,27 @@ def generate_briefing(store: Store, owner_id: str) -> dict[str, Any]:
                 active_alerts,
                 key=lambda a: severity_rank(a.data.get("level", "warning")),
             )
-            source_entry["headline"] = top_alert.data.get("message", "")
-            source_entry["drill_down"] = f"awareness://alerts/{source}"
+            message = str(top_alert.data.get("message") or "").strip()
+            source_entry["headline"] = message or (
+                f"{source} has an alert without a message: {top_alert.data.get('alert_id')}"
+            )
+            if len(active_alerts) > 1:
+                source_entry["headline"] += f" (+{len(active_alerts) - 1} more)"
+            source_entry["drill_down"] = f"awareness://alerts/{quote(source, safe='')}"
             briefing["active_alerts"] += len(active_alerts)
+            briefing["attention_needed"] = True
+
+        # Its status is out of date (TTL expired). That doesn't hide its alerts.
+        if status and status.is_stale():
+            eval_stale_sources += 1
+            silent = f"{source} has not reported in {int(status.age_sec)}s"
+            if active_alerts:
+                source_entry["stale"] = True
+                source_entry["headline"] += f" ({silent})"
+            else:
+                source_entry["status"] = "stale"
+                source_entry["headline"] = silent
+                source_entry["drill_down"] = f"awareness://status/{quote(source, safe='')}"
             briefing["attention_needed"] = True
 
         briefing["sources"][source] = source_entry
@@ -400,7 +430,8 @@ def generate_briefing(store: Store, owner_id: str) -> dict[str, Any]:
     # Auto-fire path: pending intentions whose deliver_at has passed transition to "fired"
     auto_fired = store.get_fired_intentions(owner_id)
     with caller.acting_as(caller.SERVER):  # not a change by whoever asked for the briefing
-        for intention in auto_fired:
+        # The newest last, so that it's still the newest by when it was changed
+        for intention in reversed(auto_fired):
             store.update_intention_state(
                 owner_id,
                 intention.id,
@@ -416,22 +447,49 @@ def generate_briefing(store: Store, owner_id: str) -> dict[str, Any]:
     all_fired = store.get_intentions(owner_id, state="fired")
     all_fired.sort(
         key=lambda i: (
+            i.source != SERVER_SOURCE,
             -_URGENCY_RANK.get(i.data.get("urgency", "normal"), 1),
             -(i.updated or i.created).timestamp(),
         )
     )
+    hidden = 0
     if all_fired:
-        briefing["fired_intentions"] = [
-            {
+        notices = [i for i in all_fired if i.source == SERVER_SOURCE]
+        others = all_fired[len(notices) :]
+        room = _MAX_FIRED_IN_BRIEFING - min(len(others), _KEPT_FOR_OTHERS)
+        places = _MAX_FIRED_IN_BRIEFING - len(notices[:room])
+        reminders = [i for i in others if "handoff" not in i.tags][:_KEPT_FOR_REMINDERS]
+        listed = {i.id for i in reminders}
+        listed |= {i.id for i in [i for i in others if i.id not in listed][: places - len(listed)]}
+        shown = []
+        for i in notices[:room] + [i for i in others if i.id in listed]:
+            goal, cut = shorten(
+                i.data.get("goal", i.data.get("description", "")),
+                _NOTICE_GOAL if i.source == SERVER_SOURCE else _GOAL,
+            )
+            one = {
                 "id": i.id,
-                "goal": i.data.get("goal", i.data.get("description", "")),
+                "goal": goal,
                 "source": i.source,
-                "tags": i.tags,
                 "urgency": i.data.get("urgency", "normal"),
-                "updated": to_iso(i.updated or i.created),
+                "updated": (i.updated or i.created).astimezone(UTC).strftime("%Y-%m-%dT%H:%MZ"),
             }
-            for i in all_fired[:_MAX_FIRED_IN_BRIEFING]
-        ]
+            shown.append(one | {"goal_cut": True} if cut else one)
+        briefing["fired_intentions"] = shown
+        hidden = len(notices) - sum(one["source"] == SERVER_SOURCE for one in shown)
+        notes = []
+        if any("goal_cut" in one for one in shown):
+            notes.append(
+                "goal_cut: before acting on one, read it in full:"
+                " get_intentions(entry_id='<id>'). No entry_id? Use state='fired' and its source."
+            )
+        if len(all_fired) > len(shown):
+            notes.append(
+                f"{len(all_fired) - len(shown)} more{_from_server(hidden)}:"
+                " get_intentions(state='fired', mode='list')."
+            )
+        if notes:
+            briefing["fired_intentions_note"] = " ".join(notes)
         briefing["attention_needed"] = True
 
     # Count pending intentions (auto-fire transitions removed them from pending)
@@ -450,6 +508,6 @@ def generate_briefing(store: Store, owner_id: str) -> dict[str, Any]:
     briefing["summary"] = compose_summary(briefing)
 
     if briefing["attention_needed"]:
-        briefing["suggested_mention"] = compose_mention(briefing)
+        briefing["suggested_mention"] = compose_mention(briefing, hidden)
 
     return briefing
