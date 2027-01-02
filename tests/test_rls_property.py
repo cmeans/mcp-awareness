@@ -103,6 +103,7 @@ _RLS_TABLES = (
     "agents",
     "agent_keys",
     "entry_events",
+    "entry_history",
     "approval_requests",
     "site_sessions",
     "one_time_codes",

@@ -21,7 +21,8 @@ DECLARE
 BEGIN
     FOREACH t IN ARRAY ARRAY[
         'reads', 'read_totals', 'actions', 'embeddings', 'tool_calls', 'agents', 'agent_keys',
-        'entry_events', 'approval_requests', 'site_sessions', 'one_time_codes', 'entries'
+        'entry_events', 'entry_history', 'approval_requests', 'site_sessions', 'one_time_codes',
+        'entries'
     ] LOOP
         EXECUTE format(
             'ALTER TABLE %I ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY', t);
@@ -33,7 +34,7 @@ BEGIN
         END LOOP;
 
         /* Whose rows there are to see and change. */
-        IF t IN ('entry_events', 'approval_requests', 'site_sessions') THEN
+        IF t IN ('entry_events', 'entry_history', 'approval_requests', 'site_sessions') THEN
             /* These can't be changed, or only in one way. */
             EXECUTE format('CREATE POLICY owner_isolation ON %I FOR SELECT USING (%s)', t, mine);
             EXECUTE format('CREATE POLICY owner_delete ON %I FOR DELETE USING (%s)', t, mine);
