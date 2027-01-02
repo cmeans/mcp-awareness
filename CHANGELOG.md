@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.24.0] - 2027-01-02
+
+### Highlights
+- **The briefing is short, and no longer leaves out open alerts.** With many reminders or alerts, it shows the most important ones and counts the rest. An alert from a source that never sent a status was missing until now, even a critical one.
+- **Expired entries no longer come back as if they were current,** and agents are told to use `search` when they look for a topic.
+- **Entries that change often stay fast.** Each change used to save all old versions again. The log of reads no longer grows without limit either.
+- **The Docker image also runs on ARM machines,** such as Macs with Apple Silicon and a Raspberry Pi with a 64-bit system.
+- **Upgrading changes the database, and the tools changed.** Back up first, and in Claude.ai, disconnect and reconnect Awareness afterwards.
+
 ### Added
 - When you turn sign-in on, `mcp-awareness-user claim <user>` gives a user the entries saved before. Until now they seemed to be gone. The server's log says so if there are any. [The guide](https://github.com/cmeans/mcp-awareness/blob/main/docs/auth-setup.md#enabling-auth-on-an-existing-instance) has the steps. ([#657](https://github.com/cmeans/mcp-awareness/pull/657))
 - The Docker image also runs on 64-bit ARM machines, such as Macs with Apple Silicon and a Raspberry Pi with a 64-bit system. Until now, the demo and the Compose files stopped there with `no matching manifest`. ([#688](https://github.com/cmeans/mcp-awareness/pull/688))
@@ -898,7 +907,8 @@ Initial implementation.
 - **Dockerfile** for container deployment
 - Design docs: core spec and collation layer
 
-[Unreleased]: https://github.com/cmeans/mcp-awareness/compare/v0.23.0...HEAD
+[Unreleased]: https://github.com/cmeans/mcp-awareness/compare/v0.24.0...HEAD
+[0.24.0]: https://github.com/cmeans/mcp-awareness/compare/v0.23.0...v0.24.0
 [0.23.0]: https://github.com/cmeans/mcp-awareness/compare/v0.22.1...v0.23.0
 [0.22.1]: https://github.com/cmeans/mcp-awareness/compare/v0.22.0...v0.22.1
 [0.22.0]: https://github.com/cmeans/mcp-awareness/compare/v0.21.0...v0.22.0
