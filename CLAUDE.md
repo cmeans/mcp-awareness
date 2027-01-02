@@ -131,7 +131,7 @@ src/mcp_awareness/
 - Eight entry types: status, alert, pattern, suppression, context, preference, note, intention
 - One status entry per source (upsert), alerts keyed by source + alert_id, preferences upsert by key + scope
 - Notes support optional content payload with MIME content_type; JSON content auto-serialized if Pydantic deserializes before str validator
-- update_entry works on note/pattern/context/preference/intention/record entries (record content re-validated against its schema); status/alert/suppression/schema can't be updated. Changes tracked in changelog array, including fields the entry didn't have before
+- update_entry works on note/pattern/context/preference/intention/record entries (record content re-validated against its schema); status/alert/suppression/schema can't be updated. Each edit adds a row with the old values to `entry_history`, including fields the entry didn't have before; replies show them as `data.changelog`
 - Suppressions use expiry timestamps + escalation override (critical breaks through warning-level suppression)
 - A pattern matches only alerts equal in every alert field its conditions name (source, alert_type, alert_id, metric); unless they name alert_id or metric, its effect must also overlap the alert's words (two shared words, or half the effect's, filler not counted; hyphens/dashes normalized); hour ranges handle overnight wraparound
 - Who changed an entry: triggers on `entries` fill `created_by`/`updated_by` and add a row to `entry_events` (statuses excepted), from `app.caller`, which `_set_rls_context` sets. The name comes from the sign-in, never from a tool argument. Work the server does by itself runs in `acting_as(SERVER)`

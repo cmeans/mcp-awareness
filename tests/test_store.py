@@ -1496,8 +1496,8 @@ def test_update_intention_state(store):
     assert result is not None
     assert result.data["state"] == "fired"
     assert result.data["state_reason"] == "time-based trigger"
-    assert len(result.data["changelog"]) == 1
-    assert result.data["changelog"][0]["changed"]["state"] == "pending"
+    saved = store.get_entry_by_id(TEST_OWNER, entry.id)
+    assert [c["changed"] for c in saved.data["changelog"]] == [{"state": "pending"}]
 
 
 def test_update_intention_state_not_found(store):
@@ -3066,8 +3066,8 @@ class TestConcurrency:
         assert result2.tags == ["v2"]
         assert result2.data["description"] == "updated description"
         # Changelog should record the change
-        assert "changelog" in result2.data
-        assert len(result2.data["changelog"]) >= 1
+        saved = store.get_entry_by_id(TEST_OWNER, entry1.id)
+        assert len(saved.data["changelog"]) == 1
 
         # Verify only one entry exists for this logical_key
         results = store.get_knowledge(TEST_OWNER, source=source)

@@ -379,7 +379,7 @@ class PostgresStore:
         if offset is not None:
             limit_clause += psql.SQL(" OFFSET %s")
         query = psql.SQL(_load_sql("query_entries")).format(
-            data=psql.SQL("data" if history else "data - 'changelog'"),
+            data=psql.SQL(_load_sql("data_with_history") if history else "data - 'changelog'"),
             where=where,
             order_by=order_by,
             limit_clause=limit_clause,
@@ -749,7 +749,12 @@ class PostgresStore:
         if not include_expired:
             clauses.append(psql.SQL("(expires IS NULL OR expires > now())"))
         if include_history == "only":
-            clauses.append(psql.SQL("data->'changelog' <> '[]'::jsonb"))
+            clauses.append(
+                psql.SQL(
+                    "(data->'changelog' <> '[]'::jsonb OR EXISTS (SELECT 1 FROM entry_history h"
+                    " WHERE h.owner_id = entries.owner_id AND h.entry_id = entries.id))"
+                )
+            )
         return self._query_entries(
             owner_id,
             psql.SQL(" AND ").join(clauses),
@@ -798,10 +803,27 @@ class PostgresStore:
     def _lock_entry(
         self, cur: psycopg.Cursor[dict[str, Any]], owner_id: str, entry_id: str
     ) -> Entry | None:
-        """Read an entry that this transaction will write back, waiting for any other change."""
+        """Read an entry that this transaction will write back, waiting for any other change.
+
+        Without its change history: that's in its own table, where _add_history adds to it.
+        """
         cur.execute(_load_sql("select_entry_for_update"), (owner_id, entry_id))
         row = cur.fetchone()
         return self._row_to_entry(row) if row else None
+
+    @staticmethod
+    def _add_history(
+        cur: psycopg.Cursor[dict[str, Any]],
+        owner_id: str,
+        entry_id: str,
+        now: datetime,
+        changed: dict[str, Any],
+    ) -> None:
+        """Record an edit, before saving it: *changed* has the values from before."""
+        change = json.dumps({"updated": to_iso(now), "changed": changed})
+        cur.execute(
+            _load_sql("add_entry_history"), (owner_id, entry_id, owner_id, entry_id, change)
+        )
 
     def update_entry(
         self,
@@ -810,7 +832,7 @@ class PostgresStore:
         updates: dict[str, Any],
         schema_version: str | None = None,
     ) -> Entry | None:
-        """Update an entry in place, appending previous values to changelog.
+        """Update an entry in place, recording the previous values in its history.
 
         Rejects status, alert and suppression entries (returns None); the tool
         layer rejects schema entries before calling this. A field the entry
@@ -849,8 +871,7 @@ class PostgresStore:
             if not changed:
                 return entry
 
-            changelog = entry.data.setdefault("changelog", [])
-            changelog.append({"updated": to_iso(now), "changed": changed})
+            self._add_history(cur, owner_id, entry.id, now, changed)
             entry.updated = now
             cur.execute(
                 _load_sql("update_entry"),
@@ -925,7 +946,7 @@ class PostgresStore:
 
             # Existing entry — fetch within the same connection
             query_sql = psql.SQL(_load_sql("query_entries")).format(
-                data=psql.SQL("data"),  # all of it: it's written back
+                data=psql.SQL("data - 'changelog'"),
                 where=psql.SQL("source = %s AND logical_key = %s"),
                 order_by=psql.SQL("COALESCE(updated, created) DESC"),
                 limit_clause=psql.SQL(""),
@@ -980,8 +1001,7 @@ class PostgresStore:
 
             # Every field in updates differs from the stored value, so changed
             # is never empty here: the reply's "updated" always means a write.
-            changelog = old.data.setdefault("changelog", [])
-            changelog.append({"updated": to_iso(now), "changed": changed})
+            self._add_history(cur, owner_id, old.id, now, changed)
             old.updated = now
             cur.execute(
                 _load_sql("update_entry"),
@@ -1143,7 +1163,7 @@ class PostgresStore:
             limit_clause += psql.SQL(" OFFSET %s")
             params.append(offset)
         query = psql.SQL(_load_sql("get_deleted")).format(
-            data=psql.SQL("data" if history else "data - 'changelog'"),
+            data=psql.SQL(_load_sql("data_with_history") if history else "data - 'changelog'"),
             where=where,
             limit_clause=limit_clause,
         )
@@ -1630,7 +1650,7 @@ class PostgresStore:
         reason: str | None = None,
         from_state: str | None = None,
     ) -> Entry | None:
-        """Transition an intention to a new state. Appends to changelog.
+        """Transition an intention to a new state. Recorded in its history.
 
         With from_state, does nothing (returns None) if it's no longer in that state.
         """
@@ -1648,12 +1668,11 @@ class PostgresStore:
             entry.data["state"] = new_state
             if reason:
                 entry.data["state_reason"] = reason
-            # Changelog — capture previous values
-            changelog = entry.data.setdefault("changelog", [])
+            # The values from before
             changed: dict[str, Any] = {"state": old_state}
             if old_reason is not None:
                 changed["state_reason"] = old_reason
-            changelog.append({"updated": to_iso(now), "changed": changed})
+            self._add_history(cur, owner_id, entry.id, now, changed)
             entry.updated = now
             cur.execute(
                 _load_sql("update_intention_state"),
