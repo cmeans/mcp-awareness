@@ -45,6 +45,13 @@ _KEPT_FOR_REMINDERS = 2
 _GOAL = 100
 # The server's own notices say at the end what to do, so they get more room.
 _NOTICE_GOAL = 600
+# The same for alerts (#683): the start of each message, and not every source. The worst come
+# first, and the rest is counted.
+_HEADLINE = 200
+_NAME = 60
+_MAX_SOURCES_IN_BRIEFING = 20
+_MAX_SOURCES_NAMED = 5
+_WORST_FIRST = ("critical", "warning", "stale", "ok")
 
 # Pattern conditions that must equal the alert's own values. The specific ones are enough
 # to match an alert; the broad ones cover many, so the pattern's effect must match too.
@@ -252,6 +259,13 @@ def _conditions_match(conditions: dict[str, Any], now: datetime) -> bool:
     return bool(start <= now.hour < end)
 
 
+def _names(sources: list[str]) -> str:
+    """The first few, and how many more there are."""
+    more = len(sources) - _MAX_SOURCES_NAMED
+    named = ", ".join(shorten(source, _NAME)[0] for source in sources[:_MAX_SOURCES_NAMED])
+    return named + (f" and {more} more" if more > 0 else "")
+
+
 def compose_summary(briefing: dict[str, Any]) -> str:
     """Generate a one-line summary for the briefing."""
     sources = briefing.get("sources", {})
@@ -267,11 +281,11 @@ def compose_summary(briefing: dict[str, Any]) -> str:
     stales = [s for s, d in sources.items() if d.get("status") == "stale" or d.get("stale")]
 
     if criticals:
-        parts.append(f"{len(criticals)} critical on {', '.join(criticals)}")
+        parts.append(f"{len(criticals)} critical on {_names(criticals)}")
     if warnings:
-        parts.append(f"{len(warnings)} warning on {', '.join(warnings)}")
+        parts.append(f"{len(warnings)} warning on {_names(warnings)}")
     if stales:
-        parts.append(f"{', '.join(stales)} stale")
+        parts.append(f"{_names(stales)} stale")
     if upcoming:
         parts.append(f"{len(upcoming)} upcoming item{'s' if len(upcoming) != 1 else ''}")
 
@@ -289,21 +303,21 @@ def _from_server(hidden: int) -> str:
 
 
 def compose_mention(briefing: dict[str, Any], hidden_notices: int = 0) -> str:
-    """Generate a suggested mention the agent can use or rephrase."""
+    """Generate a suggested mention the agent can use or rephrase.
+
+    The sources are in order already, the worst first."""
     sources = briefing.get("sources", {})
     upcoming = briefing.get("upcoming", [])
     parts = []
 
-    for info in sorted(sources.values(), key=lambda one: one.get("status") != "critical"):
-        headline = info.get("headline")
-        if headline:
-            status = info.get("status", "")
-            if status == "critical":
-                parts.append(f"CRITICAL: {headline}")
-            elif status == "stale":
-                parts.append(f"STALE: {headline}")
-            else:
-                parts.append(f"FYI: {headline}")
+    concerning = [info for info in sources.values() if info.get("headline")]
+    for info in concerning[:_MAX_SOURCES_NAMED]:
+        label = {"critical": "CRITICAL", "stale": "STALE"}.get(info.get("status", ""), "FYI")
+        parts.append(f"{label}: {info['headline']}")
+    if (more := len(concerning) - _MAX_SOURCES_NAMED) > 0:
+        critical = sum(one["status"] == "critical" for one in concerning[_MAX_SOURCES_NAMED:])
+        also = f", {critical} of them critical" if critical else ""
+        parts.append(f"({more} more source{'s' if more > 1 else ''} with a problem{also})")
 
     for item in upcoming:
         summary = item.get("summary", "")
@@ -358,6 +372,7 @@ def generate_briefing(store: Store, owner_id: str) -> dict[str, Any]:
     global_suppressions = all_suppressions.get("", [])
     global_patterns = all_patterns.get("", [])
 
+    latest: dict[str, float] = {}  # when each source with a problem last had news
     # Also the sources that have alerts but never sent a status (#678)
     for source in dict.fromkeys([*store.get_sources(owner_id), *all_alerts]):
         status = all_statuses.get(source)
@@ -390,6 +405,7 @@ def generate_briefing(store: Store, owner_id: str) -> dict[str, Any]:
         else:
             source_status = "ok"
 
+        name = shorten(source, _NAME)[0]
         source_entry: dict[str, Any] = {
             "status": source_status,
             "last_report": to_iso(status.updated or status.created) if status else None,
@@ -400,10 +416,10 @@ def generate_briefing(store: Store, owner_id: str) -> dict[str, Any]:
                 active_alerts,
                 key=lambda a: severity_rank(a.data.get("level", "warning")),
             )
-            message = str(top_alert.data.get("message") or "").strip()
-            source_entry["headline"] = message or (
-                f"{source} has an alert without a message: {top_alert.data.get('alert_id')}"
+            message = str(top_alert.data.get("message") or "").strip() or (
+                f"{name} has an alert without a message: {top_alert.data.get('alert_id')}"
             )
+            source_entry["headline"] = shorten(message, _HEADLINE)[0]
             if len(active_alerts) > 1:
                 source_entry["headline"] += f" (+{len(active_alerts) - 1} more)"
             source_entry["drill_down"] = f"awareness://alerts/{quote(source, safe='')}"
@@ -413,7 +429,7 @@ def generate_briefing(store: Store, owner_id: str) -> dict[str, Any]:
         # Its status is out of date (TTL expired). That doesn't hide its alerts.
         if status and status.is_stale():
             eval_stale_sources += 1
-            silent = f"{source} has not reported in {int(status.age_sec)}s"
+            silent = f"{name} has not reported in {int(status.age_sec)}s"
             if active_alerts:
                 source_entry["stale"] = True
                 source_entry["headline"] += f" ({silent})"
@@ -424,6 +440,18 @@ def generate_briefing(store: Store, owner_id: str) -> dict[str, Any]:
             briefing["attention_needed"] = True
 
         briefing["sources"][source] = source_entry
+        if source_entry["status"] != "ok":
+            news = active_alerts or ([status] if status else [])
+            latest[source] = max((one.updated or one.created).timestamp() for one in news)
+
+    # The worst first, and then the newest: an alert that nobody ever closed shouldn't
+    # push out one from today.
+    briefing["sources"] = dict(
+        sorted(
+            briefing["sources"].items(),
+            key=lambda one: (_WORST_FIRST.index(one[1]["status"]), -latest.get(one[0], 0)),
+        )
+    )
 
     briefing["active_suppressions"] = store.count_active_suppressions(owner_id)
 
@@ -509,5 +537,17 @@ def generate_briefing(store: Store, owner_id: str) -> dict[str, Any]:
 
     if briefing["attention_needed"]:
         briefing["suggested_mention"] = compose_mention(briefing, hidden)
+
+    # Last, because the summary counts all of them.
+    left_out = list(briefing["sources"].items())[_MAX_SOURCES_IN_BRIEFING:]
+    if left_out:
+        for source, _ in left_out:
+            del briefing["sources"][source]
+        statuses = [one["status"] for _, one in left_out]
+        counts = [f"{statuses.count(s)} {s}" for s in _WORST_FIRST if s in statuses]
+        briefing["sources_note"] = (
+            f"{len(left_out)} more: {', '.join(counts)}. All alerts: get_alerts(mode='list')."
+            " All statuses: get_knowledge(entry_type='status', mode='list')."
+        )
 
     return briefing

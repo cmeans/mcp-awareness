@@ -130,7 +130,8 @@ async def get_briefing() -> str:
     Also fires any pending intentions whose `deliver_at` has passed and
     lists currently-fired intentions, at most 5, each with the start of its
     goal. If one has `goal_cut`, read it in full before acting on it:
-    `get_intentions(entry_id=...)`.
+    `get_intentions(entry_id=...)`. Lists at most 20 sources, the worst first, each
+    with the start of its worst alert; `sources_note` counts the others.
     This tool always returns structured JSON. If you receive an unstructured
     error, the failure is in the transport or platform layer, not in awareness."""
     return to_reply(generate_briefing(_srv.store, _srv._owner_id()))
@@ -403,6 +404,18 @@ async def get_suppressions() -> str:
 # ---------------------------------------------------------------------------
 
 
+def _refuse_blank_source(source: str) -> None:
+    """The briefing names a problem by its source."""
+    if not source.strip():
+        _error_response(
+            "invalid_parameter",
+            "source is blank. Name the system that this is about. Nothing was saved.",
+            retryable=False,
+            param="source",
+            value=source,
+        )
+
+
 @_srv.mcp.tool()
 @_timed
 async def report_status(
@@ -415,6 +428,7 @@ async def report_status(
     """Report current system status. Called periodically by edge processes.
     If TTL expires without refresh, the source is marked stale in the briefing.
     Each source has one active status entry — new reports replace the previous one."""
+    _refuse_blank_source(source)
     data: dict[str, Any] = {"metrics": metrics, "ttl_sec": ttl_sec}
     if inventory:
         data["inventory"] = inventory
@@ -445,6 +459,8 @@ async def report_alert(
     Alert types: 'threshold', 'structural', 'baseline'.
     metric: the metric the alert is about (e.g. 'cpu_pct'), so a suppression or a
     learned pattern can name it. Leaving it out of a later report keeps it; "" clears it."""
+    if not resolved:  # an old one with a blank source can still be closed
+        _refuse_blank_source(source)
     _validate_enum(level, "level", VALID_ALERT_LEVELS)
     _validate_enum(alert_type, "alert_type", VALID_ALERT_TYPES)
     if resolved and _srv.store.get_alert(_srv._owner_id(), source, alert_id) is None:

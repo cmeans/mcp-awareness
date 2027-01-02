@@ -764,6 +764,22 @@ class TestReportAlertTool:
         assert "open_alerts" not in await resolve("wrong", source="")
 
 
+@pytest.mark.anyio
+async def test_reports_need_a_source() -> None:
+    """The briefing said "1 critical on ." (#683)."""
+    alert = {"alert_id": "a", "level": "critical", "alert_type": "threshold", "message": "m"}
+    for blank in ("", "  "):
+        with pytest.raises(ToolError, match="source is blank"):
+            await server_mod.report_alert(source=blank, tags=[], **alert)
+        with pytest.raises(ToolError, match="source is blank"):
+            await server_mod.report_status(source=blank, tags=[], metrics={})
+    assert _store().get_entries(TEST_OWNER) == []
+    # One from before this was refused can still be closed
+    _store().upsert_alert(TEST_OWNER, "", [], "a", {**alert, "resolved": False})
+    await server_mod.report_alert(source="", tags=[], **alert, resolved=True)
+    assert json.loads(await server_mod.get_alerts())["entries"] == []
+
+
 class TestLearnPatternTool:
     @pytest.mark.anyio
     async def test_learn_pattern(self) -> None:

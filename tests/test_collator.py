@@ -16,9 +16,11 @@
 
 """Tests for collation logic: suppression evaluation, pattern matching, briefing generation."""
 
+import json
 import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -531,6 +533,68 @@ class TestComposeSummary:
             "upcoming": [],
         }
         assert "stale" in compose_summary(briefing)
+
+
+class TestManyAlerts:
+    """The briefing had no limit on alerts (#683)."""
+
+    def _alert(self, store: Any, source: str, level: str = "warning", text: str = "Hot") -> None:
+        data = {"alert_id": "a", "level": level, "alert_type": "threshold", "message": text}
+        store.upsert_alert(TEST_OWNER, source, [], "a", data)
+
+    def test_many_sources(self, store: Any) -> None:
+        store.upsert_status(TEST_OWNER, "calm", [], {"metrics": {}, "ttl_sec": 120})
+        for n in range(200):
+            self._alert(store, f"host-{n}", "critical" if n == 150 else "warning")
+        briefing = generate_briefing(store, TEST_OWNER)
+        assert len(briefing["sources"]) == 20
+        assert next(iter(briefing["sources"])) == "host-150"
+        assert briefing["sources_note"].startswith("181 more: 180 warning, 1 ok. ")
+        assert briefing["active_alerts"] == 200
+        assert briefing["summary"].startswith("1 critical on host-150. 199 warning on host-")
+        assert " and 194 more." in briefing["summary"]
+        mention = briefing["suggested_mention"]
+        assert mention.startswith("CRITICAL: Hot FYI: Hot")
+        assert mention.count("Hot") == 5
+        assert mention.endswith("(195 more sources with a problem)")
+        assert len(json.dumps(briefing)) < 4000
+
+    def test_many_sources_without_problems(self, store: Any) -> None:
+        for n in range(25):
+            store.upsert_status(TEST_OWNER, f"host-{n}", [], {"metrics": {}, "ttl_sec": 120})
+        briefing = generate_briefing(store, TEST_OWNER)
+        assert briefing["summary"] == "All clear across 25 sources."
+        assert len(briefing["sources"]) == 20
+        assert briefing["sources_note"].startswith("5 more: 5 ok. ")
+
+    def test_the_mention_counts_critical_ones_it_leaves_out(self, store: Any) -> None:
+        for n in range(7):
+            self._alert(store, f"bad-{n}", "critical")
+        self._alert(store, "odd")
+        mention = generate_briefing(store, TEST_OWNER)["suggested_mention"]
+        assert mention.endswith("(3 more sources with a problem, 2 of them critical)")
+
+    def test_newest_first_among_equals(self, store: Any) -> None:
+        for source in ("a-old", "z-new"):
+            self._alert(store, source)
+        for source in ("a-ok", "a-old", "z-new"):
+            store.upsert_status(TEST_OWNER, source, [], {"metrics": {}, "ttl_sec": 120})
+        assert list(generate_briefing(store, TEST_OWNER)["sources"]) == ["z-new", "a-old", "a-ok"]
+
+    def test_long_names(self, store: Any) -> None:
+        self._alert(store, "n" * 2000, text="")
+        briefing = generate_briefing(store, TEST_OWNER)
+        assert len(briefing["sources"]["n" * 2000]["headline"]) <= 200
+        assert len(briefing["summary"]) < 100
+
+    def test_long_message(self, store: Any) -> None:
+        self._alert(store, "ups", text="The battery is failing. " * 1000)
+        briefing = generate_briefing(store, TEST_OWNER)
+        headline = briefing["sources"]["ups"]["headline"]
+        assert headline.startswith("The battery is failing.") and headline.endswith("…")
+        assert len(headline) <= 200
+        assert "sources_note" not in briefing
+        assert len(json.dumps(briefing)) < 1500
 
 
 class TestComposeMention:

@@ -45,7 +45,8 @@ async def briefing_resource() -> str:
     Also fires any pending intentions whose `deliver_at` has passed and
     lists currently-fired intentions, at most 5, each with the start of its
     goal. If one has `goal_cut`, read it in full before acting on it:
-    `get_intentions(entry_id=...)`.
+    `get_intentions(entry_id=...)`. Lists at most 20 sources, the worst first, each
+    with the start of its worst alert; `sources_note` counts the others.
     Drill into other resources only if briefing indicates issues or user asks."""
     return to_reply(generate_briefing(_srv.store, _srv._owner_id()))
 
