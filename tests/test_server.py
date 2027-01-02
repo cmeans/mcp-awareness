@@ -1812,6 +1812,38 @@ class TestRestoreEntryTool:
         assert _store().get_entry_by_id(TEST_OWNER, new) is not None
 
     @pytest.mark.anyio
+    async def test_only_the_same_alert_or_preference_takes_its_place(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        store = _store()
+
+        def alert(source: str) -> str:
+            data = {"alert_id": "disk", "level": "warning", "message": "Full"}
+            return store.upsert_alert(TEST_OWNER, source, ["a"], "disk", data).id
+
+        def preference(scope: str) -> str:
+            data = {"key": "color", "value": "red", "scope": scope, "description": ""}
+            return store.upsert_preference(TEST_OWNER, "color", scope, ["p"], data).id
+
+        # The same alert_id from another source, and the same key in another scope, don't count
+        for save in (alert, preference):
+            old = save("one")
+            await server_mod.delete_entry(entry_id=old)
+            save("two")
+            assert json.loads(await server_mod.restore_entry(entry_id=old))["restored"] == 1
+
+        # Only one of several deleted copies comes back, and the reply names a few of the others
+        monkeypatch.setattr("mcp_awareness.tools._RESTORED_NAMED", 2)
+        for _ in range(4):
+            await server_mod.delete_entry(entry_id=alert("three"))
+        store.soft_delete_by_id(TEST_OWNER, alert("two"))
+        store.soft_delete_by_id(TEST_OWNER, alert("one"))
+        reply = json.loads(await server_mod.restore_entry(tags=["a"]))
+        assert (reply["restored"], reply["not_restored_count"]) == (3, 3)
+        assert len(reply["not_restored"]) == 2
+        assert len(store.get_active_alerts(TEST_OWNER, "three")) == 1
+
+    @pytest.mark.anyio
     async def test_a_logical_key_used_while_restoring(self) -> None:
         """The other entry isn't saved yet when the restore looks for one."""
         about = {"source": "s", "tags": ["t"], "description": "d"}
