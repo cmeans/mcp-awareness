@@ -2033,6 +2033,15 @@ class TestGetDeletedTool:
         assert trash[0]["id"] == entry_id
 
     @pytest.mark.anyio
+    @pytest.mark.parametrize("limit", [-1, -5])
+    @pytest.mark.parametrize("tool", ["get_reads", "get_actions", "get_unread", "get_activity"])
+    async def test_negative_limit_without_offset(self, tool: str, limit: int) -> None:
+        with pytest.raises(ToolError, match="limit must be non-negative"):
+            await getattr(server_mod, tool)(limit=limit)
+        none = json.loads(await getattr(server_mod, tool)(limit=0))
+        assert none["entries"] == [] and none["limit"] == 0
+
+    @pytest.mark.anyio
     async def test_get_deleted_negative_limit(self) -> None:
         with pytest.raises(ToolError) as exc_info:
             await server_mod.get_deleted(limit=-1)

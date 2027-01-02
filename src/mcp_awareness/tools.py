@@ -1734,6 +1734,21 @@ async def acted_on(
     )
 
 
+def _limit_or_default(limit: int | None) -> int:
+    """For tools without offset: no upper limit, because has_more couldn't be followed."""
+    if limit is None:
+        return DEFAULT_QUERY_LIMIT
+    if limit < 0:
+        _error_response(
+            "invalid_parameter",
+            "limit must be non-negative",
+            retryable=False,
+            param="limit",
+            value=limit,
+        )
+    return limit
+
+
 @_srv.mcp.tool()
 @_timed
 async def get_reads(
@@ -1752,8 +1767,7 @@ async def get_reads(
     whose key was used, or the app the user signed in with.
     All params optional. No params = recent reads across all entries.
     This tool always returns structured JSON."""
-    if limit is None:
-        limit = DEFAULT_QUERY_LIMIT
+    limit = _limit_or_default(limit)
     since_dt = _validate_timestamp(since, "since")
     reads = _srv.store.get_reads(
         _srv._owner_id(), entry_id=entry_id, since=since_dt, platform=platform, limit=limit + 1
@@ -1775,8 +1789,7 @@ async def get_actions(
     The audit trail for knowledge-to-action causality.
     Filter by entry_id, time, platform, or tags.
     This tool always returns structured JSON."""
-    if limit is None:
-        limit = DEFAULT_QUERY_LIMIT
+    limit = _limit_or_default(limit)
     since_dt = _validate_timestamp(since, "since")
     actions = _srv.store.get_actions(
         _srv._owner_id(),
@@ -1806,8 +1819,7 @@ async def get_unread(since: str | None = None, limit: int | None = None) -> str:
     are more; they come up once you've read or deleted these.
     Returns entry metadata (list mode format).
     This tool always returns structured JSON."""
-    if limit is None:
-        limit = DEFAULT_QUERY_LIMIT
+    limit = _limit_or_default(limit)
     limit = min(limit, MAX_QUERY_LIMIT)
     since_dt = _validate_timestamp(since, "since")
     entries = _srv.store.get_unread(_srv._owner_id(), since=since_dt, limit=limit + 1)
@@ -1829,8 +1841,7 @@ async def get_activity(
     Useful for inter-agent coordination ('what did other agents access?')
     and auditing.
     This tool always returns structured JSON."""
-    if limit is None:
-        limit = DEFAULT_QUERY_LIMIT
+    limit = _limit_or_default(limit)
     since_dt = _validate_timestamp(since, "since")
     activity = _srv.store.get_activity(
         _srv._owner_id(), since=since_dt, platform=platform, limit=limit + 1
