@@ -1917,6 +1917,17 @@ class TestUpdateEntryTool:
             assert "content" not in after.data
             assert after.updated == before.updated
 
+    def test_instructions_and_descriptions_say_how_to_find_something(self) -> None:
+        """search finds by topic; hint orders one page and can miss the best match (#585)."""
+        for text in (
+            server_mod.mcp.instructions,
+            server_mod.search.__doc__,
+            server_mod.get_knowledge.__doc__,
+        ):
+            words = " ".join((text or "").split())
+            assert "by topic" in words
+            assert "search" in words and "get_knowledge" in words
+
     def test_instructions_name_tools_for_preference_value_and_intention_goal(self) -> None:
         """The server instructions point at set_preference and update_intention (#503)."""
         flat = " ".join(server_mod._INSTRUCTIONS.split())

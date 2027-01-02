@@ -52,7 +52,7 @@ VALUES (
   'mcp-awareness',
   NOW(), NOW(),
   '["demo", "getting-started"]',
-  '{"description": "Tools you can try", "content": "WRITING:\n- remember — store anything worth keeping (facts, notes, configs)\n- learn_pattern — record operational knowledge with conditions/effects\n- add_context — store time-limited info that auto-expires\n- set_preference — store behavioral preferences\n- report_status / report_alert — report system state\n\nREADING:\n- get_briefing — compact summary, check at conversation start\n- get_knowledge — retrieve by source, tags, or type\n- get_alerts / get_status — drill into specifics\n- get_stats — entry counts and sources\n- get_tags — all tags with usage counts\n\nMANAGING:\n- update_entry — modify in place with changelog tracking\n- delete_entry — soft delete (30-day trash, restorable)\n- restore_entry — recover from trash\n- suppress_alert — silence noisy alerts with expiry", "content_type": "text/plain"}',
+  '{"description": "Tools you can try", "content": "WRITING:\n- remember — store anything worth keeping (facts, notes, configs)\n- learn_pattern — record operational knowledge with conditions/effects\n- add_context — store time-limited info that auto-expires\n- set_preference — store behavioral preferences\n- report_status / report_alert — report system state\n\nREADING:\n- get_briefing — compact summary, check at conversation start\n- search — find something by topic\n- get_knowledge — list by source, tags, or type\n- get_alerts / get_status — drill into specifics\n- get_stats — entry counts and sources\n- get_tags — all tags with usage counts\n\nMANAGING:\n- update_entry — modify in place with changelog tracking\n- delete_entry — soft delete (30-day trash, restorable)\n- restore_entry — recover from trash\n- suppress_alert — silence noisy alerts with expiry", "content_type": "text/plain"}',
   'tools-overview'
 );
 
@@ -194,7 +194,7 @@ VALUES (
   'awareness-prompt',
   NOW(), NOW(),
   '["memory-prompt", "demo"]',
-  '{"description": "Awareness prompt Entry 2 (Reading Knowledge):\nBefore answering questions about the user''s setup, projects, or preferences, call get_knowledge with relevant tags. The store may have context from other AI platforms that helps you give a better answer."}',
+  '{"description": "Awareness prompt Entry 2 (Reading Knowledge):\nBefore answering questions about the user''s setup, projects, or preferences, call search with the topic. The store may have context from other AI platforms that helps you give a better answer."}',
   'prompt-entry-2'
 ),
 (
